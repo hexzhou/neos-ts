@@ -1,25 +1,17 @@
 # Cloudflare 部署
 
-网页可通过 Cloudflare Workers Static Assets 部署到自有域名，例如
-`neos.example.com`。
-
-仓库提供 `wrangler.example.jsonc` 和 `wrangler.beta.example.jsonc` 两份配置模板。
-实际部署使用本地的 `wrangler.jsonc` 和 `wrangler.beta.jsonc`，这两个文件已加入
-`.gitignore`，真实域名只保存在本地配置中。
+本 fork 使用 Cloudflare Workers Static Assets 发布网页。正式站配置 `wrangler.jsonc` 已随仓库提交，`npm run deploy` 会将 `dist` 发布到 `neos.ihex.dev`。测试站使用独立的本地配置 `wrangler.beta.jsonc`，不随仓库提交。
 
 ## 首次部署
 
-部署工具要求 Node.js 22 或更高版本。
+部署工具要求 Node.js 22 或更高版本。先下载固定版本的场地图，再安装依赖：
 
 ```bash
+npm run fields:init
 npm ci
-cp -n wrangler.example.jsonc wrangler.jsonc
-cp -n wrangler.beta.example.jsonc wrangler.beta.jsonc
 ```
 
-复制命令不会覆盖已有本地配置。将本地配置中的 `name` 改为自己的 Worker 名称，
-并将 `routes[].pattern` 改为自己管理的域名。模板中的 `neos.example.com` 和
-`neos-beta.example.com` 仅供示例，部署前需要替换。
+部署到其他域名时，可参考 `wrangler.example.jsonc` 调整 Worker 名称和 `routes[].pattern`。需要部署测试站时，运行 `cp -n wrangler.beta.example.jsonc wrangler.beta.jsonc`，然后填写自己的测试域名。
 
 完成配置后，登录 Cloudflare 并部署：
 
@@ -28,7 +20,7 @@ npx wrangler login
 npm run deploy
 ```
 
-Cloudflare 账号需要拥有本地配置中对应域名的管理权限。Wrangler 会为配置的域名
+Cloudflare 账号需要拥有配置中对应域名的管理权限。Wrangler 会为配置的域名
 创建 Worker 自定义域名及对应的 DNS 和证书配置。
 
 ## 后续更新
