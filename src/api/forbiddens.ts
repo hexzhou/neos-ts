@@ -7,6 +7,12 @@ import type { CardMeta } from "./cards";
 
 export class Forbidden {
   private tables = new Map<string, Map<number, number>>();
+  private tablesByHash = new Map<number, Map<number, number>>();
+  private groups: Record<DeckEnvironment, YGOProLFListItem[]> = {
+    ocg: [],
+    tcg: [],
+    "408": [],
+  };
   private byKey = new Map<string, YGOProLFListItem>();
   private keys = new WeakMap<YGOProLFListItem, string>();
   items: YGOProLFListItem[] = [];
@@ -23,11 +29,7 @@ export class Forbidden {
   }
 
   itemsFor(environment: DeckEnvironment = this.environment) {
-    if (environment === "408") return this.items;
-    // 正式资源用名称中的 TCG 标记区分两种环境，未标记的表属于 OCG。
-    return this.items.filter(
-      (item) => /\bTCG\b/i.test(item.name) === (environment === "tcg"),
-    );
+    return this.groups[environment];
   }
 
   selectedFor(environment: DeckEnvironment = this.environment) {
@@ -58,6 +60,14 @@ export class Forbidden {
         new Map(item.entries.map(({ code, limit }) => [code, limit])),
       ]),
     );
+    this.groups = { ocg: [], tcg: [], "408": this.items };
+    this.tablesByHash.clear();
+    for (const item of this.items) {
+      this.groups[/\bTCG\b/i.test(item.name) ? "tcg" : "ocg"].push(item);
+      const hash = item.getHash() >>> 0;
+      if (!this.tablesByHash.has(hash))
+        this.tablesByHash.set(hash, this.tables.get(this.key(item))!);
+    }
     banlistStore.revision += 1;
   }
 
@@ -76,11 +86,12 @@ export class Forbidden {
     hash?: number,
     environment: DeckEnvironment = this.environment,
   ): number | undefined {
-    const item =
-      hash === undefined
-        ? this.selectedFor(environment)
-        : this.items.find((item) => item.getHash() === hash >>> 0);
-    const entries = item && this.tables.get(this.key(item));
+    const selected =
+      hash === undefined ? this.selectedFor(environment) : undefined;
+    const entries =
+      hash !== undefined
+        ? this.tablesByHash.get(hash >>> 0)
+        : selected && this.tables.get(this.key(selected));
     return entries?.get(card.id) ?? entries?.get(card.data.alias ?? 0);
   }
 }

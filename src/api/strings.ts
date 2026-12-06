@@ -3,12 +3,13 @@ import { pfetch } from "@/infra/pfetch";
 
 import { fetchCard, getCardStr } from "./cards";
 
-let { stringsUrl } = useConfig();
+const strings = new Map<Region, Map<string, string>>();
 export const DESCRIPTION_LIMIT = 10000;
 
 export async function initStrings() {
   const language = localStorage.getItem("language") || "cn";
 
+  let { stringsUrl } = useConfig();
   //It currently only supports en-US, es-ES, ja-JP, ko-KR, zh-CN
   switch (language) {
     case "en":
@@ -30,18 +31,15 @@ export async function initStrings() {
       break;
   }
 
-  const strings = await (await pfetch(stringsUrl)).text();
-
-  const lineIter = strings.split("\n");
-  for (const line of lineIter) {
-    if (!line.startsWith("#") && line !== "") {
-      let [region, code, value] = line.split(" ", 3);
-      try {
-        localStorage.setItem(`${region}_${code}`, value);
-      } catch (error) {
-        throw new Error("无法保存卡片文案，请检查浏览器存储空间后重试");
-      }
-    }
+  const text = await (await pfetch(stringsUrl)).text();
+  strings.clear();
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^(!system|!victory|!counter) (\S+) (.*)$/.exec(line);
+    if (!match) continue;
+    const region = match[1] as Region;
+    let entries = strings.get(region);
+    if (!entries) strings.set(region, (entries = new Map()));
+    entries.set(match[2], match[3]);
   }
 }
 
@@ -52,7 +50,11 @@ export enum Region {
 }
 
 export function fetchStrings(region: Region, id: string | number): string {
-  return localStorage.getItem(`${region}_${id}`) ?? "?";
+  return (
+    strings.get(region)?.get(String(id)) ??
+    localStorage.getItem(`${region}_${id}`) ??
+    "?"
+  );
 }
 
 export function getStrings(description: number): string {

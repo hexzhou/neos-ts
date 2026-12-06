@@ -2,9 +2,8 @@
 import { isNil } from "lodash-es";
 import { Database } from "sql.js";
 
-import { CardData, CardMeta, CardText } from "@/api";
-
-import { constructCardMeta } from ".";
+import type { CardData, CardMeta, CardText } from "@/api/cards";
+import { constructCardMeta } from "@/api/ocgcore/cardSources";
 const TYPE_MONSTER = 0x1;
 
 /** 过滤条件 */
