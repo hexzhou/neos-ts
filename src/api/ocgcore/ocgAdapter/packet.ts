@@ -54,9 +54,9 @@ export class YgoProPacket {
       if (packetLen < 1 || offset + packetLen + 2 > array.byteLength)
         throw new Error("对局数据包长度无效");
       const proto = dataView.getUint8(offset + 2);
-      const exData = array.slice(offset + 3, offset + packetLen + 2);
+      const exData = new Uint8Array(array, offset + 3, packetLen - 1);
 
-      packets.push(new YgoProPacket(packetLen, proto, new Uint8Array(exData)));
+      packets.push(new YgoProPacket(packetLen, proto, exData));
 
       offset += packetLen + 2;
     }

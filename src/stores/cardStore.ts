@@ -59,28 +59,15 @@ export class CardStore implements NeosStore {
     overlay_sequence?: number,
   ) {
     if (sequence !== undefined) {
-      if (overlay_sequence !== undefined) {
-        return this.inner
-          .filter(
-            (card) =>
-              card.location.zone === zone &&
-              card.location.controller === controller &&
-              card.location.sequence === sequence &&
-              card.location.is_overlay === true &&
-              card.location.overlay_sequence === overlay_sequence,
-          )
-          .at(0);
-      } else {
-        return this.inner
-          .filter(
-            (card) =>
-              card.location.zone === zone &&
-              card.location.controller === controller &&
-              card.location.sequence === sequence &&
-              card.location.is_overlay === false,
-          )
-          .at(0);
-      }
+      const overlay = overlay_sequence !== undefined;
+      return this.inner.find(
+        ({ location }) =>
+          location.zone === zone &&
+          location.controller === controller &&
+          location.sequence === sequence &&
+          location.is_overlay === overlay &&
+          (!overlay || location.overlay_sequence === overlay_sequence),
+      );
     } else {
       return this.inner.filter(
         (card) =>

@@ -9,13 +9,12 @@ import initSqlJs from "sql.js";
 import sqlWasmUrl from "sql.js/dist/sql-wasm.wasm?url";
 
 import { isSuperReleaseCard } from "@/api";
-import { CardData, CardMeta, CardText } from "@/api/cards";
-import { CardSources } from "@/api/ocgcore/cardSources";
-import { TYPE_LINK } from "@/common";
+import type { CardMeta } from "@/api/cards";
+import { CardSources, constructCardMeta } from "@/api/ocgcore/cardSources";
 import { pfetch } from "@/infra";
 import { cachedBinary } from "@/infra/resourceCache";
 
-import { FtsParams, invokeFts } from "./fts";
+import type { FtsParams } from "./fts";
 
 export enum sqliteCmd {
   // 初始化
@@ -171,7 +170,7 @@ function helper<T extends sqliteCmd>(action: sqliteAction<T>) {
     case sqliteCmd.FTS: {
       if (cardSources && action.payload && action.payload.ftsParams) {
         const params = action.payload.ftsParams;
-        const metas = cardSources.search((db) => invokeFts(db, params));
+        const metas = cardSources.searchFts(params);
 
         return { ftsResult: metas };
       } else {
@@ -186,25 +185,4 @@ function helper<T extends sqliteCmd>(action: sqliteAction<T>) {
       return {};
     }
   }
-}
-
-export function constructCardMeta(
-  id: number,
-  data: CardData,
-  text: CardText,
-): CardMeta {
-  const level = data.level ?? 0;
-  data.level = level & 0xff;
-  if ((data.type ?? 0) & TYPE_LINK) {
-    data.link = data.level;
-    data.linkMarkers = data.def ?? 0;
-  }
-  data.lscale = (level >> 24) & 0xff;
-  data.rscale = (level >> 16) & 0xff;
-
-  return {
-    id,
-    data,
-    text,
-  };
 }

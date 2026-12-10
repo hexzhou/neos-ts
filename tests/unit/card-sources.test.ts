@@ -102,3 +102,110 @@ test("a missing source cannot be exposed as ready", async () => {
     /全部加载完成/,
   );
 });
+
+test("memory FTS matches SQLite LIKE across ASCII case, wildcards, and filters", async () => {
+  const resources = await localReplayResources();
+  const SQL = await initSqlJs();
+  const rel = new SQL.Database(new Uint8Array(resources.databases.release));
+  const cards = [
+    [
+      101,
+      0x1000021,
+      1000,
+      1200,
+      (5 << 24) | (5 << 16) | 4,
+      1,
+      2,
+      "Blue-Eyes Hero",
+      "Destroy _all_ 100% cards",
+    ],
+    [102, 17, 3000, 2500, 8, 8192, 16, "青眼 White", "Normal monster"],
+    [103, 2, 0, 0, 0, 0, 0, "Dark Spell %", "Draw 2 cards\nThen discard"],
+    [104, 17, 0, 0, 1, 1, 1, "甲𠮷乙", ""],
+  ] as const;
+  for (const [id, type, atk, def, lv, race, attr, name, desc] of cards) {
+    rel.run("INSERT INTO datas VALUES (?, 3, 0, 0, ?, ?, ?, ?, ?, ?, 0)", [
+      id,
+      type,
+      atk,
+      def,
+      lv,
+      race,
+      attr,
+    ]);
+    rel.run("INSERT INTO texts VALUES (?, ?, ?)", [id, name, desc]);
+  }
+  rel.run(
+    "UPDATE datas SET setcode = 1311673391471722497, alias = 102 WHERE id = 101; UPDATE datas SET alias = 5000 WHERE id = 102",
+  );
+  resources.databases.release = rel.export().slice().buffer;
+  const sources = new CardSources(SQL, resources.databases);
+  const empty = {
+    levels: [] as number[],
+    lscales: [] as number[],
+    types: [] as number[],
+    races: [] as number[],
+    attributes: [] as number[],
+    atk: { min: null as number | null, max: null as number | null },
+    def: { min: null as number | null, max: null as number | null },
+  };
+  const sqliteQuery = (q: string, namesOnly: boolean, extraSql = "") => {
+    const col = namesOnly
+      ? "COALESCE(texts.name, '')"
+      : "(COALESCE(texts.name, '') || COALESCE(texts.desc, ''))";
+    const stmt = rel.prepare(
+      `SELECT datas.id FROM datas INNER JOIN texts ON datas.id = texts.id WHERE (${col} LIKE $q) ${extraSql}`,
+    );
+    stmt.bind({ $q: `%${q.trim().split(" ").join("%")}%` });
+    const ids: number[] = [];
+    while (stmt.step()) ids.push(Number(stmt.getAsObject().id));
+    stmt.free();
+    return ids;
+  };
+  const cases = [
+    { query: "", conditions: empty, namesOnly: false, sql: "" },
+    { query: "blue hero", conditions: empty, namesOnly: true, sql: "" },
+    { query: "WHITE", conditions: empty, namesOnly: true, sql: "" },
+    { query: "cards then", conditions: empty, namesOnly: false, sql: "" },
+    { query: "100%", conditions: empty, namesOnly: false, sql: "" },
+    { query: "_all_", conditions: empty, namesOnly: false, sql: "" },
+    { query: "甲_乙", conditions: empty, namesOnly: true, sql: "" },
+    {
+      query: "",
+      conditions: {
+        ...empty,
+        levels: [4],
+        lscales: [5],
+        atk: { min: 500, max: 1500 },
+      },
+      namesOnly: false,
+      sql: "AND ((level & 0xff) = 4) AND (((level >> 24) & 0xff) = 5) AND (atk BETWEEN 500 AND 1500 AND (type & 1) > 0)",
+    },
+    {
+      query: "",
+      conditions: { ...empty, atk: { min: -2, max: 1000 } },
+      namesOnly: false,
+      sql: "AND (atk BETWEEN -2 AND 1000 AND (type & 1) > 0)",
+    },
+  ];
+  try {
+    const [first] = sources.searchFts({
+      query: "blue",
+      namesOnly: true,
+      conditions: empty,
+    });
+    assert.equal(first.data.setcodeExact, "1311673391471722497");
+    assert.equal(first.data.artworkBaseAlias, 5000);
+    const copy = sources.readDisplayCard(101, false);
+    copy.data.atk = 0;
+    assert.equal(sources.readDisplayCard(101, false).data.atk, 1000);
+    for (const c of cases) {
+      const expected = sqliteQuery(c.query, c.namesOnly, c.sql);
+      const actual = sources.searchFts(c).map((m) => m.id);
+      assert.deepEqual(actual, expected, JSON.stringify(c));
+    }
+  } finally {
+    rel.close();
+    sources.close();
+  }
+});

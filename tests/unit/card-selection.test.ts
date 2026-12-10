@@ -175,3 +175,46 @@ test("chain selection preserves the single-value protocol response", async () =>
   await completed;
   assert.deepEqual(sent, { kind: "single", value: 1 });
 });
+
+// 对照枚举检验精确合计的位运算边界、必选卡与同一张卡的两种贡献值。
+test("exact sums match an exhaustive choice at the bitset boundary", async () => {
+  const { validSelection, canCompleteSelection } = await import(
+    "../../src/stores/selectionRules.ts"
+  );
+  const cards = [
+    { level1: 0, level2: 5 },
+    { level1: 2, level2: 11 },
+    { level1: 17, level2: 28 },
+  ];
+  const mandatory = [{ level1: 1, level2: 3 }];
+  for (const target of [1, 5, 18, 29, 30, 31, 32, 35]) {
+    const rules = {
+      selectionKind: "sum" as const,
+      min: 1,
+      max: 2,
+      totalLevels: target,
+      overflow: false,
+      single: false,
+    };
+    const possible = (chosen: typeof cards) => {
+      let sums = [0];
+      for (const card of [...mandatory, ...chosen])
+        sums = sums.flatMap((n) => [n + card.level1, n + card.level2]);
+      return chosen.length >= 1 && chosen.length <= 2 && sums.includes(target);
+    };
+    for (let bits = 0; bits < 8; bits++) {
+      const selected = cards.filter((_, i) => bits & (1 << i));
+      const remaining = cards.filter((_, i) => !(bits & (1 << i)));
+      assert.equal(
+        validSelection(selected, mandatory, rules),
+        possible(selected),
+      );
+      assert.equal(
+        canCompleteSelection(selected, remaining, mandatory, rules),
+        Array.from({ length: 1 << remaining.length }, (_, m) =>
+          possible([...selected, ...remaining.filter((_, i) => m & (1 << i))]),
+        ).some(Boolean),
+      );
+    }
+  }
+});

@@ -19,6 +19,63 @@ const levels = (card: SelectionValue) => {
   return [...new Set([first, card.level2 || first])];
 };
 
+const cardLevels = (card: SelectionValue): [number, number] => {
+  const l1 = card.level1 ?? 0;
+  const l2 = card.level2 || l1;
+  return [l1, l2];
+};
+
+const SMALL_DP_CAP = 64;
+const smallDpBuf = new Int32Array(SMALL_DP_CAP);
+
+function canSumExactSmall(
+  selectedCount: number,
+  maxCount: number,
+  fixed: readonly SelectionValue[],
+  remaining: readonly SelectionValue[],
+  min: number,
+  max: number,
+  target: number,
+): boolean {
+  if (target < 0) return false;
+  const limitMask = target === 30 ? 0x7fffffff : (1 << (target + 1)) - 1;
+  let baseMask = 1;
+  for (let i = 0; i < fixed.length; i++) {
+    const [l1, l2] = cardLevels(fixed[i]);
+    let next = 0;
+    if (l1 >= 0 && l1 <= target) next |= (baseMask << l1) & limitMask;
+    if (l2 >= 0 && l2 <= target && l2 !== l1)
+      next |= (baseMask << l2) & limitMask;
+    baseMask = next;
+    if (!baseMask) return false;
+  }
+  const dp =
+    maxCount < SMALL_DP_CAP ? smallDpBuf : new Int32Array(maxCount + 1);
+  if (maxCount < SMALL_DP_CAP) dp.fill(0, 0, maxCount + 1);
+  dp[selectedCount] = baseMask;
+  for (let r = 0; r < remaining.length; r++) {
+    const [l1, l2] = cardLevels(remaining[r]);
+    for (
+      let c = Math.min(maxCount - 1, selectedCount + r);
+      c >= selectedCount;
+      c--
+    ) {
+      const m = dp[c];
+      if (!m) continue;
+      if (l1 >= 0 && l1 <= target) dp[c + 1] |= (m << l1) & limitMask;
+      if (l2 >= 0 && l2 <= target && l2 !== l1)
+        dp[c + 1] |= (m << l2) & limitMask;
+    }
+  }
+  const targetBit = 1 << target;
+  const end = Math.min(max, maxCount);
+  const start = Math.max(min, selectedCount);
+  for (let c = start; c <= end; c++) {
+    if (dp[c] & targetBit) return true;
+  }
+  return false;
+}
+
 export function validSelection(
   selected: readonly SelectionValue[],
   mandatory: readonly SelectionValue[],
@@ -50,6 +107,16 @@ export function validSelection(
     );
   }
   if (selected.length < rules.min || selected.length > rules.max) return false;
+  if (rules.totalLevels >= 0 && rules.totalLevels <= 30)
+    return canSumExactSmall(
+      selected.length,
+      selected.length,
+      cards,
+      [],
+      selected.length,
+      selected.length,
+      rules.totalLevels,
+    );
   // 每张卡可以采用两种贡献值中的一种，保留可达合计值来判断精确匹配。
   let sums = new Set([0]);
   for (const card of cards) {
@@ -123,6 +190,17 @@ export function canCompleteSelection(
     };
     return search(0, selected);
   }
+  // 常见的小目标用一个整数记录各个可达合计值；大目标保留稀疏集合。
+  if (rules.totalLevels >= 0 && rules.totalLevels <= 30)
+    return canSumExactSmall(
+      selected.length,
+      Math.min(maxCount, selected.length + remaining.length),
+      [...mandatory, ...selected],
+      remaining,
+      rules.min,
+      rules.max,
+      rules.totalLevels,
+    );
   // DP 按张数与合计值去重，避免枚举所有卡片子集。
   // 必选卡只增加合计值；count 始终表示可选卡张数，供 min/max 校验。
   let sums = new Map<number, Set<number>>([[selected.length, new Set([0])]]);
