@@ -1,6 +1,12 @@
 import { parseYrp3dRecords } from "@/api/ocgcore/replay";
-import { extractReplayDecks, type ReplayDeck } from "@/api/ocgcore/replayDecks";
+import {
+  extractReplayDecks,
+  type ReplayDeck,
+  upgradeReplayDecks,
+} from "@/api/ocgcore/replayDecks";
+import { replayDecksHavePossibleReleasedCard } from "@/api/ocgcore/replayReleasedCards";
 import { isYrp } from "@/api/ocgcore/yrp";
+import { isCardDatabaseReady } from "@/middleware/sqlite";
 import { ReplayImportSession } from "@/stores/replayImportSession";
 import { replayStore } from "@/stores/replayStore";
 import { initializeApp } from "@/ui/Layout/utils";
@@ -24,6 +30,15 @@ export const replayImport = new ReplayImportSession<ReplayDeck>({
     } else {
       try {
         decks = await extractReplayDecks(data, options.signal);
+        if (
+          mode === "extract" &&
+          replayDecksHavePossibleReleasedCard(decks) &&
+          !isCardDatabaseReady()
+        ) {
+          await initializeApp().catch(() => undefined);
+          options.signal?.throwIfAborted();
+          decks = await upgradeReplayDecks(decks, options.signal);
+        }
       } catch (error) {
         options.signal?.throwIfAborted();
         deckError = error instanceof Error ? error.message : "卡组提取失败";
