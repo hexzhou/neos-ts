@@ -44,7 +44,7 @@ export const YesNoModal: React.FC = () => {
       title={[preHintMsg, msg].filter(Boolean).join(" ")}
       open={isOpen}
       onRightClickCancel={confirmOnly ? undefined : () => submit(false)}
-      width={"25rem"}
+      width="min(460px, calc(100vw - 24px))"
       afterClose={() => {
         if (localStore.isOpen) return;
         localStore.msg = "";

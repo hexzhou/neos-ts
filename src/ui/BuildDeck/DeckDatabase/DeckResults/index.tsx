@@ -112,6 +112,7 @@ const MdproDeckBlock: React.FC<{
       onClick: () => {
         const ownerId = accountStore.user?.id;
         modal.confirm({
+          centered: true,
           title: "删除云卡组",
           content: (
             <>
@@ -153,6 +154,7 @@ const MdproDeckBlock: React.FC<{
                 );
                 if (result === "confirm")
                   modal.confirm({
+                    centered: true,
                     title: "当前卡组有未保存的修改",
                     content: "打开另一套卡组会放弃这些修改。",
                     okText: "放弃修改并打开",

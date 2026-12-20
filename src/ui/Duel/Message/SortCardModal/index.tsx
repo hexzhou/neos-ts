@@ -57,7 +57,7 @@ export const SortCardModal = () => {
     <NeosModal
       movable
       title="请为卡片排序"
-      width="38.25rem"
+      width="min(612px, calc(100vw - 24px))"
       open={isOpen}
       footer={
         <>

@@ -331,6 +331,7 @@ export const DeckSelect: React.FC<{
                               icon: <DeleteOutlined />,
                               onClick: () =>
                                 modal.confirm({
+                                  centered: true,
                                   title: "删除云卡组",
                                   content: (
                                     <>

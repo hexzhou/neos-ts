@@ -1,11 +1,34 @@
-.drawer :global(.ant-drawer-content) {
-  border-top: 3px solid #dfea53;
+.drawer {
+  :global(.ant-drawer-content) {
+    border-top: 3px solid #dfea53;
+  }
+  :global(.ant-drawer-title) {
+    white-space: nowrap;
+  }
+  :global(.ant-drawer-body) {
+    padding: 16px;
+  }
+}
+
+:global(html[data-duel-landscape]) .drawer {
+  max-height: calc(
+    var(--duel-toolbar-top, 100dvh) - var(--duel-offset-y) -
+      var(--duel-safe-top) - 8px
+  );
+}
+
+.cards {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 100%;
+  margin-inline: auto;
 }
 
 .card {
   display: flex;
   flex-direction: column;
-  width: 6.25rem;
+  width: 100%;
   padding: 0;
   color: #1b2b32;
   background: transparent;

@@ -3,10 +3,11 @@
   align-items: center;
   justify-content: center;
   flex-direction: row;
-  gap: 5rem;
-  button {
-    width: 6.25rem;
-    height: 3rem;
-    font-size: 1rem;
+  flex-wrap: wrap;
+  gap: 36px;
+  button:global(.ant-btn) {
+    min-width: 120px;
+    height: 48px;
+    font-size: 15px;
   }
 }

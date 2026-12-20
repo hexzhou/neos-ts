@@ -51,6 +51,9 @@
   font:
     800 23px/1.2 system-ui,
     sans-serif;
+  &.noClose {
+    padding-right: 20px;
+  }
   > div {
     min-width: 0;
     overflow-wrap: anywhere;
@@ -74,6 +77,9 @@
     min-height: 58px;
     padding-left: 12px;
     font-size: 20px;
+    &.noClose {
+      padding-right: 14px;
+    }
     img {
       width: 32px;
       height: 32px;
@@ -120,6 +126,14 @@
 .padded :global(.ant-modal-body) {
   padding: 18px 20px;
 }
+
+// 列表占用剩余高度时，只在列表内滚动。
+.listDialog :global(.ant-modal-body) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 @media (max-width: 575px) {
   .padded :global(.ant-modal-body) {
     padding: 12px;
@@ -132,6 +146,24 @@
   }
 }
 
-:global(html[data-duel-landscape]) .banner {
-  font-size: calc(var(--duel-ui-text) + 2px);
+:global(html[data-duel-landscape]) {
+  .banner {
+    min-height: 48px;
+    padding: 8px 52px 8px 14px;
+    gap: 10px;
+    font-size: calc(var(--duel-ui-text) + 2px);
+    &.noClose {
+      padding-right: 14px;
+    }
+    img {
+      width: 30px;
+      height: 30px;
+    }
+  }
+  .dialog :global(.ant-modal-close) {
+    top: 9px;
+    right: 12px;
+    width: 30px;
+    height: 30px;
+  }
 }

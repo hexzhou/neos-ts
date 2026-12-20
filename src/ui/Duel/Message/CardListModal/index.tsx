@@ -1,4 +1,4 @@
-import { Drawer, Space } from "antd";
+import { Drawer } from "antd";
 import React from "react";
 import { proxy, useSnapshot } from "valtio";
 
@@ -13,8 +13,8 @@ import { CardHints } from "../CardHints";
 import { showCardModal } from "../CardModal";
 import styles from "./index.module.scss";
 
-const CARD_WIDTH = "6.25rem";
-const DRAWER_WIDTH = "10rem";
+const CARD_WIDTH = "100px";
+const DRAWER_WIDTH = "168px";
 
 // TODO: 显示的位置还需要细细斟酌
 
@@ -87,7 +87,7 @@ export const CardListModal = () => {
       {graveBlocked ? (
         <p data-testid="grave-inspection-blocked">暂不能查看自己的墓地</p>
       ) : (
-        <Space direction="vertical">
+        <div className={styles.cards} style={{ width: CARD_WIDTH }}>
           {cardList.map((card) => {
             const { name, renamed } = getCardDisplayName(
               card.meta,
@@ -105,7 +105,7 @@ export const CardListModal = () => {
                 <YgoCard
                   code={card.code}
                   targeted={card.targeted}
-                  width={CARD_WIDTH}
+                  width="100%"
                 />
                 {card.code > 0 && (
                   <>
@@ -119,7 +119,7 @@ export const CardListModal = () => {
               </button>
             );
           })}
-        </Space>
+        </div>
       )}
     </Drawer>
   );

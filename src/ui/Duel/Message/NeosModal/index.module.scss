@@ -38,8 +38,7 @@
     sans-serif;
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  padding-right: 1.5rem;
+  gap: 6px;
   cursor: grab;
   user-select: none;
 
@@ -54,7 +53,8 @@
 
 .prompt {
   min-width: 0;
-  max-height: 26dvh;
+  max-height: calc(1.4em * 4);
+  max-height: 4lh;
   overflow-y: auto;
   overscroll-behavior: contain;
   touch-action: pan-y;
@@ -63,8 +63,8 @@
 .grip {
   display: grid;
   place-items: center;
-  min-width: 24px;
-  min-height: 32px;
+  min-width: 18px;
+  min-height: 24px;
   touch-action: none;
   color: #e2ec51;
   flex-shrink: 0;
@@ -76,4 +76,15 @@
 
 :global(html[data-duel-landscape]) .drag-handle {
   font-size: calc(var(--duel-ui-text) + 1px);
+}
+
+// 横屏标题栏最多占场地高度的 31%，扣除上下内边距后只显示完整行。
+@supports (height: round(down, 2lh, 1lh)) {
+  :global(html[data-duel-landscape]) .prompt {
+    max-height: clamp(
+      1lh,
+      round(down, var(--duel-surface-height) * 0.31 - 16px, 1lh),
+      4lh
+    );
+  }
 }

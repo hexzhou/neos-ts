@@ -8,6 +8,33 @@
   grid-template-columns: 155px minmax(0, 1fr);
   gap: 16px;
 }
+
+// 矮屏放不下四个预览按钮时，交给弹窗正文统一滚动。
+@media (min-height: 530px) {
+  .appearance:global(.ant-modal) :global(.ant-modal-body) {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .intro {
+    flex: none;
+  }
+  .studio {
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .browser {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .catalog {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
 .previews {
   display: grid;
   gap: 6px;
@@ -63,9 +90,6 @@
   grid-template-columns: repeat(auto-fill, minmax(75px, 1fr));
   gap: 7px;
   align-content: start;
-  max-height: min(53dvh, 460px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
   button {
     display: flex;
     align-items: stretch;
@@ -90,6 +114,7 @@
 @media (max-width: 600px) {
   .studio {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
     gap: 12px;
   }
   .previews {
@@ -103,6 +128,5 @@
   }
   .catalog {
     grid-template-columns: repeat(auto-fill, minmax(66px, 1fr));
-    max-height: none;
   }
 }

@@ -152,6 +152,7 @@ const Workbench = () => {
         const result = await deckDraftStore.select(id, discard);
         if (result === "confirm")
           modal.confirm({
+            centered: true,
             title: "当前卡组有未保存的修改",
             content: "切换卡组会放弃这些修改。",
             okText: "放弃修改并切换",

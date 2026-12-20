@@ -1,9 +1,10 @@
 .desc {
   line-height: 1.6;
-  font-size: 0.875rem;
+  font-size: var(--duel-ui-text, 14px);
+  overflow-wrap: anywhere;
 
   .maro-item {
     display: flex;
-    gap: 0.5rem;
+    gap: 8px;
   }
 }

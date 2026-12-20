@@ -107,7 +107,7 @@ export const PositionModal = () => {
       movable
       title={(translations[language] ?? translations.cn).Title}
       open={isOpen}
-      width="min(38.25rem, calc(100vw - 2rem))"
+      width="min(612px, calc(100vw - 24px))"
       centered
       footer={null}
     >

@@ -2,7 +2,7 @@
   text-align: left;
   padding-bottom: 10px;
   border-bottom: 3px solid #23373d;
-  font-size: 1.5rem;
+  font-size: 24px;
   font-weight: bold;
   margin: 0 0 16px;
 }
@@ -12,10 +12,13 @@
   align-items: center;
   .item-name {
     display: flex;
-    gap: 0.25rem;
-    flex: 1;
-    flex-basis: 5rem;
-    vertical-align: middle;
+    gap: 4px;
+    flex: 0 0 88px;
+    align-items: center;
+    white-space: nowrap;
+  }
+  > :last-child {
+    min-width: 0;
   }
 }
 
@@ -32,7 +35,7 @@
   justify-content: flex-end;
   gap: 8px;
   align-items: center;
-  padding: 1.875rem 0 0.625rem;
+  padding: 30px 0 10px;
   & > button {
     width: auto;
     min-width: 86px;
@@ -43,15 +46,13 @@
 .number {
   width: 100%;
   display: flex;
+  align-items: center;
   & > * {
     flex: 1;
+    min-width: 0;
   }
   .divider {
-    flex: 0;
-    flex-basis: 2rem;
-    text-align: left;
-    padding-bottom: 10px;
-    border-bottom: 3px solid #23373d;
-    line-height: 1.25rem;
+    flex: 0 0 24px;
+    text-align: center;
   }
 }
