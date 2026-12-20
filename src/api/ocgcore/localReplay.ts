@@ -16,6 +16,7 @@ export async function renderLocalReplay(
   for (const url of localReplay.scripts) {
     try {
       scripts = await cachedBinary(url, {
+        chunkSize: 5_000_000,
         signal: options.signal,
         progress: (progress) =>
           options.onProgress?.(

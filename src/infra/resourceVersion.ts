@@ -1,11 +1,11 @@
-import { pfetch } from "./pfetch";
+import { fetchCdnResource } from "./cdnProxy";
 
 /** 版本检查失败时沿用资源原有的缓存策略。 */
 export async function readResourceVersion(
   url: string,
 ): Promise<string | undefined> {
   try {
-    const response = await pfetch(url, {
+    const response = await fetchCdnResource(url, {
       init: { cache: "no-cache" },
       timeoutMs: 5_000,
     });

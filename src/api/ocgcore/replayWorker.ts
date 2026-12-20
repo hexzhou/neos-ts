@@ -1,4 +1,9 @@
 import {
+  isCdnProxyUnavailable,
+  setCdnProxyUnavailable,
+} from "@/infra/cdnProxy";
+
+import {
   getReleasedCardCodeMap,
   loadReleasedCardCodes,
   type ReleasedCardCodeMap,
@@ -70,6 +75,9 @@ export function runReplayWorker(
       worker.onerror = () =>
         finish(new Error("录像处理失败，请检查录像格式和资源"));
       worker.onmessage = ({ data: response }) => {
+        if (finished) return;
+        // 并发录像返回较早的可用状态时，不覆盖本页已经停用代理的决定。
+        if (response.cdnProxyUnavailable) setCdnProxyUnavailable(true);
         if (response.progress) options.onProgress?.(response.progress);
         else if (response.requestReleasedCardCodes) {
           void loadReleasedCardCodes().then(() => {
@@ -86,6 +94,7 @@ export function runReplayWorker(
         data,
         game: options.game ?? 1,
         resources: options.resources,
+        cdnProxyUnavailable: isCdnProxyUnavailable(),
       });
     } catch (error) {
       finish(error instanceof Error ? error : new Error(String(error)));

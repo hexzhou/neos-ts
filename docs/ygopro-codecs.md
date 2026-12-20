@@ -39,7 +39,7 @@ SQL.js 和对局内核的 WASM 随站点构建发布，与 npm 包版本保持�
 卡库中的类型判断，排除普通怪兽和衍生物，保留效果卡和普通灵摆卡。
 
 超先行 Lua 的单文件目录配置在 `preReleaseResource.scripts`，当前使用
-`https://cdn02.moecube.com:444/ygopro-super-pre/data/script/`。浏览页面、联机和
+`https://sapi.moecube.com:444/cdn/ygopro-super-pre/data/script/`。浏览页面、联机和
 提取卡组不会下载这些脚本。仅在本地演算实际请求超先行卡脚本时，按文件下载并使用
 相同的 IndexedDB 缓存；超先行脚本优先于正式 ZIP 中的同名文件。
 出现超先行卡后，正式包中缺失的脚本依赖也按需补充，覆盖效果生成的卡片。

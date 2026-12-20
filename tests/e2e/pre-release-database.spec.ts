@@ -173,9 +173,11 @@ test("keeps the old database after a failed update and retries the new version a
   await expect(
     page.locator(`[data-card-source="search"][data-card-code="${oldCard}"]`),
   ).toBeVisible();
-  expect(state.databases).toHaveLength(4); // 原下载加上失败分段的三次尝试。
+  expect(state.databases).toHaveLength(2);
+  expect(state.databases[1]).toMatch(/\?v=200$/);
   state.databaseFailure = false;
   await page.reload();
   await expectNewCard(page);
-  expect(state.databases).toHaveLength(5);
+  expect(state.databases).toHaveLength(3);
+  expect(state.databases[2]).toBe(state.databases[1]);
 });

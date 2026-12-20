@@ -17,9 +17,10 @@ const { releaseResource, preReleaseResource, env408Resource } = useConfig();
 let sqliteTask: Promise<void> | undefined;
 let initialization: Promise<void> | undefined;
 let preReleaseVersion: Promise<string | undefined> | undefined;
+type ResourceVersion = string | Promise<string | undefined>;
 
 /** 同一轮加载共用任务，失败后可重新下载。 */
-export const initSqlite = (version?: string): Promise<void> => {
+export const initSqlite = (version?: ResourceVersion): Promise<void> => {
   if (initStore.sqlite.progress === 1) return Promise.resolve();
   if (sqliteTask) return sqliteTask;
   initStore.sqlite.progress = 0.01;
@@ -32,7 +33,7 @@ export const initSqlite = (version?: string): Promise<void> => {
       progressCallback: (progress) => {
         initStore.sqlite.progress = Math.max(
           initStore.sqlite.progress,
-          progress * 0.9,
+          progress * 0.95,
         );
       },
     },
@@ -74,9 +75,9 @@ export const initI18N = async () => {
   }
 };
 
-export const initSuper = async (version?: string) => {
+export const initSuper = async (version?: ResourceVersion) => {
   if (!initStore.superprerelease) {
-    await initSuperPrerelease(version);
+    await initSuperPrerelease(await version);
     initStore.superprerelease = true;
   }
 };
@@ -89,18 +90,16 @@ export const initializeApp = (): Promise<void> => {
   // 等所有任务结束再允许重试，防止旧任务仍写入状态时开始新一轮初始化。
   // 已成功的资源保留完成标记，下一轮只重试尚未完成的部分。
   // 卡库和分类列表共用一次版本检查，资源重试也保持同一版本。
-  initialization = (preReleaseVersion ??= readResourceVersion(
+  const versionPromise = (preReleaseVersion ??= readResourceVersion(
     preReleaseResource.version,
-  ))
-    .then((version) =>
-      Promise.allSettled([
-        initDeck(),
-        initSqlite(version),
-        initForbidden(),
-        initI18N(),
-        initSuper(version),
-      ]),
-    )
+  ));
+  initialization = Promise.allSettled([
+    initDeck(),
+    initSqlite(versionPromise),
+    initForbidden(),
+    initI18N(),
+    initSuper(versionPromise),
+  ])
     .then((results) => {
       const failure = results.find((result) => result.status === "rejected");
       if (failure?.status === "rejected") throw failure.reason;

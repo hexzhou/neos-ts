@@ -29,6 +29,7 @@ const { outputFiles } = await build({
     loader: "ts",
   },
   alias: { "@": path.join(root, "src") },
+  define: { "import.meta.env": '{"DEV":true}' },
   plugins: [
     {
       name: "buffer-import",

@@ -1,5 +1,5 @@
 import { useConfig } from "@/config";
-import { pfetch } from "@/infra/pfetch";
+import { fetchCdnResource } from "@/infra/cdnProxy";
 
 import { fetchCard, getCardStr } from "./cards";
 
@@ -31,7 +31,7 @@ export async function initStrings() {
       break;
   }
 
-  const text = await (await pfetch(stringsUrl)).text();
+  const text = await (await fetchCdnResource(stringsUrl)).text();
   strings.clear();
   for (const line of text.split(/\r?\n/)) {
     const match = /^(!system|!victory|!counter) (\S+) (.*)$/.exec(line);

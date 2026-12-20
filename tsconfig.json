@@ -23,5 +23,5 @@
       "neos-assets/*": ["./neos-assets/*"]
     }
   },
-  "include": ["src", "neos-assets", "agent"]
+  "include": ["src", "neos-assets", "agent", "worker"]
 }

@@ -44,9 +44,10 @@ async function initialize(page: Page, version = () => "1791556715") {
   await page.route("**/api/mdpro3/deck/list?*", (route) =>
     route.fulfill({ json: { code: 0, data: { total: 0, records: [] } } }),
   );
-  await page.route("**/script-zip/script.zip", (route) =>
-    route.fulfill({ body: Buffer.from(fixture.resources.scripts[0]) }),
-  );
+  await page.route("**/script-zip/script.zip", (route) => {
+    expect(route.request().headers().range).toBe("bytes=0-4999999");
+    return route.fulfill({ body: Buffer.from(fixture.resources.scripts[0]) });
+  });
   await page.goto("/match");
   await page.evaluate(async () => {
     await (await import("/src/ui/Layout/utils.ts")).initializeApp();
@@ -123,6 +124,7 @@ test("loads an override, a Lua dependency and a generated card on demand, then r
 }) => {
   const downloads: string[] = [];
   await page.route(scriptPattern, (route) => {
+    expect(route.request().headers().range).toBeUndefined();
     const filename = new URL(route.request().url()).pathname.split("/").pop()!;
     downloads.push(filename);
     const body = fixture.scriptFiles[filename];

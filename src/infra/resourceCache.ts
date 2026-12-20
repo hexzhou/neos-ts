@@ -1,22 +1,137 @@
-import { get, set } from "idb-keyval";
+import { get, set, update } from "idb-keyval";
 
-import { pfetch, ResourceHttpError } from "./pfetch";
+import { fetchCdnResource, headCdnResource } from "./cdnProxy";
+import { identityContentLength, ResourceHttpError } from "./pfetch";
 
-interface CachedResource {
+interface ResourceMetadata {
+  version?: string;
+  etag?: string;
+  lastModified?: string;
+}
+
+interface CachedResource extends ResourceMetadata {
   bytes: ArrayBuffer | null;
   savedAt: number;
-  version?: string;
 }
+
+interface PendingDownload extends ResourceMetadata {
+  bytes: ArrayBuffer;
+}
+
 const MAX_AGE = 24 * 60 * 60 * 1000;
+const revalidations = new Set<string>();
+const pendingDownloads = new Map<string, PendingDownload>();
+
+/** 校验依赖未就绪，不能据此判断文件损坏。 */
+export class ValidationDeferredError extends Error {}
 
 interface CachedBinaryOptions {
   signal?: AbortSignal;
   progress?: (progress: number) => void;
-  validate?: (bytes: ArrayBuffer) => void;
+  validate?: (
+    bytes: ArrayBuffer,
+    source: "cache" | "download",
+  ) => void | Promise<void>;
+  chunkSize?: number;
+  staleWhileRevalidate?: boolean;
   /** 版本变化时刷新，下载失败仍保留旧版本供下次重试。 */
   version?: string;
   /** 缓存可选脚本的 404；其他 HTTP 错误仍按失败处理。 */
   allowNotFound?: boolean;
+}
+
+function assertNotAborted(signal?: AbortSignal) {
+  if (signal?.aborted) throw new Error("资源加载已取消");
+}
+
+function validators(headers: Headers) {
+  return {
+    etag: headers.get("etag") || undefined,
+    lastModified: headers.get("last-modified") || undefined,
+  };
+}
+
+/** 只读取响应头，在本地比较版本，避免跨域条件请求触发预检。 */
+async function checkUnchanged(
+  url: string,
+  cached: CachedResource,
+  signal?: AbortSignal,
+) {
+  if (!cached.bytes || (!cached.etag && !cached.lastModified)) return;
+  try {
+    const response = await headCdnResource(url, signal);
+    if (!response.ok || signal?.aborted) return;
+    const length =
+      response.headers.get("x-uncompressed-content-length") ??
+      identityContentLength(response.headers);
+    if (
+      !length ||
+      !/^[0-9]+$/.test(length) ||
+      Number(length) !== cached.bytes.byteLength
+    )
+      return;
+
+    const remote = validators(response.headers);
+    if (remote.etag) return remote.etag === cached.etag ? remote : undefined;
+    if (cached.lastModified && cached.lastModified === remote.lastModified)
+      return remote;
+  } catch {
+    // 不支持 HEAD 或校验超时时退回 GET，外部取消由调用方处理。
+  }
+}
+
+/** HEAD 返回前，其他页面可能已经写入了新版本。只续期本次检查的记录。 */
+async function renew(
+  key: string,
+  stale: CachedResource,
+  remote: ResourceMetadata,
+) {
+  await update<CachedResource | undefined>(key, (current) => {
+    if (
+      !current?.bytes ||
+      current.savedAt !== stale.savedAt ||
+      current.version !== stale.version ||
+      current.etag !== stale.etag ||
+      current.lastModified !== stale.lastModified
+    )
+      return current;
+    return {
+      ...current,
+      savedAt: Date.now(),
+      etag: remote.etag ?? current.etag,
+      lastModified: remote.lastModified ?? current.lastModified,
+    };
+  });
+}
+
+async function save(key: string, resource: CachedResource) {
+  try {
+    await set(key, resource);
+  } catch {
+    // 存储不可用时，前台仍可使用通过校验的资源。
+  }
+}
+
+async function retryPendingDownload(
+  key: string,
+  downloadKey: string,
+  { signal, validate }: CachedBinaryOptions,
+) {
+  const pending = pendingDownloads.get(downloadKey);
+  if (!pending || !validate) return;
+  try {
+    await validate(pending.bytes, "download");
+  } catch (error) {
+    assertNotAborted(signal);
+    if (error instanceof ValidationDeferredError) throw error;
+    // 依赖已恢复，但暂存文件确实损坏，重新按正常流程加载。
+    pendingDownloads.delete(downloadKey);
+    return;
+  }
+  assertNotAborted(signal);
+  await save(key, { ...pending, savedAt: Date.now() });
+  pendingDownloads.delete(downloadKey);
+  return pending.bytes;
 }
 
 export function cachedBinary(
@@ -32,62 +147,115 @@ export async function cachedBinary(
   url: string,
   options: CachedBinaryOptions = {},
 ): Promise<ArrayBuffer | null> {
-  const key = `neos-replay-resource-v1:${url}`;
+  const { signal, version, chunkSize, validate, progress } = options;
+  assertNotAborted(signal);
+  const key = "neos-replay-resource-v1:" + url;
+  const downloadKey = JSON.stringify([key, version]);
+  if (pendingDownloads.has(downloadKey)) {
+    const bytes = await retryPendingDownload(key, downloadKey, options);
+    if (bytes) {
+      progress?.(1);
+      return bytes;
+    }
+  }
+
   let cached: CachedResource | undefined;
   try {
     cached = await get<CachedResource>(key);
     if (cached?.bytes === null && !options.allowNotFound) cached = undefined;
-    if (cached?.bytes) options.validate?.(cached.bytes);
-  } catch {
+    if (cached?.bytes) await validate?.(cached.bytes, "cache");
+  } catch (error) {
+    assertNotAborted(signal);
+    if (error instanceof ValidationDeferredError) throw error;
     cached = undefined;
   }
-  if (options.signal?.aborted) throw new Error("资源加载已取消");
-  if (
-    cached &&
-    (options.version === undefined || cached.version === options.version) &&
-    Date.now() - cached.savedAt < MAX_AGE
-  ) {
-    options.progress?.(1);
-    return cached.bytes;
-  }
-  const save = async (bytes: ArrayBuffer | null) => {
-    try {
-      await set(key, { bytes, savedAt: Date.now(), version: options.version });
-    } catch {
-      /* 缓存失败不影响本次播放。 */
+  assertNotAborted(signal);
+  const matchesVersion = version === undefined || cached?.version === version;
+  if (cached && matchesVersion) {
+    const age = Date.now() - cached.savedAt;
+    if (Number.isFinite(cached.savedAt) && age >= 0 && age < MAX_AGE) {
+      progress?.(1);
+      return cached.bytes;
     }
-  };
-  try {
+  }
+
+  const stale = matchesVersion && cached?.bytes ? cached : undefined;
+  const refresh = async (
+    requestSignal?: AbortSignal,
+    report?: (value: number) => void,
+  ) => {
     let requestUrl = url;
-    if (options.version !== undefined) {
+    if (version !== undefined) {
       const versioned = new URL(url, globalThis.location.href);
-      versioned.searchParams.set("v", options.version);
+      versioned.searchParams.set("v", version);
       requestUrl = versioned.href;
     }
-    const response = await pfetch(requestUrl, {
-      chunkSize: 5_000_000,
+    if (stale?.bytes) {
+      const remote = await checkUnchanged(requestUrl, stale, requestSignal);
+      assertNotAborted(requestSignal);
+      if (remote) {
+        await renew(key, stale, remote);
+        assertNotAborted(requestSignal);
+        report?.(1);
+        return stale.bytes;
+      }
+    }
+    const response = await fetchCdnResource(requestUrl, {
+      chunkSize,
       init: {
-        signal: options.signal,
-        cache: options.version === undefined ? undefined : "no-cache",
+        signal: requestSignal,
+        cache: stale || version !== undefined ? "no-cache" : undefined,
       },
-      progressCallback: options.progress,
+      progressCallback: report,
     });
+    // 正常分段已经合并为 200，代理即使配置了分段大小也只应返回完整文件。
+    if (response.status === 206 || response.headers.has("content-range"))
+      throw new Error("资源响应不完整，请重试");
     const bytes = await response.arrayBuffer();
-    options.validate?.(bytes);
-    await save(bytes);
+    const download = { bytes, version, ...validators(response.headers) };
+    try {
+      await validate?.(bytes, "download");
+    } catch (error) {
+      assertNotAborted(requestSignal);
+      if (error instanceof ValidationDeferredError)
+        pendingDownloads.set(downloadKey, download);
+      throw error;
+    }
+    assertNotAborted(requestSignal);
+    await save(key, { ...download, savedAt: Date.now() });
     return bytes;
+  };
+
+  if (stale && options.staleWhileRevalidate) {
+    progress?.(1);
+    const refreshKey = JSON.stringify([key, version ?? "", chunkSize ?? ""]);
+    if (!revalidations.has(refreshKey)) {
+      revalidations.add(refreshKey);
+      // 后台请求与单个调用方的进度和取消信号无关，结果仅供下次加载使用。
+      void refresh()
+        .catch(() => {
+          // 保留旧缓存，下次加载时重试。
+        })
+        .finally(() => revalidations.delete(refreshKey));
+    }
+    return stale.bytes;
+  }
+
+  try {
+    return await refresh(signal, progress);
   } catch (error) {
+    assertNotAborted(signal);
+    if (error instanceof ValidationDeferredError) throw error;
     if (
-      !options.signal?.aborted &&
       options.allowNotFound &&
       error instanceof ResourceHttpError &&
       error.status === 404
     ) {
       if (cached?.bytes) return cached.bytes;
-      await save(null);
+      await save(key, { bytes: null, savedAt: Date.now(), version });
       return null;
     }
-    if (cached && !options.signal?.aborted) return cached.bytes;
+    if (cached) return cached.bytes;
     throw error;
   }
 }

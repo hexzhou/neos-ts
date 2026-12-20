@@ -48,7 +48,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build && cp -r neos-assets dist/",
-    "build:prod": "vite build --base=https://cdn02.moecube.com:444/neos/ && cp -r neos-assets dist/",
+    "build:prod": "vite build --base=https://sapi.moecube.com:444/cdn/neos/ && cp -r neos-assets dist/",
     "fields:init": "git submodule update --init -- neos-filed",
     "fields:update": "git submodule update --init --remote -- neos-filed",
     "deploy": "npm run build && wrangler deploy --config wrangler.jsonc",
@@ -110,7 +110,7 @@
     "eslint-plugin-valtio": "^0.6.2",
     "prettier": "^3.0.1",
     "sass": "^1.65.1",
-    "tsrs": "7.1.0-beta.tsrs9",
+    "tsrs": "7.1.0",
     "typescript": "5.9.3",
     "vite": "^4.4.9",
     "vite-plugin-arraybuffer": "^0.0.6",

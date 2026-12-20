@@ -4,7 +4,10 @@ import { test } from "node:test";
 
 import initSqlJs from "sql.js";
 
-import { CardSources } from "../../src/api/ocgcore/cardSources.ts";
+import {
+  CardSources,
+  validateCardDatabase,
+} from "../../src/api/ocgcore/cardSources.ts";
 import {
   localReplayResources,
   preReleaseReplayResources,
@@ -88,6 +91,58 @@ test("only the official database can confirm the target of a password change", a
   } finally {
     sources.close();
   }
+});
+
+for (const [table, column] of [
+  ["datas", "id"],
+  ["datas", "type"],
+  ["texts", "id"],
+  ["texts", "name"],
+  ["texts", "desc"],
+]) {
+  test(`rejects a card database missing ${table}.${column} even on a cache hit`, async () => {
+    const SQL = await initSqlJs();
+    const db = new SQL.Database();
+    db.run(
+      "CREATE TABLE datas (id, type); CREATE TABLE texts (id, name, desc)",
+    );
+    db.run(`ALTER TABLE ${table} DROP COLUMN ${column}`);
+    const bytes = db.export().slice().buffer;
+    db.close();
+    for (const full of [false, true])
+      assert.throws(
+        () => validateCardDatabase(SQL, bytes, full),
+        /no such column/,
+      );
+    assert.throws(
+      () => new CardSources(SQL, { release: bytes, preRelease: bytes }),
+      /no such column/,
+    );
+  });
+}
+
+test("full validation rejects a truncated file and a corrupt data page with an intact schema", async () => {
+  const SQL = await initSqlJs();
+  const db = new SQL.Database();
+  db.run(
+    "CREATE TABLE datas (id, type); CREATE TABLE texts (id, name, desc); INSERT INTO datas VALUES (1, 2)",
+  );
+  const size = Number(db.exec("PRAGMA page_size")[0].values[0][0]);
+  const page = Number(
+    db.exec("SELECT rootpage FROM sqlite_master WHERE name = 'datas'")[0]
+      .values[0][0],
+  );
+  const bytes = db.export().slice().buffer;
+  db.close();
+  validateCardDatabase(SQL, bytes);
+  assert.throws(() => validateCardDatabase(SQL, bytes.slice(0, -1)));
+  // 破坏数据页的页类型，保持文件长度和 sqlite_master 不变。
+  new Uint8Array(bytes)[(page - 1) * size] = 0;
+  validateCardDatabase(SQL, bytes, false);
+  assert.throws(
+    () => validateCardDatabase(SQL, bytes),
+    /完整性校验失败|malformed/,
+  );
 });
 
 test("a missing source cannot be exposed as ready", async () => {

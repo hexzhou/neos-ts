@@ -1,3 +1,8 @@
+import {
+  isCdnProxyUnavailable,
+  setCdnProxyUnavailable,
+} from "@/infra/cdnProxy";
+
 import type { ReleasedCardCodeMap } from "../releasedCardCodeMap";
 import type { ReplayResources, ReplayWorkerResult } from "./replayWorker";
 import { parseYrp, yrpDecks } from "./yrp";
@@ -6,6 +11,7 @@ interface ReplayWorkerRequest {
   data: ArrayBuffer;
   game: number;
   resources?: ReplayResources;
+  cdnProxyUnavailable: boolean;
 }
 
 interface ReleasedCodesReply {
@@ -30,6 +36,7 @@ self.onmessage = async ({
     resolve?.(message.releasedCardCodes);
     return;
   }
+  setCdnProxyUnavailable(message.cdnProxyUnavailable);
   try {
     const yrp = parseYrp(message.data, !message.resources);
     const result: ReplayWorkerResult = { decks: yrpDecks(yrp, message.game) };
@@ -49,12 +56,13 @@ self.onmessage = async ({
       result.decks = rendered.decks;
     }
     self.postMessage(
-      { result },
+      { result, cdnProxyUnavailable: isCdnProxyUnavailable() },
       result.replay ? { transfer: [result.replay] } : undefined,
     );
   } catch (error) {
     self.postMessage({
       error: error instanceof Error ? error.message : "录像处理失败",
+      cdnProxyUnavailable: isCdnProxyUnavailable(),
     });
   }
 };

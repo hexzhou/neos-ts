@@ -11,7 +11,8 @@ import arraybuffer from "vite-plugin-arraybuffer";
 export default defineConfig({
   // 开发服务器和构建使用同一份子模块资源，保持场地图 URL 与现有部署兼容。
   publicDir: path.resolve(__dirname, "./neos-filed/artwork/public"),
-  worker: { format: "es" },
+  // 录像演算也通过资源代理加载脚本，需要解析共享模块中的 @/config。
+  worker: { format: "es", plugins: [tsconfigPaths()] },
   // Worker 按需加载内核，提前预打包可避免首次播放时触发整页刷新。
   optimizeDeps: { include: ["koishipro-core.js"] },
   plugins: [

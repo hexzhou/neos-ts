@@ -1,5 +1,5 @@
 import { useConfig } from "@/config";
-import { pfetch } from "@/infra/pfetch";
+import { fetchCdnResource } from "@/infra/cdnProxy";
 
 const {
   preReleaseResource: { config },
@@ -7,7 +7,7 @@ const {
 
 interface SuperPreInfo {
   /* only use id currently, other fields see:
-   * https://cdn02.moecube.com:444/ygopro-super-pre/data/test-release-v2.json
+   * https://sapi.moecube.com:444/cdn/ygopro-super-pre/data/test-release-v2.json
    * */
   id: number;
 }
@@ -18,7 +18,7 @@ export async function initSuperPrerelease(version?: string) {
   const url = new URL(config);
   if (version !== undefined) url.searchParams.set("v", version);
   const json = await (
-    await pfetch(url.href, {
+    await fetchCdnResource(url.href, {
       init: { cache: version === undefined ? undefined : "no-cache" },
     })
   ).text();

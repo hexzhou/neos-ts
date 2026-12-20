@@ -28,29 +28,30 @@
     }
   ],
   "assetsPath": "/neos-assets",
+  "cdnProxyPath": "/cdn",
   "localReplay": {
     "scripts": [
-      "https://cdn02.moecube.com:444/koishipro/script-zip/script.zip",
+      "https://sapi.moecube.com:444/cdn/koishipro/script-zip/script.zip",
       "https://cdntx.moecube.com/koishipro/script-zip/script.zip"
     ]
   },
   "releaseResource": {
-    "img": "https://cdn02.moecube.com:444/images/ygopro-images-zh-CN",
-    "cdb": "https://cdn02.moecube.com:444/ygopro-database/zh-CN/cards.cdb",
-    "lflist": "https://cdn02.moecube.com:444/ygopro-database/zh-CN/lflist.conf"
+    "img": "https://sapi.moecube.com:444/cdn/images/ygopro-images-zh-CN",
+    "cdb": "https://sapi.moecube.com:444/cdn/ygopro-database/zh-CN/cards.cdb",
+    "lflist": "https://sapi.moecube.com:444/cdn/ygopro-database/zh-CN/lflist.conf"
   },
   "preReleaseResource": {
-    "img": "https://cdn02.moecube.com:444/ygopro-super-pre/data/pics",
-    "cdb": "https://cdn02.moecube.com:444/ygopro-super-pre/data/test-release.cdb",
-    "scripts": "https://cdn02.moecube.com:444/ygopro-super-pre/data/script/",
-    "version": "https://cdn02.moecube.com:444/ygopro-super-pre/data/version.txt",
-    "lflist": "https://cdn02.moecube.com:444/ygopro-database/zh-CN/lflist.conf",
-    "config": "https://cdn02.moecube.com:444/ygopro-super-pre/data/test-release-v2.json"
+    "img": "https://sapi.moecube.com:444/cdn/ygopro-super-pre/data/pics",
+    "cdb": "https://sapi.moecube.com:444/cdn/ygopro-super-pre/data/test-release.cdb",
+    "scripts": "https://sapi.moecube.com:444/cdn/ygopro-super-pre/data/script/",
+    "version": "https://sapi.moecube.com:444/cdn/ygopro-super-pre/data/version.txt",
+    "lflist": "https://sapi.moecube.com:444/cdn/ygopro-database/zh-CN/lflist.conf",
+    "config": "https://sapi.moecube.com:444/cdn/ygopro-super-pre/data/test-release-v2.json"
   },
   "env408Resource": {
-    "lflist": "https://cdn02.moecube.com:444/cn-database/env408-zh-CN/expansions/lflist.conf"
+    "lflist": "https://sapi.moecube.com:444/cdn/cn-database/env408-zh-CN/expansions/lflist.conf"
   },
-  "stringsUrl": "https://cdn02.moecube.com:444/ygopro-database/zh-CN/strings.conf",
+  "stringsUrl": "https://sapi.moecube.com:444/cdn/ygopro-database/zh-CN/strings.conf",
   "loginUrl": "https://accounts.moecube.com/signin",
   "logoutUrl": "https://accounts.moecube.com/signout",
   "profileUrl": "https://accounts.moecube.com/profiles",

@@ -1,19 +1,39 @@
-interface FetchOptions {
+export interface FetchOptions {
   init?: RequestInit;
   progressCallback?: (progress: number) => void;
   timeoutMs?: number;
+  /** 在读取正文和报告进度前检查响应头。 */
+  acceptResponse?: (response: Response) => boolean;
   /** 启用 HTTP Range 下载，每段的最大字节数。 */
   chunkSize?: number;
 }
 
 export class ResourceHttpError extends Error {
   readonly status: number;
+  readonly headers?: Headers;
 
-  constructor(status: number) {
+  constructor(status: number, headers?: Headers) {
     super(`资源请求失败（HTTP ${status}）`);
     this.name = "ResourceHttpError";
     this.status = status;
+    this.headers = headers;
   }
+}
+
+/** 浏览器提供的是解压后的字节流，压缩表示的长度不能用于进度或缓存校验。 */
+export function identityContentLength(headers: Headers) {
+  const encoding = headers.get("content-encoding")?.toLowerCase();
+  return encoding && encoding !== "identity"
+    ? null
+    : headers.get("content-length");
+}
+
+function expectedTotalLength({ headers }: Response) {
+  const original = headers.get("x-uncompressed-content-length");
+  if (original && /^\d+$/.test(original) && Number(original) > 0)
+    return Number(original);
+  const length = identityContentLength(headers);
+  return length && /^\d+$/.test(length) ? Number(length) : 0;
 }
 
 /** 下载完整资源并报告进度；分段模式下每段分别计时。 */
@@ -29,7 +49,7 @@ export async function pfetch(
     options?.progressCallback?.(progress);
   };
   const reportLoaded = (loaded: number, response: Response) => {
-    const total = Number(response.headers.get("content-length")) || 0;
+    const total = expectedTotalLength(response);
     if (total > 0) reportProgress(loaded / total);
   };
 
@@ -77,7 +97,7 @@ async function fetchByRange(
             const total =
               partial.status === 206
                 ? Number(range?.match(/\/(\d+)$/)?.[1])
-                : Number(partial.headers.get("content-length"));
+                : expectedTotalLength(partial);
             if (total > 0)
               reportProgress(
                 ((partial.status === 206 ? offset : 0) + loaded) / total,
@@ -104,7 +124,7 @@ async function fetchByRange(
     if (!range || (encoding && encoding !== "identity")) {
       // 跨域响应未开放 Content-Range，或返回了压缩表示时，重新完整下载。
       return fetchResource(input, options, (loaded, full) => {
-        const total = Number(full.headers.get("content-length"));
+        const total = expectedTotalLength(full);
         if (total > 0) reportProgress(loaded / total);
       });
     }
@@ -172,7 +192,15 @@ async function fetchResource(
       ...options?.init,
       signal: controller.signal,
     });
-    if (!response.ok) throw new ResourceHttpError(response.status);
+    if (
+      !response.ok ||
+      (options?.acceptResponse && !options.acceptResponse(response))
+    ) {
+      const { status, headers } = response;
+      void response.body?.cancel().catch(() => {});
+      controller.abort();
+      throw new ResourceHttpError(status, headers);
+    }
     const reader = response.body?.getReader();
     if (!reader) throw new Error("资源内容为空，请重试");
     const chunks: Uint8Array[] = [];
@@ -196,6 +224,7 @@ async function fetchResource(
       headers: response.headers,
     });
   } catch (error) {
+    if (error instanceof ResourceHttpError) throw error;
     if (controller.signal.aborted)
       throw new Error("资源加载超时或已取消，请检查网络后重试");
     throw error;

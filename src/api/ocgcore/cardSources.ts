@@ -10,6 +10,8 @@ export interface CardDatabaseResources {
 
 const TYPE_MONSTER = 0x1;
 const TYPE_LINK = 0x4000000;
+const REQUIRED_COLUMNS =
+  "SELECT id, type FROM datas LIMIT 0; SELECT id, name, desc FROM texts LIMIT 0";
 
 function asciiLower(s: string): string {
   // 严格等价 SQLite 默认 LIKE：仅折叠 ASCII A-Z，非 ASCII 字符保持原样。
@@ -100,8 +102,7 @@ class CardDbIndex {
   constructor(SQL: SqlJsStatic, bytes: ArrayBuffer) {
     this.db = new SQL.Database(new Uint8Array(bytes));
     try {
-      // 资源缺表时在初始化阶段报错，但不扫描整库。
-      this.db.exec("SELECT * FROM datas LIMIT 0; SELECT * FROM texts LIMIT 0");
+      this.db.exec(REQUIRED_COLUMNS);
     } catch (error) {
       this.db.close();
       throw error;
@@ -396,6 +397,31 @@ function intersectSorted(a: number[], b: number[]): number[] {
     else j++;
   }
   return out;
+}
+
+/** 旧缓存只检查必需列；新下载的卡库还需校验文件长度与数据页。 */
+export function validateCardDatabase(
+  SQL: SqlJsStatic,
+  bytes: ArrayBuffer,
+  full = true,
+) {
+  const db = new SQL.Database(new Uint8Array(bytes));
+  try {
+    db.exec(REQUIRED_COLUMNS);
+    if (!full) return;
+
+    const [size, count] = db.exec("PRAGMA page_size; PRAGMA page_count;");
+    const pageSize = Number(size?.values[0]?.[0]);
+    const pageCount = Number(count?.values[0]?.[0]);
+    if (pageSize * pageCount !== bytes.byteLength)
+      throw new Error("卡片数据库长度不符，请重试");
+
+    const rows = db.exec("PRAGMA quick_check(1)")[0]?.values;
+    if (rows?.length !== 1 || rows[0].length !== 1 || rows[0][0] !== "ok")
+      throw new Error("卡片数据库完整性校验失败，请重试");
+  } finally {
+    db.close();
+  }
 }
 
 /** 卡库来源、读取顺序与超先行脚本需求共用同一份资源。 */
