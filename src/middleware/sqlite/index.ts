@@ -5,7 +5,7 @@
  *
  * */
 
-import initSqlJs from "sql.js";
+import initSqlJs, { type SqlJsStatic } from "sql.js";
 import sqlWasmUrl from "sql.js/dist/sql-wasm.wasm?url";
 
 import { isSuperReleaseCard } from "@/api";
@@ -15,8 +15,13 @@ import {
   constructCardMeta,
   validateCardDatabase,
 } from "@/api/ocgcore/cardSources";
+import { getCardResourceLocale } from "@/infra/language";
 import { pfetch } from "@/infra/pfetch";
-import { cachedBinary, ValidationDeferredError } from "@/infra/resourceCache";
+import {
+  cachedBinary,
+  type CardDatabase,
+  ValidationDeferredError,
+} from "@/infra/resourceCache";
 
 import type { FtsParams } from "./fts";
 import { createWeightedProgress } from "./progress";
@@ -110,39 +115,52 @@ function loadSql(onProgress?: (progress: number) => void) {
   return sqlPromise;
 }
 
+// 整包没有可信的分段总长度。写入缓存前确认页数、完整性和正式卡片表。
+function validateRecoveredDatabase(SQL: SqlJsStatic, bytes: ArrayBuffer) {
+  const db = new SQL.Database(new Uint8Array(bytes));
+  try {
+    const [size, count] = db.exec("PRAGMA page_size; PRAGMA page_count;");
+    if (
+      Number(size.values[0][0]) * Number(count.values[0][0]) !==
+        bytes.byteLength ||
+      db.exec("PRAGMA quick_check(1)")[0]?.values[0][0] !== "ok" ||
+      !db.exec(
+        `SELECT datas.id, datas.type, datas.alias, datas.setcode, texts.name, texts.desc
+         FROM datas JOIN texts USING(id) LIMIT 1`,
+      ).length
+    )
+      throw new Error("卡片数据库内容无效，请重试");
+  } finally {
+    db.close();
+  }
+}
+
 export default function <T extends sqliteCmd>(
   action: sqliteAction<T>,
 ): T extends sqliteCmd.INIT ? Promise<void> : sqliteResult {
   return helper(action) as any;
 }
 
-function updateDbUrls(info: InitInfo, language: string): void {
-  const languageMap: { [key: string]: string } = {
-    en: "en-US",
-    br: "en-US",
-    pt: "en-US",
-    fr: "en-US",
-    ja: "ja-JP",
-    ko: "ko-KR",
-    es: "es-ES",
-  };
-
-  const locale = languageMap[language] || "zh-CN";
-  info.releaseDbUrl = info.releaseDbUrl.replace("zh-CN", locale);
-  info.preReleaseDbUrl = info.preReleaseDbUrl.replace("zh-CN", locale);
-}
-
-async function validate(bytes: ArrayBuffer, source: "cache" | "download") {
+async function validate(
+  bytes: ArrayBuffer,
+  source: "cache" | "download" | "recovery",
+) {
   const header = new Uint8Array(bytes, 0, Math.min(16, bytes.byteLength));
   if (new TextDecoder().decode(header) !== "SQLite format 3\0")
     throw new Error("卡片数据库格式无效，请重试");
   // 每次都取当前的加载任务，重试不能继续等待上一轮已失败的任务。
   const SQL = await loadSql();
+  if (source === "recovery") {
+    validateRecoveredDatabase(SQL, bytes);
+    return;
+  }
   validateCardDatabase(SQL, bytes, source === "download");
 }
 
 async function initializeDatabases(info: InitInfo, generation: number) {
-  updateDbUrls(info, localStorage.getItem("language") || "cn");
+  const locale = getCardResourceLocale();
+  const releaseDbUrl = info.releaseDbUrl.replace("zh-CN", locale);
+  const preReleaseDbUrl = info.preReleaseDbUrl.replace("zh-CN", locale);
   let loading = true;
   const progress = createWeightedProgress((value) => {
     if (loading && generation === initGeneration)
@@ -150,7 +168,8 @@ async function initializeDatabases(info: InitInfo, generation: number) {
   });
   sqlFailure = undefined;
   const sql = loadSql((value) => progress("sql", value));
-  const releasePromise = cachedBinary(info.releaseDbUrl, {
+  const releasePromise = cachedBinary(releaseDbUrl, {
+    database: "release" satisfies CardDatabase,
     chunkSize: 5_000_000,
     staleWhileRevalidate: true,
     progress: (value) => progress("release", value),
@@ -158,24 +177,26 @@ async function initializeDatabases(info: InitInfo, generation: number) {
   });
   const preReleasePromise = Promise.resolve(info.preReleaseDbVersion).then(
     (version) =>
-      cachedBinary(info.preReleaseDbUrl, {
+      cachedBinary(preReleaseDbUrl, {
+        database: "prerelease" satisfies CardDatabase,
         version,
         progress: (value) => progress("preRelease", value),
         validate,
       }),
   );
+  const inputs = [sql, releasePromise, preReleasePromise] as const;
 
   try {
-    const [SQL, release, preRelease] = await Promise.all([
-      sql,
-      releasePromise,
-      preReleasePromise,
-    ]);
+    const [SQL, release, preRelease] = await Promise.all(inputs);
     if (generation !== initGeneration)
       throw new Error("资源初始化已被新请求替代");
     const previous = cardSources;
     cardSources = new CardSources(SQL, { release, preRelease });
     previous?.close();
+  } catch (error) {
+    // 等待其余下载停止写入进度和缓存，再允许下一轮初始化。
+    await Promise.allSettled(inputs);
+    throw error;
   } finally {
     loading = false;
   }

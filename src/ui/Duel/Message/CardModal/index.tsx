@@ -1,5 +1,4 @@
 import { LeftOutlined } from "@ant-design/icons";
-import { Divider, Drawer, Space, Tag } from "antd";
 import classnames from "classnames";
 import React, { useEffect } from "react";
 import { useTranslation } from "react-i18next";
@@ -15,7 +14,8 @@ import {
   matStore,
 } from "@/stores";
 import { registerDuelDialogReset } from "@/stores/duelDialogs";
-import { fieldSelection } from "@/stores/fieldSelection";
+import { fieldInteraction } from "@/stores/fieldCards";
+import { Divider, Drawer, Space, Tag } from "@/ui/controls";
 import { YgoCard } from "@/ui/Shared";
 
 import {
@@ -27,6 +27,7 @@ import {
   Type2StringCodeMap,
 } from "../../../../common";
 import { cancelOnRightClick } from "../../cancelOnRightClick";
+import { focusReader } from "../../useDecisionPriority";
 import { CardHints } from "../CardHints";
 import { Desc } from "./Desc";
 import styles from "./index.module.scss";
@@ -56,19 +57,21 @@ registerDuelDialogReset(() => Object.assign(store, defaultStore));
 export const CardModal = () => {
   const { t: i18n } = useTranslation("CardDetails");
   const snap = useSnapshot(store);
-  const { active: selectingOnField } = useSnapshot(fieldSelection);
+  const { active: selectingOnField } = useSnapshot(fieldInteraction);
   const cards = useSnapshot(cardStore);
   const { cardUuid } = snap;
   const liveCard = cards.inner.find((card) => card.uuid === cardUuid);
   const duelState = useSnapshot(matStore);
   const graveBlocked = isGraveInspectionBlocked(liveCard?.location, duelState);
+  const cardLeftBoard = cardUuid !== null && !liveCard;
   useEffect(() => {
-    if (graveBlocked) store.isOpen = false;
-  }, [graveBlocked]);
+    if (graveBlocked || cardLeftBoard) store.isOpen = false;
+  }, [graveBlocked, cardLeftBoard]);
   const summonIncomplete =
     liveCard && hasIncompleteSummon(liveCard as CardType);
 
   const { isOpen } = snap;
+  const open = isOpen && !graveBlocked && !cardLeftBoard;
   // 优先读取对局中的实时数据，使已打开的详情同步显示改名、属性和指示物。
   const meta = liveCard?.meta ?? snap.meta;
   const text = meta.text;
@@ -89,7 +92,7 @@ export const CardModal = () => {
     <Drawer
       // 查看卡片时保留选卡按钮的焦点，便于继续用键盘选择。
       autoFocus={false}
-      open={isOpen && !graveBlocked}
+      open={open}
       placement="left"
       onClose={() => (store.isOpen = false)}
       drawerRender={(node) => (
@@ -100,7 +103,7 @@ export const CardModal = () => {
           {node}
         </div>
       )}
-      rootClassName="duel-translucent-drawer"
+      rootClassName="duel-translucent-drawer duel-inspection-detail"
       className={classnames(styles.drawer, {
         [styles["field-selection"]]: selectingOnField,
       })}
@@ -140,36 +143,38 @@ export const CardModal = () => {
           </div>
         </div>
         <Divider style={{ margin: "0.625rem 0" }}></Divider>
-        {liveCard && <CardHints card={liveCard as CardType} />}
-        {summonIncomplete && (
-          <p
-            className={styles.summonIncomplete}
-            data-testid="card-summon-incomplete"
-          >
-            未正规登场
-          </p>
-        )}
-        {desc.length > 1 && (
-          <p className={styles.effectHeading}>
-            {i18n("PendulumScale")}：← {meta.data.lscale ?? 0} -{" "}
-            {meta.data.rscale ?? 0} →
-          </p>
-        )}
-        {desc.map((effect, index) =>
-          effect ? (
-            <React.Fragment key={index}>
-              {index > 0 && desc[0] && (
-                <Divider style={{ margin: "0.625rem 0" }} />
-              )}
-              {desc.length > 1 && (
-                <p className={styles.effectHeading}>
-                  {i18n(index ? "MonsterEffect" : "PendulumEffect")}
-                </p>
-              )}
-              <Desc desc={effect} />
-            </React.Fragment>
-          ) : null,
-        )}
+        <div className={styles.effects}>
+          {liveCard && <CardHints card={liveCard as CardType} />}
+          {summonIncomplete && (
+            <p
+              className={styles.summonIncomplete}
+              data-testid="card-summon-incomplete"
+            >
+              未正规登场
+            </p>
+          )}
+          {desc.length > 1 && (
+            <p className={styles.effectHeading}>
+              {i18n("PendulumScale")}：← {meta.data.lscale ?? 0} -{" "}
+              {meta.data.rscale ?? 0} →
+            </p>
+          )}
+          {desc.map((effect, index) =>
+            effect ? (
+              <React.Fragment key={index}>
+                {index > 0 && desc[0] && (
+                  <Divider style={{ margin: "0.625rem 0" }} />
+                )}
+                {desc.length > 1 && (
+                  <p className={styles.effectHeading}>
+                    {i18n(index ? "MonsterEffect" : "PendulumEffect")}
+                  </p>
+                )}
+                <Desc desc={effect} />
+              </React.Fragment>
+            ) : null,
+          )}
+        </div>
       </div>
     </Drawer>
   );
@@ -267,6 +272,13 @@ export const showCardModal = (
   },
 ) => {
   if (isGraveInspectionBlocked(card.location, matStore)) return;
+  // During a portrait question, the list and detail share the lower panel.
+  if (
+    document.documentElement.hasAttribute("data-duel-portrait") &&
+    document.querySelector(".duel-docked")
+  ) {
+    focusReader("inspection-list");
+  }
   store.isOpen = true;
   store.meta = card?.meta ?? defaultStore.meta;
   store.counters = card?.counters ?? defaultStore.counters;

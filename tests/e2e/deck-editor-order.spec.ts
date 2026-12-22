@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import initSqlJs from "sql.js";
 
 // 同名副本和多行主卡组共同覆盖按位置拖动，避免只按卡片密码操作。
@@ -15,13 +15,15 @@ const initialDeck = {
 };
 type Zone = "main" | "extra" | "side";
 let database: Buffer;
+let preReleaseDatabase: Buffer;
 
 test.beforeAll(async () => {
   const SQL = await initSqlJs();
   const db = new SQL.Database();
   db.run(
-    "CREATE TABLE datas (id INTEGER, type INTEGER, alias INTEGER DEFAULT 0); CREATE TABLE texts (id INTEGER, name TEXT, desc TEXT);",
+    "CREATE TABLE datas (id INTEGER, type INTEGER, alias INTEGER DEFAULT 0, setcode INTEGER DEFAULT 0); CREATE TABLE texts (id INTEGER, name TEXT, desc TEXT);",
   );
+  preReleaseDatabase = Buffer.from(db.export());
   for (const [base, count, type] of [
     [1000001, 20, 1],
     [2000001, 3, 0x41],
@@ -34,6 +36,11 @@ test.beforeAll(async () => {
       ]);
     }
   }
+  db.run("UPDATE texts SET desc = ? WHERE id = 1000001", [
+    "用于阅读滚动的卡片效果。".repeat(70) + "效果末尾。",
+  ]);
+  db.run("INSERT INTO datas (id, type) VALUES (3000001, 2)");
+  db.run("INSERT INTO texts VALUES (3000001, '短效果魔法', '抽1张卡。')");
   database = Buffer.from(db.export());
   db.close();
 });
@@ -43,7 +50,11 @@ test.beforeEach(async ({ page }) => {
     route.fulfill({ body: "1792173550" }),
   );
   await page.route(/\.cdb(?:\?.*)?$/, (route) =>
-    route.fulfill({ body: database }),
+    route.fulfill({
+      body: route.request().url().includes("test-release.cdb")
+        ? preReleaseDatabase
+        : database,
+    }),
   );
   await page.route("**/*.conf", (route) =>
     route.fulfill({ body: "!system 1211 确认" }),
@@ -71,6 +82,7 @@ test.beforeEach(async ({ page }) => {
   }, initialDeck);
   await expect(page.getByTestId("deck-start-training")).toBeEnabled();
   await expectOrder(page, "main", initialDeck.main);
+  await expect(page.getByTestId("route-veil")).toBeHidden();
 });
 
 const zone = (page: Page, type: Zone) =>
@@ -374,4 +386,237 @@ test("an expanded rail and settings stay above open card details", async ({
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   await expect(detail).toBeVisible();
+});
+
+test.describe("phone card details", () => {
+  test.use({
+    viewport: { width: 320, height: 640 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  test("keeps the inspector on screen when rotating a scrolled card list", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const result = page.locator('[data-card-source="search"]').first();
+    await result.scrollIntoViewIfNeeded();
+    await result.tap();
+    const detail = page.getByTestId("deck-card-detail");
+    await expect(detail).toBeInViewport({ ratio: 0.99 });
+    await page.setViewportSize({ width: 667, height: 375 });
+    await expect(detail).toBeInViewport({ ratio: 0.99 });
+    await detail.getByRole("button", { name: "关闭卡片详情" }).tap();
+    await expect(detail).toBeHidden();
+  });
+
+  test("reads a long card and dismisses it back to the same list position", async ({
+    page,
+    context,
+  }) => {
+    const input = page.getByTestId("deck-search-input");
+    await input.fill("排序测试卡");
+    await input.press("Enter");
+    await input.blur();
+    const result = page.locator(
+      '[data-card-source="search"][data-card-code="1000001"]',
+    );
+    await result.scrollIntoViewIfNeeded();
+    const position = () =>
+      result.evaluate((el) => el.getBoundingClientRect().top);
+    const before = await position();
+    await result.tap();
+    const detail = page.getByTestId("deck-card-detail");
+    const effect = detail.locator("section");
+    await expect(detail.getByTestId("deck-card-detail-name")).toHaveText(
+      "排序测试卡 1000001",
+    );
+    await expect(effect.getByText(/用于阅读滚动/)).toBeVisible();
+    await expect(detail).toHaveCSS("transform", "none");
+    await expect(detail).toBeInViewport({ ratio: 0.99 });
+    const box = (await detail.boundingBox())!;
+    expect(box.height).toBeLessThan(320);
+    expect((await effect.boundingBox())!.y + 40).toBeLessThan(
+      box.y + box.height,
+    );
+
+    const session = await context.newCDPSession(page);
+    const swipe = async (dx: number, dy: number) => {
+      const x = box.x + box.width * 0.78;
+      const y = box.y + box.height * 0.67;
+      await session.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x, y }],
+      });
+      for (let i = 1; i <= 8; i++) {
+        await session.send("Input.dispatchTouchEvent", {
+          type: "touchMove",
+          touchPoints: [{ x: x + (dx * i) / 8, y: y + (dy * i) / 8 }],
+        });
+      }
+      await session.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+      });
+    };
+    const effectTop = () =>
+      effect.evaluate((el) => el.getBoundingClientRect().top);
+    const initialTop = await effectTop();
+    await swipe(0, -135);
+    await expect.poll(effectTop).toBeLessThan(initialTop - 30);
+    // The second contact starts and ends outside the panel before the first finger moves.
+    await effect.evaluate((body) => {
+      const outside = document.querySelector(
+        '[data-testid="deck-search-input"]',
+      )!;
+      const touch = (identifier: number, target: Element, clientX: number) =>
+        new Touch({
+          identifier,
+          target,
+          clientX,
+          clientY: target.getBoundingClientRect().top + 8,
+        });
+      const first = touch(1, body, 220);
+      const second = touch(2, outside, 100);
+      const end = touch(1, body, 70);
+      const dispatch = (type: string, changed: Touch, touches: Touch[]) =>
+        changed.target.dispatchEvent(
+          new TouchEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            touches,
+            changedTouches: [changed],
+          }),
+        );
+      dispatch("touchstart", first, [first]);
+      dispatch("touchstart", second, [first, second]);
+      dispatch("touchend", second, [first]);
+      dispatch("touchmove", end, [end]);
+      dispatch("touchend", end, []);
+    });
+    await expect(
+      detail.getByRole("button", { name: "关闭卡片详情" }),
+    ).toBeVisible();
+    await swipe(-145, 2);
+    await expect(detail).toBeHidden();
+    expect(await position()).toBeCloseTo(before);
+    await expect(input).toHaveValue("排序测试卡");
+
+    await input.fill("短效果魔法");
+    await input.press("Enter");
+    await page
+      .locator('[data-card-code="3000001"][data-card-source="search"]')
+      .tap();
+    await expect(effect).toContainText("抽");
+    expect((await detail.boundingBox())!.height).toBeLessThan(box.height);
+    await expect(detail.locator("dt")).toHaveCount(1);
+    await detail.getByRole("button", { name: "关闭卡片详情" }).tap();
+    await expect(detail).toBeHidden();
+    await session.detach();
+  });
+});
+
+test.describe("portrait deck search", () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    deviceScaleFactor: 3,
+    isMobile: true,
+    hasTouch: true,
+  });
+
+  test("keeps the player's scale when searching before and after a pinch", async ({
+    page,
+    context,
+  }, info) => {
+    const input = page.getByTestId("deck-search-input");
+    await input.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await expect(input).toHaveCSS("font-size", "16px");
+    const scale = () => page.evaluate(() => visualViewport!.scale);
+    const initial = await scale();
+    const card = cards(page, "main").first();
+    const cardWidth = () =>
+      card.evaluate((el) => el.getBoundingClientRect().width);
+    const width = await cardWidth();
+
+    // Touch coordinates are relative to the visible viewport after a pinch.
+    const center = (target: Locator) =>
+      target.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        return {
+          x: Math.round(
+            rect.left + rect.width / 2 - visualViewport!.offsetLeft,
+          ),
+          y: Math.round(rect.top + rect.height / 2 - visualViewport!.offsetTop),
+        };
+      });
+
+    const searchAtScale = async (
+      query: string,
+      count: number,
+      expected: number,
+    ) => {
+      const point = await center(input);
+      await page.touchscreen.tap(point.x, point.y);
+      await expect(input).toBeFocused();
+      expect(await scale()).toBeCloseTo(expected);
+      await input.fill(query);
+      await input.press("Enter");
+      await expect(page.locator('[data-card-source="search"]')).toHaveCount(
+        count,
+      );
+      expect(await scale()).toBeCloseTo(expected);
+      await input.blur();
+      expect(await scale()).toBeCloseTo(expected);
+      expect(await cardWidth()).toBeCloseTo(width);
+    };
+
+    await searchAtScale("排序测试卡 100000", 9, initial);
+    await page.screenshot({ path: info.outputPath("search-initial.png") });
+
+    // Send native touchscreen pinches through Chrome's input pipeline.
+    const session = await context.newCDPSession(page);
+    await session.send("Input.synthesizePinchGesture", {
+      ...(await center(input)),
+      scaleFactor: 1.8,
+      gestureSourceType: "touch",
+    });
+    await expect.poll(scale).toBeGreaterThan(initial * 1.5);
+    const zoomed = await scale();
+    await searchAtScale("排序测试卡", 23, zoomed);
+    await page.screenshot({ path: info.outputPath("search-zoomed.png") });
+    // Start on distinct draggable cards so each target receives one touch.
+    const results = page.locator('[data-card-source="search"]');
+    await results
+      .nth(11)
+      .evaluate((el) =>
+        el.scrollIntoView({ block: "center", inline: "center" }),
+      );
+    const first = await center(results.nth(2));
+    const second = await center(results.nth(20));
+    await session.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [first, second],
+    });
+    for (let step = 1; step <= 8; step++) {
+      const dx = ((second.x - first.x) * step) / 18;
+      const dy = ((second.y - first.y) * step) / 18;
+      await session.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [
+          { x: first.x + dx, y: first.y + dy },
+          { x: second.x - dx, y: second.y - dy },
+        ],
+      });
+    }
+    await session.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+    await expect.poll(scale).toBeCloseTo(initial);
+    expect(await cardWidth()).toBeCloseTo(width);
+    await page.screenshot({ path: info.outputPath("search-restored.png") });
+    for (const zone of ["main", "extra", "side"] as const) {
+      await expectOrder(page, zone, initialDeck[zone]);
+    }
+    await session.detach();
+  });
 });

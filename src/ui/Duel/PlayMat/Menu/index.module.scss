@@ -1,31 +1,47 @@
+@use "/src/styles/glass";
+@use "/src/styles/utils.scss";
+
 .menu-container {
   position: fixed;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  max-width: clamp(144px, calc((100vw - 820px * var(--duel-desktop-scale, 1)) / 2 - 16px), 370px);
-  color: #1b2b32;
+  max-width: clamp(
+    144px,
+    calc((100vw - 820px * var(--neos-adaptive-scale)) / 2 - 16px),
+    370px
+  );
+  color: var(--ink-light);
   gap: 0.375rem;
   bottom: 1.25rem;
   right: max(8px, env(safe-area-inset-right));
   z-index: 999;
-  background: #f6f8f2;
-  border: 1px solid #a5b4ae;
-  border-top: 3px solid #dfea53;
-  box-shadow: 0 4px 16px #0714164d;
-  padding: 0.5rem;
-  border-radius: 2px;
+  @include glass.pane(15px, 10px, var(--field-glass));
+  padding: calc(0.5rem + 1px);
+  :global(.neos-btn-text) {
+    background: #a9e5ff12;
+    border-radius: 50%;
+  }
   overflow: hidden;
+}
+
+.surrenderMenu {
+  width: max-content;
+}
+
+// Keep the destructive action out of reach until the player minimizes or submits.
+:global(html[data-duel-portrait] body:has(.duel-card-choice .neos-modal-mask)) .surrender {
+  visibility: hidden;
 }
 
 .replayStatus {
   font-size: 11px;
   white-space: nowrap;
-  color: #385353;
+  color: var(--signal);
   padding-inline: 4px;
 }
 
-:global(.ant-dropdown-menu-item) {
+:global(.neos-dropdown-menu-item) {
   gap: 0.5rem;
 }
 
@@ -70,7 +86,7 @@
   line-height: 1;
   padding: 0;
 
-  :global(.ant-btn-icon) {
+  :global(.neos-btn-icon) {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -78,7 +94,7 @@
 
   &[data-chain-setting="all"] {
     background: #315f64;
-    border-color: #dfea53;
+    border-color: var(--gold);
   }
 
   &[data-chain-setting="ignore"] {
@@ -95,9 +111,16 @@
     max-width: none;
     justify-content: flex-end;
     gap: 2px;
-    :global(.ant-btn) {
+    :global(.neos-btn) {
       min-height: 32px;
     }
+  }
+}
+
+@include utils.portrait-duel-phone {
+  .menu-container {
+    position: static;
+    width: 100%;
   }
 }
 
@@ -107,22 +130,60 @@
     margin-top: auto;
     width: 100%;
     max-width: none;
-    max-height: 45%;
-    overflow-y: auto;
+    max-height: min(45%, 116px);
+    min-height: 44px;
+    overflow: auto;
+    flex-wrap: nowrap;
     overscroll-behavior: contain;
     flex-shrink: 0;
     padding: 2px;
     gap: 2px;
-    justify-content: center;
+    justify-content: safe center;
+    > * { flex-shrink: 0; }
+
+    // A live player needs all three icon targets without scrolling.
+    &:has(> .surrender) {
+      align-self: flex-end;
+      align-items: stretch;
+      min-width: min-content;
+
+      > .caseButton {
+        flex-shrink: 1;
+        padding: 1px 2px;
+        border-radius: 10px;
+        line-height: 1.15;
+        text-wrap: balance;
+        overflow-wrap: anywhere;
+      }
+    }
   }
+}
+
+:global(html[data-duel-portrait]) {
+  .menu-container {
+    flex: none;
+    height: 40px;
+    padding: 1px 3px;
+    gap: 2px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    justify-content: safe flex-end;
+    > * { flex-shrink: 0; }
+  }
+}
+
+:global(html:is([data-duel-portrait], [data-duel-landscape])) {
+  // Touch browsers keep hover labels above the input after a tap.
+  .readerTip { display: none; }
+
   .chain-control {
     left: calc(50% - 2 * (var(--block-width) + var(--col-gap)));
     top: 50%;
     transform: translate(-50%, -50%) translateZ(1px);
     .chain-button {
-      width: max(48px, calc(32px / var(--neos-adaptive-scale)));
-      height: max(48px, calc(32px / var(--neos-adaptive-scale)));
-      font-size: max(22px, calc(14px / var(--neos-adaptive-scale)));
+      width: calc(36px / var(--neos-adaptive-scale));
+      height: calc(36px / var(--neos-adaptive-scale));
+      font-size: calc(16px / var(--neos-adaptive-scale));
     }
   }
 }

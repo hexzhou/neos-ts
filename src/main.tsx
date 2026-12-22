@@ -16,20 +16,27 @@
  * */
 import "u-reset.css";
 import "overlayscrollbars/overlayscrollbars.css";
+import "@/styles/controls.scss";
 import "@/styles/core.scss";
 import "@/styles/inject.scss";
 
-import { ProConfigProvider } from "@ant-design/pro-provider";
-import { App } from "antd";
 import React from "react";
 import ReactDOM from "react-dom/client";
 
+import { useConfig } from "@/config";
+import { watchDiagnostics } from "@/infra/diagnostics";
+import { FeedbackProvider } from "@/ui/controls";
 import { NeosConfigProvider } from "@/ui/NeosConfigProvider";
 
 import { I18NProvider } from "./ui/I18N";
 import { NeosRouter } from "./ui/NeosRouter";
 
+document.documentElement.style.setProperty(
+  "--arena-art",
+  'url("' + useConfig().assetsPath + '/duel-academy.webp")',
+);
 const browserDefaults = new AbortController();
+watchDiagnostics(browserDefaults.signal);
 const browserEventOptions = {
   capture: true,
   passive: false,
@@ -37,10 +44,23 @@ const browserEventOptions = {
 };
 
 // 只取消浏览器默认行为，继续传递游戏需要的右键和触摸事件。
-for (const type of ["contextmenu", "gesturestart", "gesturechange"]) {
+window.addEventListener(
+  "contextmenu",
+  (event) => event.preventDefault(),
+  browserEventOptions,
+);
+
+for (const type of ["gesturestart", "gesturechange"]) {
   window.addEventListener(
     type,
-    (event) => event.preventDefault(),
+    (event) => {
+      if (
+        !window.matchMedia("(any-pointer: coarse)").matches ||
+        !document.querySelector("[data-native-pinch-zoom]")
+      ) {
+        event.preventDefault();
+      }
+    },
     browserEventOptions,
   );
 }
@@ -80,11 +100,9 @@ const root = ReactDOM.createRoot(
 root.render(
   <I18NProvider>
     <NeosConfigProvider>
-      <App>
-        <ProConfigProvider>
-          <NeosRouter />
-        </ProConfigProvider>
-      </App>
+      <FeedbackProvider>
+        <NeosRouter />
+      </FeedbackProvider>
     </NeosConfigProvider>
   </I18NProvider>,
 );

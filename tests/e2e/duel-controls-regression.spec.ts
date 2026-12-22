@@ -79,7 +79,7 @@ test("searching the shared deck picker preserves selection in the room and sends
   await select.click();
   await expect(select.locator("input")).toBeEditable();
   await select.locator("input").fill("Deck B");
-  await page.locator('.ant-select-item-option[title="Deck B"]').click();
+  await page.locator('.neos-select-item-option[title="Deck B"]').click();
   await navigate(page, "/waitroom");
   const roomSelect = page.getByTestId("waitroom-deck-select");
   await expect(roomSelect).toContainText("Deck B");
@@ -96,7 +96,7 @@ test("searching the shared deck picker preserves selection in the room and sends
   await roomSelect.click();
   await expect(roomSelect.locator("input")).toBeEditable();
   await roomSelect.locator("input").fill("Deck A");
-  await page.locator('.ant-select-item-option[title="Deck A"]').click();
+  await page.locator('.neos-select-item-option[title="Deck A"]').click();
   await expect(roomSelect).toContainText("Deck A");
   await page.getByTestId("waitroom-ready-toggle").click();
   const sent = await packets(page);
@@ -171,7 +171,99 @@ test("rock, scissors and paper use the server's wire values and display each pla
   }
 });
 
-test("field controls follow the EX zones or deck and remain operable with and without the right rail", async ({
+test.describe("landscape player controls", () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test("a scrolled room keeps repeated hand choices clear of the prompt", async ({
+    page,
+  }) => {
+    // Safari reports the width between the two landscape insets.
+    await page.setViewportSize({ width: 750, height: 280 });
+    await setup(page);
+    await navigate(page, "/waitroom");
+    const start = page.getByTestId("waitroom-start");
+    await expect(start).toBeVisible();
+    await start.evaluate((element) => element.scrollIntoView({ block: "end" }));
+    for (const hand of ["rock", "scissors", "paper"]) {
+      await page.evaluate(async () => {
+        const { default: selectHand } = await import(
+          "/src/service/mora/selectHand.ts"
+        );
+        const { getUIContainer } = await import("/src/container/compat.ts");
+        selectHand(getUIContainer(), {
+          msg: "stoc_select_hand",
+          stoc_select_hand: {},
+        });
+      });
+      await expect(start).toHaveText("请猜拳");
+      await expect(start).toBeInViewport({ ratio: 1 });
+      const popup = page.locator(".neos-popover:visible");
+      await expect(popup).toBeInViewport({ ratio: 1 });
+      const panel = (await popup.boundingBox())!;
+      const prompt = (await start.boundingBox())!;
+      expect(panel.y + panel.height).toBeLessThan(prompt.y);
+      const buttons = popup.getByRole("button");
+      await expect(buttons).toHaveText(["石头", "剪刀", "布"]);
+      for (const button of await buttons.all()) {
+        await expect(button).toBeInViewport({ ratio: 1 });
+      }
+      await page.getByTestId(`waitroom-mora-${hand}`).tap();
+      await expect(popup).toBeHidden();
+    }
+  });
+
+  test("surrender fits beside diagnostics and requires a separate confirmation", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 844, height: 390 });
+    await setup(page);
+    await page.evaluate(async () => {
+      const { beginLive } = await import("/src/infra/diagnostics/index.ts");
+      beginLive();
+    });
+    await page.addStyleTag({
+      content:
+        "html[data-duel-landscape] { --duel-safe-left: 47px; --duel-safe-right: 47px; }",
+    });
+    await navigate(page, "/duel");
+    const toolbar = page.getByTestId("duel-toolbar");
+    const surrender = page.getByTestId("duel-surrender");
+    const confirm = page.getByTestId("duel-surrender-confirm");
+    await expect(toolbar).toContainText("诊断编号");
+    await expect(toolbar.getByRole("button")).toHaveCount(4);
+    // Check before tap(), which would scroll a clipped button into view.
+    for (const button of await toolbar.getByRole("button").all()) {
+      await expect(button).toBeInViewport({ ratio: 1 });
+    }
+    const box = (await surrender.boundingBox())!;
+    expect(box.width).toBeGreaterThanOrEqual(36);
+    expect(box.x + box.width).toBeLessThanOrEqual(844 - 47);
+    const sent = await packets(page);
+    await surrender.tap();
+    await expect(confirm).toBeInViewport({ ratio: 1 });
+    const menu = page.getByRole("menu");
+    const popup = (await menu.boundingBox())!;
+    expect(popup.y + popup.height).toBeLessThan(
+      (await toolbar.boundingBox())!.y,
+    );
+    const question = menu.getByText("是否投降？");
+    expect(
+      await question.evaluate((element) => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        return range.getClientRects().length;
+      }),
+    ).toBe(1);
+    await page.getByRole("menuitem", { name: "取消" }).tap();
+    await expect(confirm).toBeHidden();
+    expect(await packets(page)).toEqual(sent);
+    await surrender.tap();
+    await confirm.tap();
+    expect(await packets(page)).toEqual([...sent, [1, 0, 0x14]]);
+  });
+});
+
+test("field controls follow the EX zone and own deck across viewport sizes and remain operable", async ({
   page,
 }, testInfo) => {
   await setup(page);
@@ -236,11 +328,6 @@ test("field controls follow the EX zones or deck and remain operable with and wi
     const deck = page.locator(
       '[data-testid="duel-zone"][data-zone="DECK"][data-controller="0"]',
     );
-    const leftEx = page.locator(
-      '[data-testid="duel-zone"][data-zone="MZONE"][data-sequence="5"]',
-    );
-    if (size.height === 390)
-      await expect(page.locator("html")).toHaveAttribute("data-duel-landscape", "");
     await expect
       .poll(async () => {
         const a = (await phase.boundingBox())!;
@@ -249,16 +336,12 @@ test("field controls follow the EX zones or deck and remain operable with and wi
         const d = (await deck.boundingBox())!;
         const outside = (await page.locator('[data-testid="duel-zone"][data-zone="REMOVED"][data-controller="0"]').boundingBox())!;
         const scale = b.width / 120;
-        const compact = await page.locator("html").evaluate((el) => el.hasAttribute("data-duel-landscape"));
-        const chainFits = compact
-          ? c.x + c.width <= (await leftEx.boundingBox())!.x &&
-            Math.abs(c.y + c.height / 2 - b.y - b.height / 2) < 1
-          : c.x + c.width / 2 > d.x + d.width / 2 && c.y + c.height / 2 < d.y;
         return (
           a.x > b.x + b.width &&
           Math.abs(a.y + a.height / 2 + 3.5 * scale - b.y - b.height / 2) < 1 &&
           Math.abs(a.x + a.width / 2 - (b.x + b.width + outside.x) / 2) < 1 &&
-          chainFits &&
+          c.x + c.width / 2 > d.x + d.width / 2 &&
+          c.y + c.height / 2 < d.y &&
           c.x + c.width <= size.width &&
           c.y >= 0 &&
           Math.abs(c.width - c.height) < 1
@@ -533,6 +616,24 @@ function seatEntry(pos: number, name: string) {
   return payload;
 }
 
+test("waiting remains visible across a public dice result until this seat receives a choice", async ({
+  page,
+}) => {
+  await setup(page);
+  await navigate(page, "/duel");
+  const waiting = page.getByTestId("duel-waiting");
+  await page.evaluate(() => window.__phaseMessage([3]));
+  await expect(waiting).toBeVisible();
+  await page.evaluate(() => window.__phaseMessage([131, 1, 1, 6]));
+  const result = page.locator(".neos-message-notice").filter({ hasText: /6/ });
+  await expect(result).toBeVisible();
+  await page.evaluate(() => window.__phaseMessage([3]));
+  await expect(result).toBeHidden();
+  await expect(waiting).toBeVisible();
+  await page.evaluate(() => window.__phaseMessage([11, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0]));
+  await expect(waiting).toBeHidden();
+});
+
 test("waiting room preserves seat IDs and confirmed readiness across role and roster packets", async ({
   page,
 }) => {
@@ -600,4 +701,62 @@ test("Koishi server menu entries are excluded from waiting-room identities", asy
   await page.goto("/waitroom");
   await page.getByRole("button", { name: "返回大厅" }).click();
   await expect(page).toHaveURL(/\/match$/);
+});
+
+test("waiting room preloads only the seated player's current deck and locale", async ({
+  page,
+}) => {
+  await setup(page);
+  await roomPacket(page, 0x13, [7]); // Observer
+  await page.evaluate(async () => {
+    const { roomStore, deckStore } = await import("/src/stores/index.ts");
+    const { connectionStore } = await import("/src/stores/connectionStore.ts");
+    roomStore.joined = true;
+    connectionStore.set("connected");
+    deckStore.decks[0].main.push(89631139, 0, 999999999, 15025844, 55144522);
+    // Hold only speculative requests. Keep the callbacks to simulate late events.
+    window.__images = [];
+    const proto = HTMLImageElement.prototype;
+    const src = Object.getOwnPropertyDescriptor(proto, "src")!;
+    Object.defineProperty(proto, "src", {
+      ...src,
+      set(url) {
+        if (this.fetchPriority !== "low") return src.set!.call(this, url);
+        window.__images.push({ url, fail: this.onerror });
+      },
+    });
+  });
+  const urls = () =>
+    page.evaluate(() =>
+      window.__images.map((image) => image.url.split("/").slice(-2).join("/")),
+    );
+  await navigate(page, "/waitroom");
+  const picker = page.getByTestId("waitroom-deck-select");
+  await expect(picker).toContainText("Deck A");
+  expect(await urls()).toEqual([]);
+
+  await roomPacket(page, 0x13, [0]);
+  const zh = "ygopro-images-zh-CN/";
+  const en = "ygopro-images-en-US/";
+  const first = [zh + "89631139.webp", zh + "15025844.webp"];
+  await expect.poll(urls).toEqual(first);
+  await page.getByTestId("waitroom-ready-toggle").click();
+  expect((await packets(page)).at(-1)![2]).toBe(0x22);
+
+  await page.evaluate(() => {
+    localStorage.setItem("language", "en");
+    dispatchEvent(new StorageEvent("storage", { key: "language" }));
+  });
+  const second = [...first, en + "89631139.webp", en + "15025844.webp"];
+  await expect.poll(urls).toEqual(second);
+  await picker.click();
+  await page.locator('.neos-select-item-option[title="Deck B"]').click();
+  const third = [...second, en + "46986414.webp", en + "23995346.webp"];
+  await expect.poll(urls).toEqual(third);
+  await roomPacket(page, 0x13, [7]);
+  await expect(page.getByTestId("waitroom-ready-toggle")).toHaveCount(0);
+  await page.evaluate(() => {
+    for (const image of window.__images.slice()) image.fail();
+  });
+  expect(await urls()).toEqual(third);
 });

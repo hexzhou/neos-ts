@@ -4,17 +4,27 @@ import initSqlJs from "sql.js";
 import {
   CTOS_HAND_RESULT,
   CTOS_HS_READY,
+  CTOS_HS_START,
   CTOS_JOIN_GAME,
+  CTOS_RESPONSE,
   CTOS_SURRENDER,
   CTOS_TP_RESULT,
   CTOS_UPDATE_DECK,
+  MSG_DAMAGE,
+  MSG_DRAW,
+  MSG_MOVE,
+  MSG_NEW_TURN,
+  MSG_SELECT_CARD,
+  MSG_SELECT_IDLE_CMD,
   MSG_SIBYL_NAME,
   MSG_START,
+  MSG_UPDATE_DATA,
   MSG_WIN,
   STOC_DUEL_END,
   STOC_ERROR_MSG,
   STOC_GAME_MSG,
   STOC_HAND_RESULT,
+  STOC_HS_PLAYER_CHANGE,
   STOC_HS_PLAYER_ENTER,
   STOC_JOIN_GAME,
   STOC_REPLAY,
@@ -46,15 +56,18 @@ test.beforeAll(async () => {
   const SQL = await initSqlJs();
   const db = new SQL.Database();
   db.run(
-    "CREATE TABLE datas (id INTEGER, type INTEGER, alias INTEGER DEFAULT 0); CREATE TABLE texts (id INTEGER, name TEXT, desc TEXT);",
+    "CREATE TABLE datas (id INTEGER, type INTEGER, atk INTEGER DEFAULT 0, def INTEGER DEFAULT 0, alias INTEGER DEFAULT 0, setcode INTEGER DEFAULT 0); CREATE TABLE texts (id INTEGER, name TEXT, desc TEXT);",
   );
-  for (const [i, type] of [1, 0x41, 1, 2].entries()) {
+  for (const [i, type] of [1, 0x41, 1, 2, 0x41].entries()) {
     db.run("INSERT INTO datas (id, type) VALUES (?, ?)", [1000001 + i, type]);
-    db.run("INSERT INTO texts VALUES (?, ?, '')", [
+    db.run("INSERT INTO texts VALUES (?, ?, ?)", [
       1000001 + i,
       `训练测试卡 ${i}`,
+      `训练效果 ${i}。`,
     ]);
   }
+  db.run("INSERT INTO datas (id, type, atk, def) VALUES (98978921, 67108865, 1000, 2)");
+  db.run("INSERT INTO texts VALUES (98978921, 'Link Spider', '')");
   database = Buffer.from(db.export());
   db.close();
 });
@@ -88,8 +101,7 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
-/** 初始化持久化卡组，再修改编辑器内容，模拟用户尚未点击保存的状态。 */
-async function setupEditor(page: Page) {
+async function openEditor(page: Page, deck: typeof savedDeck) {
   await page.goto("/match");
   await expect(page.getByTestId("match-deck-select")).toBeVisible();
   await page.evaluate(async (deck) => {
@@ -106,8 +118,15 @@ async function setupEditor(page: Page) {
     );
     history.pushState({}, "", "/build");
     dispatchEvent(new PopStateEvent("popstate"));
-  }, savedDeck);
+  }, deck);
   await expect(page.getByTestId("deck-start-training")).toBeEnabled();
+  // 转场时按钮已经启用，但编辑器仍然 inert，名称输入框无法获得焦点。
+  await expect(page.getByTestId("route-veil")).toBeHidden();
+}
+
+/** 初始化持久化卡组，再修改编辑器内容，模拟用户尚未点击保存的状态。 */
+async function setupEditor(page: Page) {
+  await openEditor(page, savedDeck);
   await page.evaluate(async (deck) => {
     const { editDeckStore } = await import("/src/ui/BuildDeck/store.ts");
     const { fetchCard } = await import("/src/api/index.ts");
@@ -116,7 +135,9 @@ async function setupEditor(page: Page) {
     editDeckStore.side = deck.side.map(fetchCard);
     editDeckStore.edited = true;
   }, currentDeck);
-  await page.getByPlaceholder("请输入卡组名字").fill(currentDeck.deckName);
+  const name = page.getByPlaceholder("请输入卡组名字");
+  await name.fill(currentDeck.deckName);
+  await expect(name).toHaveValue(currentDeck.deckName);
 }
 
 /** 组装真实 srvpro2 二进制包头，让训练测试覆盖消息适配和服务层。 */
@@ -131,12 +152,17 @@ function packet(proto: number, payload: Buffer | number[] = []) {
 
 /** 可覆盖服务器回报的规则，用于确认客户端拒绝未生效的训练设置。 */
 interface ServerRules {
+  extraSize?: number;
   mode?: number;
   noCheck?: boolean;
   noShuffle?: boolean;
   handSize?: number;
   startPlayer?: number;
   confirmRoom?: boolean;
+  waitForEditor?: boolean;
+  delaySeat?: boolean;
+  seatFirst?: boolean;
+  holdResult?: "hand" | "turn";
   opponentHand?: number;
   deckError?: boolean;
 }
@@ -158,10 +184,11 @@ async function mockServer(page: Page, rules: ServerRules = {}) {
     socket.onClose(() => {
       session.closed = true;
     });
-    socket.onMessage((message) => {
+    socket.onMessage(async (message) => {
       const data = Buffer.from(message);
       session.packets.push(data);
       if (data[2] === CTOS_JOIN_GAME && rules.confirmRoom !== false) {
+        if (rules.waitForEditor) await page.getByTestId("deck-start-training").waitFor();
         const info = Buffer.alloc(20);
         info.writeUInt32LE(0xffffffff, 0);
         info[4] = 5;
@@ -179,10 +206,12 @@ async function mockServer(page: Page, rules: ServerRules = {}) {
         socket.send(
           Buffer.concat([
             packet(STOC_JOIN_GAME, info),
+            ...(rules.seatFirst ? [packet(STOC_TYPE_CHANGE, [0])] : []),
             playerEnter("Test", 0),
             playerEnter("Rainbow", 1),
-            packet(STOC_TYPE_CHANGE, [0]),
-            packet(STOC_TYPE_CHANGE, [0]),
+            ...(rules.delaySeat || rules.seatFirst
+              ? []
+              : [packet(STOC_TYPE_CHANGE, [0]), packet(STOC_TYPE_CHANGE, [0])]),
           ]),
         );
       }
@@ -192,21 +221,21 @@ async function mockServer(page: Page, rules: ServerRules = {}) {
         error.writeUInt32LE(0x40000000 | 1000003, 4);
         socket.send(packet(STOC_ERROR_MSG, error));
       }
-      if (data[2] === CTOS_HAND_RESULT)
+      if (data[2] === CTOS_HAND_RESULT && rules.holdResult !== "hand")
         socket.send(
           Buffer.concat([
             packet(STOC_HAND_RESULT, [2, rules.opponentHand ?? 1]),
             packet(STOC_SELECT_TP),
           ]),
         );
-      if (data[2] === CTOS_TP_RESULT) {
+      if (data[2] === CTOS_TP_RESULT && rules.holdResult !== "turn") {
         const start = Buffer.alloc(18);
         start[0] = MSG_START;
         start[1] = rules.startPlayer ?? (data[3] === 1 ? 0 : 1);
         start.writeInt32LE(8000, 2);
         start.writeInt32LE(8000, 6);
         start.writeInt16LE(currentDeck.main.length, 10);
-        start.writeInt16LE(1, 12);
+        start.writeInt16LE(rules.extraSize ?? currentDeck.extra.length, 12);
         start.writeInt16LE(40, 14);
         socket.send(packet(STOC_GAME_MSG, start));
       }
@@ -318,6 +347,243 @@ async function assertEditorPreserved(page: Page) {
     training: false,
   });
 }
+
+test.describe("portrait training inspection", () => {
+  test.use({
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 375, height: 812 },
+  });
+
+  test("browses the extra deck and keeps the stack tappable across drawer changes", async ({
+    page,
+  }) => {
+    const extra = [...Array<number>(14).fill(1000002), 1000005];
+    const sessions = await mockServer(page, { extraSize: extra.length });
+    await openEditor(page, { ...currentDeck, extra });
+    await connectTraining(page);
+    const session = sessions[0];
+    session.socket.send(packet(STOC_SELECT_HAND));
+    await expect(page.getByTestId("duel-toolbar")).toBeVisible();
+
+    const query = Buffer.alloc(extra.length * 12);
+    extra.forEach((code, i) => {
+      query.writeUInt32LE(12, i * 12);
+      query.writeUInt32LE(1, i * 12 + 4); // QUERY_CODE
+      query.writeUInt32LE(code, i * 12 + 8);
+    });
+    session.socket.send(
+      Buffer.concat([
+        packet(STOC_GAME_MSG, [MSG_UPDATE_DATA, 0, 0x40, ...query]),
+        packet(STOC_GAME_MSG, [MSG_DRAW, 0, 1, 0x41, 0x42, 0x0f, 0]),
+        packet(STOC_GAME_MSG, [MSG_DRAW, 1, 1, 0, 0, 0, 0]),
+      ]),
+    );
+
+    const stack = page.locator(
+      '[data-testid="duel-card"][data-card-controller="0"][data-card-zone="EXTRA"][data-card-sequence="14"]',
+    );
+    await expect(stack).toHaveAttribute("data-card-code", "1000005");
+    await stack.tap();
+    const list = page.getByTestId("duel-card-list-drawer");
+    const entries = list.getByTestId("duel-card-list-entry");
+    await expect(entries).toHaveCount(extra.length);
+    const expectImageOnly = async () => {
+      await expect(entries.first()).toHaveAccessibleName("训练测试卡 1");
+      const firstEntry = entries.first();
+      await expect
+        .poll(() =>
+          firstEntry.evaluate((button) => {
+            const image = button.querySelector("img")!;
+            return Math.abs(
+              button.getBoundingClientRect().height -
+                image.getBoundingClientRect().height,
+            );
+          }),
+        )
+        .toBeLessThan(1);
+    };
+    await expectImageOnly();
+    await stack.tap(); // Only the list is open.
+    await entries.first().tap();
+    const detail = page.getByTestId("duel-card-detail");
+    await expect(detail).toContainText("训练效果 1");
+    await entries.last().scrollIntoViewIfNeeded();
+    await entries.last().tap();
+    await expect(detail).toContainText("训练效果 4");
+    const detailsPanel = page.getByRole("dialog").filter({ has: detail });
+    const closeList = list.getByRole("button", { name: "Close" });
+    for (const [width, height] of [
+      [375, 812],
+      [375, 568],
+      [280, 480],
+    ]) {
+      await page.setViewportSize({ width, height });
+      const hand = (player: number) =>
+        page.locator(
+          `[data-testid="duel-card"][data-card-zone="HAND"][data-card-controller="${player}"]`,
+        );
+      await expect
+        .poll(async () => {
+          const [top, bottom, opponent, own] = await Promise.all(
+            [detailsPanel, list, hand(1), hand(0)].map((el) =>
+              el.boundingBox(),
+            ),
+          );
+          return !!(
+            top &&
+            bottom &&
+            opponent &&
+            own &&
+            top.y + top.height <= opponent.y &&
+            own.y + own.height <= bottom.y
+          );
+        })
+        .toBe(true);
+      await expect(closeList).toBeInViewport({ ratio: 1 });
+      await entries.first().tap();
+      await entries.last().tap();
+      await expect(detail).toContainText("训练效果 4");
+      await stack.tap(); // Both panels are open.
+      await closeList.tap();
+      await expect(list).toBeHidden();
+      await stack.tap();
+      await expect(list).toBeVisible();
+    }
+    await page.setViewportSize({ width: 812, height: 375 });
+    await expect(page.locator("html")).toHaveAttribute(
+      "data-duel-landscape",
+      "",
+    );
+    await expect(detail).toContainText("训练效果 4");
+    await expectImageOnly();
+    await entries.first().tap();
+    await expect(detail).toContainText("训练效果 1");
+    await entries.last().tap();
+    await expect(detail).toContainText("训练效果 4");
+    await page.setViewportSize({ width: 375, height: 812 });
+    await list.getByRole("button", { name: "Close" }).tap();
+    await expect(list).toBeHidden();
+    await stack.tap(); // Only the detail is open.
+    await expect(list).toBeVisible();
+
+    await page.evaluate(async () => {
+      const { displayYesNoModal } = await import(
+        "/src/ui/Duel/Message/index.ts"
+      );
+      void displayYesNoModal("请确认卡片", true);
+    });
+    const acknowledge = page.getByTestId("duel-yesno-yes");
+    await expect(acknowledge).toBeVisible();
+    const chat = page.getByRole("button", { name: "聊天室" });
+    await chat.tap();
+    const draft = page.locator(".duel-chat textarea");
+    await draft.fill("未发送的草稿");
+    await stack.tap();
+    await entries.last().tap();
+    await expect(detail).toContainText("训练效果 4");
+    await page
+      .locator(".duel-inspection-detail .neos-drawer-close")
+      .tap({ trial: true });
+    await chat.tap();
+    await draft.tap();
+    await expect(draft).toHaveValue("未发送的草稿");
+    await page.locator(".duel-chat .neos-drawer-close").tap();
+    await acknowledge.tap();
+    await expect(acknowledge).toBeHidden();
+
+    // The server offers a special summon from the stack while both panels are open.
+    const idle = Buffer.alloc(18);
+    idle[0] = MSG_SELECT_IDLE_CMD;
+    idle[3] = 1; // One special summon candidate.
+    idle.set([0, 0x40, 14], 8);
+    idle[16] = 1; // End phase available.
+    idle.writeUInt32LE(extra[14], 4);
+    session.socket.send(
+      Buffer.concat([
+        packet(STOC_GAME_MSG, [MSG_NEW_TURN, 0]),
+        packet(STOC_GAME_MSG, idle),
+      ]),
+    );
+    await expect(stack).toHaveAttribute("data-card-idle-actions", /SP_SUMMON/);
+    await page.setViewportSize({ width: 812, height: 375 });
+    await expect(page.locator("html")).toHaveAttribute(
+      "data-duel-landscape",
+      "",
+    );
+    await stack.tap();
+    await page.getByTestId("duel-action-sp_summon").tap();
+    const confirmSummon = page.getByTestId("duel-select-card-submit");
+    await expect(confirmSummon).toBeEnabled();
+    // A phase picker opened over a pending summon must own the next tap.
+    await page.setViewportSize({ width: 568, height: 240 });
+    await page.getByTestId("duel-phase-select").tap();
+    await page.getByTestId("duel-phase-end").tap({ trial: true });
+    await expect
+      .poll(() =>
+        confirmSummon.evaluate((button) => {
+          const { x, y, width, height } = button.getBoundingClientRect();
+          return button.contains(
+            document.elementFromPoint(x + width / 2, y + height / 2),
+          );
+        }),
+      )
+      .toBe(false);
+    await page
+      .getByTestId("duel-phase-picker")
+      .getByRole("button", { name: /取\s*消/ })
+      .tap();
+    await confirmSummon.tap();
+    await expect(list).toBeVisible();
+    await page.setViewportSize({ width: 375, height: 812 });
+    await expect
+      .poll(() => sent(session, CTOS_RESPONSE).at(-1)?.readInt32LE(3))
+      .toBe(1);
+    // Complete a field choice with both inspection drawers still open.
+    const moveToField = (sequence: number, zoneSlot: number) => {
+      const move = Buffer.alloc(17);
+      move[0] = MSG_MOVE;
+      move.writeUInt32LE(extra[sequence], 1);
+      move.set([0, 0x40, sequence, 8, 0, 4, zoneSlot, 1], 5);
+      return packet(STOC_GAME_MSG, move);
+    };
+    const option = (code: number, zoneSlot: number) => {
+      const entry = Buffer.alloc(8);
+      entry.writeUInt32LE(code);
+      entry.set([0, 4, zoneSlot, 1], 4);
+      return entry;
+    };
+    session.socket.send(
+      Buffer.concat([
+        moveToField(14, 2),
+        moveToField(13, 3),
+        packet(STOC_GAME_MSG, [
+          MSG_SELECT_CARD,
+          0,
+          0,
+          1,
+          1,
+          2,
+          ...option(extra[14], 2),
+          ...option(extra[13], 3),
+        ]),
+      ]),
+    );
+    const submit = page.getByTestId("field-selection-submit");
+    await expect(submit).toBeVisible();
+    await page
+      .locator('[data-card-zone="MZONE"][data-card-sequence="2"]')
+      .tap();
+    await expect(list).toBeVisible();
+    await expect(detail).toBeVisible();
+    await submit.tap();
+    await expect.poll(() => sent(session, CTOS_RESPONSE).length).toBe(2);
+    await detailsPanel.getByRole("button", { name: "Close" }).tap();
+    await list.getByRole("button", { name: "Close" }).tap();
+    await expect(detail).toBeHidden();
+    await expect(list).toBeHidden();
+  });
+});
 
 test("submits the current card order after dragging without saving the deck", async ({
   page,
@@ -669,6 +935,98 @@ test("cancels an unconfirmed connection without losing edits or entering the roo
   await assertEditorPreserved(page);
 });
 
+for (const damage of [8000, 9200]) {
+  test(`training final attack for ${damage} completes after server close`, async ({
+    page,
+  }, info) => {
+    const sessions = await mockServer(page);
+    await setupEditor(page);
+    await connectTraining(page);
+    const { socket } = sessions[0];
+    socket.send(packet(STOC_SELECT_HAND));
+    await expect(page.getByTestId("training-restart")).toBeVisible();
+    const observations = await page.evaluateHandle(async () => {
+      const { settingStore } = await import(
+        "/src/stores/settingStore/index.ts"
+      );
+      settingStore.animation.enabled = true;
+      settingStore.animation.speed = 0.5;
+      localStorage.setItem("!victory_0x0", "基本分变成0");
+      const log = { banners: 0, results: 0, start: 0, duration: 0 };
+      new MutationObserver((records) => {
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (!(node instanceof Element)) continue;
+            const contains = (id: string) => {
+              const selector = `[data-testid="${id}"]`;
+              return node.matches(selector) || node.querySelector(selector);
+            };
+            if (contains("connection-status")) log.banners++;
+            if (contains("duel-end-modal")) log.results++;
+            if (contains("duel-life-change")) log.start = performance.now();
+          }
+          for (const node of record.removedNodes) {
+            if (
+              node instanceof HTMLElement &&
+              node.dataset.testid === "duel-life-change"
+            )
+              log.duration = performance.now() - log.start;
+          }
+        }
+      }).observe(document.body, { childList: true, subtree: true });
+      return log;
+    });
+    const move = Buffer.alloc(17);
+    move[0] = MSG_MOVE;
+    move.writeUInt32LE(currentDeck.extra[0], 1);
+    move.set([0, 64, 0, 8, 0, 4, 2, 1], 5);
+    const battle = Buffer.alloc(27);
+    battle.set([111, 0, 4, 2, 1]); // MSG_BATTLE, empty defender
+    battle.writeUInt32LE(damage, 5);
+    const hit = Buffer.alloc(6);
+    hit.set([MSG_DAMAGE, 1]);
+    hit.writeUInt32LE(damage, 2);
+    socket.send(
+      Buffer.concat(
+        [move, battle, hit].map((msg) => packet(STOC_GAME_MSG, msg)),
+      ),
+    );
+    const attack = page.locator('[data-card-attacking="true"]');
+    const change = page.getByTestId("duel-life-change");
+    await expect(attack).toHaveCount(1);
+    if (damage === 9200) await expect(change).toBeVisible();
+    socket.send(packet(STOC_GAME_MSG, [MSG_WIN, 0, 0]));
+    if (damage === 9200) socket.send(packet(STOC_DUEL_END));
+    await socket.close();
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(change).toHaveAttribute("data-amount", String(-damage));
+    const result = page.getByTestId("duel-end-modal");
+    await expect(result).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath("hit.png") });
+    await expect(result).toBeVisible();
+    await expect(result).toContainText("基本分变成0");
+    await expect(page.getByTestId("duel-end-result")).toHaveText("Win");
+    await expect(attack).toHaveCount(0);
+    await expect(change).toHaveCount(0);
+    await expect(
+      page.locator('[data-testid="duel-player-life-value"][data-player="op"]'),
+    ).toHaveText(String(8000 - damage));
+    await page.screenshot({ path: info.outputPath("result.png") });
+    const save = damage === 8000;
+    const download = save ? page.waitForEvent("download") : undefined;
+    await page
+      .getByRole("dialog")
+      .getByRole("button", { name: save ? "保存录像" : "不保存", exact: true })
+      .click();
+    if (download)
+      expect((await download).suggestedFilename()).toMatch(/\.neos\.yrp3d$/);
+    await assertEditorPreserved(page);
+    const log = await observations.jsonValue();
+    expect(log).toMatchObject({ banners: 0, results: 1 });
+    expect(log.duration).toBeGreaterThan(900);
+  });
+}
+
 test("returns to the editor after finishing or losing the connection", async ({
   page,
 }) => {
@@ -692,11 +1050,19 @@ test("returns to the editor after finishing or losing the connection", async ({
   await connectTraining(page);
   sessions[2].socket.send(packet(STOC_SELECT_HAND));
   await expect(page.getByTestId("training-restart")).toBeVisible();
+  // Zero LP alone is not a server result.
+  sessions[2].socket.send(packet(STOC_GAME_MSG, [MSG_DAMAGE, 1, 64, 31, 0, 0]));
+  await expect(
+    page.locator('[data-testid="duel-player-life"][data-player="op"]'),
+  ).toHaveAttribute("data-life", "0");
   await sessions[2].socket.close();
   await expect(page.getByTestId("connection-status")).toHaveAttribute(
     "data-phase",
     "disconnected",
   );
+  await expect(page.getByTestId("duel-end-modal")).toHaveCount(0);
+  await expect(page.getByTestId("duel-life-change")).toHaveCount(0);
+  await page.screenshot({ path: test.info().outputPath("disconnect.png") });
   await page
     .getByTestId("connection-status")
     .getByRole("button", { name: "返回编辑器" })
@@ -900,7 +1266,7 @@ test("single-player server selection can be cancelled before and during connecti
   await page.goto("/match");
   await page.getByTestId("match-mode-single-player").click();
   const dialog = page.getByRole("dialog", { name: "单人模式" });
-  await dialog.locator(".ant-modal-close").click();
+  await dialog.locator(".neos-modal-close").click();
   await expect(dialog).not.toBeVisible();
   expect(sessions).toHaveLength(0);
   await page.getByTestId("match-mode-single-player").click();
@@ -914,7 +1280,7 @@ test("single-player server selection can be cancelled before and during connecti
   await expect(
     dialog.getByRole("combobox", { name: "AI 对手" }),
   ).toBeDisabled();
-  await dialog.locator(".ant-modal-close").click();
+  await dialog.locator(".neos-modal-close").click();
   await expect(dialog).not.toBeVisible();
   await expect.poll(() => sessions[0].closed).toBe(true);
   await expect(page).toHaveURL(/\/match$/);
@@ -1077,3 +1443,499 @@ test("stops when the server ignores the fixed AI hand instead of repeating tied 
     .click();
   await assertEditorPreserved(page);
 });
+
+const opening = [
+  CTOS_UPDATE_DECK,
+  CTOS_HS_READY,
+  CTOS_HAND_RESULT,
+  CTOS_TP_RESULT,
+];
+function expectOpening(session: Session, count: number) {
+  for (const type of opening) expect(sent(session, type)).toHaveLength(count);
+}
+const canEdit = (page: Page) =>
+  page.waitForFunction(() => window.neosAgent?.status().canEdit);
+const stop = (page: Page) => page.evaluate(() => window.neosAgent.stop());
+
+async function agentRoom(page: Page, mode: "training" | "practice" | "ai", rules?: ServerRules) {
+  const sessions = await mockServer(page, rules);
+  const deck = mode === "training" ? currentDeck : savedDeck;
+  await openEditor(page, deck);
+  const room = await page.evaluate(
+    (options) => window.neosAgent.joinRoom(options),
+    { mode, deckName: deck.deckName },
+  );
+  expect(room).toBeTruthy();
+  return {
+    session: sessions[0],
+    wait: () => nextStep(page, room),
+    pending: () => startWait(page, room),
+  };
+}
+
+function nextStep(page: Page, room: string) {
+  return page.evaluate((id) => window.neosAgent.waitForAction(id), room);
+}
+
+// Bind the pending wait in the page before delivering a server packet.
+async function startWait(page: Page, room: string) {
+  const handle = await page.evaluateHandle(
+    (id) => ({ step: window.neosAgent.waitForAction(id) }),
+    room,
+  );
+  return () => handle.evaluate(({ step }) => step);
+}
+
+test("CDP lobby navigation and guide", async ({ page }) => {
+  await page.goto("/for-agent");
+  await expect(page.getByRole("main")).toContainText("Neos CDP API reference");
+  await page.route("**/src/ui/Match/index.tsx*", async route => {
+    await page.keyboard.press("Escape");
+    await route.continue();
+  }, { times: 1 });
+  expect(await page.evaluate(() => window.neosAgent.navigate("/match"))).toBeNull();
+  await expect(page).toHaveURL(/\/for-agent$/);
+  const paths = await page.evaluate(async () => {
+    const a = window.neosAgent;
+    const text = document.body.innerText.trim();
+    for (const method of Object.keys(a))
+      if (!text.includes(method + "(")) throw Error(method);
+    if (text !== a.help().join("\n"))
+      throw Error("Incomplete guide");
+    if (a.status().canEdit || !a.status().canNavigate) throw Error("Unexpected guide status");
+    const result = [];
+    for (const path of [...a.listRoutes(), "//example.org", "/duel", "/side", "/waitroom", "/unknown"])
+      result.push(await a.navigate(path));
+    return result;
+  });
+  expect(paths).toEqual(["/", "/build", "/match", "/for-agent", null, null, null, null, null]);
+  await expect(page).toHaveURL(/\/for-agent$/);
+});
+
+test("CDP lobby validates local decks", async ({ page }) => {
+  await openEditor(page, savedDeck);
+  const deck = { ...currentDeck, deckName: "CDP" };
+  await canEdit(page);
+  const result = await page.evaluate(async (deck) => {
+    const api = window.neosAgent;
+    const saved = await api.buildDeck(deck);
+    const ok = api.getDeck(deck.deckName);
+    if (ok) ok.main.splice(0);
+    const bad = [];
+    for (const main of [[], [999999], [1000002], Array(61).fill(1000001)]) {
+      bad.push(await api.buildDeck({ deckName: "invalid", main }));
+    }
+    return {
+      saved,
+      again: api.getDeck(deck.deckName),
+      bad,
+      duplicate: await api.buildDeck({ ...deck, main: [1000001] }),
+      names: await api.listDecks(),
+      cards: api.searchCards("训练测试卡 0"),
+      lookup: [98978921, " 098978921 ", "999999", -1, 1.5].map(api.searchCards),
+      link: api.searchCards("Link Spider")[0],
+      spell: api.searchCards("训练测试卡 3")[0],
+      selected: api.status().deckName,
+    };
+  }, deck);
+  expect(result).toMatchObject({
+    saved: deck,
+    again: deck,
+    duplicate: null,
+    bad: [null, null, null, null],
+    selected: deck.deckName,
+  });
+  expect(result.link).toMatchObject({ code: 98978921, attack: 1000 });
+  expect(result.lookup).toEqual([[result.link], [result.link], [], [], []]);
+  expect(result.link).not.toHaveProperty("defense");
+  expect(result.spell).toMatchObject({ code: 1000004 });
+  expect(result.spell).not.toHaveProperty("attack");
+  expect(result.spell).not.toHaveProperty("defense");
+  expect(result.names).toContain(savedDeck.deckName);
+  expect(result.cards).toContainEqual(
+    expect.objectContaining({ code: 1000001, zone: "main" }),
+  );
+  const name = page.getByPlaceholder("请输入卡组名字");
+  await expect(name).toHaveValue(deck.deckName);
+  const selected = await page.evaluate(n => window.neosAgent.selectDeck(n), savedDeck.deckName);
+  expect(selected).toEqual(savedDeck);
+  await expect(name).toHaveValue(savedDeck.deckName);
+});
+
+test("CDP lobby aliased arrays", async ({ page }) => {
+  await openEditor(page, savedDeck);
+  const result = await page.evaluate(async () => {
+    const shared = [1000002];
+    const api = window.neosAgent;
+    const saved = await api.buildDeck({
+      deckName: "invalid",
+      main: shared,
+      side: shared,
+    });
+    return [saved, api.getDeck("invalid")];
+  });
+  expect(result).toEqual([null, null]);
+});
+test("CDP lobby training without Koishi", async ({ page }) => {
+  const sessions = await mockServer(page, { waitForEditor: true });
+  await page.goto("/match/");
+  await canEdit(page);
+  const id = await page.evaluate(async (deck) => {
+    const { useConfig } = await import("/src/config/index.ts");
+    const { servers } = useConfig();
+    servers.splice(servers.findIndex(s => s.name === "koishi"), 1);
+    if (useConfig().servers.some(s => s.name === "koishi")) throw Error("fixture");
+    const a = window.neosAgent;
+    await a.navigate("/match");
+    if (location.pathname !== "/match") throw Error("path");
+    await a.buildDeck(deck);
+    await a.navigate("/build");
+    if (!a.status().canEdit) throw Error("busy");
+    return a.joinRoom({mode: "training", deckName: deck.deckName});
+  }, currentDeck);
+  expect(id).toBeTruthy();
+  await expect(page.getByTestId("training-waitroom")).toBeVisible();
+  expect(sessions).toHaveLength(1);
+  expect(sent(sessions[0], CTOS_HS_READY)).toHaveLength(1);
+  await stop(page);
+});
+
+for (const [action, request, type, control, valid] of [
+  ["chooseHand", STOC_SELECT_HAND, CTOS_HAND_RESULT, "waitroom-mora-rock", "rock"],
+  ["chooseTurn", STOC_SELECT_TP, CTOS_TP_RESULT, "waitroom-tp-first", "first"],
+] as const) {
+  test(`CDP lobby blocks ${action} before seating`, async ({ page }) => {
+    const { session, pending } = await agentRoom(page, "training", { delaySeat: true });
+    const read = await pending();
+    session.socket.send(packet(request));
+    expect(await read()).toBeNull();
+    await expect(page.getByTestId("training-auto-start")).toHaveCount(0);
+    session.socket.send(packet(STOC_TYPE_CHANGE, [0]));
+    await expect(page.getByTestId(control)).toBeVisible();
+    expectOpening(session, 0);
+  });
+
+  test(`CDP lobby rejects stale or invalid ${action}`, async ({ page }) => {
+    const { session, pending, wait } = await agentRoom(page, "practice");
+    await readyUp(page, await wait());
+    const read = await pending();
+    const ask = () => session.socket.send(packet(request));
+    ask();
+    const button = page.getByTestId(control);
+    await expect(button).toBeVisible();
+    const first = await read();
+    expect(first.action).toBe(action);
+    expect(sent(session, CTOS_HS_READY)).toHaveLength(1);
+    ask();
+    await expect
+      .poll(async () => (await wait())?.requestId)
+      .not.toBe(first.requestId);
+    const next = await wait();
+    for (const [step, value] of [[first, valid], [next, "bad"], [next, valid]])
+      expect(await answer(page, action, step.requestId, value)).toBe("rejected");
+    expect(await wait()).toBeNull();
+    expect(sent(session, type)).toHaveLength(0);
+    await button.click();
+    await expect.poll(() => sent(session, type).length).toBe(1);
+  });
+}
+
+for (const holdResult of ["hand", "turn"] as const) {
+  test(`CDP lobby verifies ${holdResult} after stop`, async ({ page }) => {
+    const { session } = await agentRoom(page, "training", { holdResult });
+    session.socket.send(packet(STOC_SELECT_HAND));
+    const hand = holdResult === "hand";
+    await expect.poll(() => sent(session, hand ? CTOS_HAND_RESULT : CTOS_TP_RESULT).length).toBe(1);
+    await stop(page);
+    if (hand) {
+      session.socket.send(packet(STOC_HAND_RESULT, [2, 2]));
+    } else {
+      const start = Buffer.alloc(18);
+      start[0] = MSG_START;
+      start[1] = 1;
+      session.socket.send(packet(STOC_GAME_MSG, start));
+    }
+    await expect(page.getByTestId("connection-status")).toContainText(
+      hand ? "没有按训练规则固定猜拳" : "没有按训练设置选择先后攻",
+    );
+    await expect.poll(() => session.closed).toBe(true);
+    expect(sent(session, CTOS_TP_RESULT)).toHaveLength(hand ? 0 : 1);
+  });
+}
+
+for (const seatFirst of [true, false]) {
+  const order = seatFirst ? "before" : "after";
+  test(`CDP lobby seat ${order} player entry`, async ({ page }) => {
+    const { session } = await agentRoom(page, "training", { seatFirst, delaySeat: true });
+    if (!seatFirst) session.socket.send(packet(STOC_TYPE_CHANGE, [0]));
+    await expect.poll(() => sent(session, CTOS_HS_READY).length).toBe(1);
+    session.socket.send(packet(STOC_SELECT_HAND));
+    await expect(page).toHaveURL(/\/duel$/);
+    expectOpening(session, 1);
+    await stop(page);
+  });
+}
+
+for (const cancel of ["stop", "Escape"]) {
+  test(`CDP lobby manual training after ${cancel}`, async ({ page }) => {
+    const { session, pending } = await agentRoom(page, "training", { delaySeat: true });
+    const auto = page.getByTestId("training-auto-start");
+    await expect(auto).toBeVisible();
+    const read = await pending();
+    if (cancel === "stop") await stop(page);
+    else await page.keyboard.press("Escape");
+    expect(await read()).toBeNull();
+    session.socket.send(packet(STOC_TYPE_CHANGE, [0]));
+    const ready = page.getByTestId("waitroom-ready-toggle");
+    await expect(ready).toBeVisible();
+    await expect(auto).toHaveCount(0);
+    expect(sent(session, CTOS_UPDATE_DECK)).toHaveLength(0);
+    expect(sent(session, CTOS_HS_READY)).toHaveLength(0);
+    await ready.click();
+    await expect.poll(() => sent(session, CTOS_HS_READY).length).toBe(1);
+    session.socket.send(packet(STOC_SELECT_HAND));
+    await page.getByTestId("waitroom-mora-rock").click();
+    await page.getByTestId("waitroom-tp-second").click();
+    await expect(page).toHaveURL(/\/duel$/);
+    expectOpening(session, 1);
+    expect(submittedDeck(session)).toEqual([
+      currentDeck.main.length + currentDeck.extra.length,
+      currentDeck.side.length,
+      ...currentDeck.main,
+      ...currentDeck.extra,
+      ...currentDeck.side,
+    ]);
+    expect(sent(session, CTOS_TP_RESULT)[0][3]).toBe(0);
+  });
+}
+
+for (const chain of [true, false]) {
+  const prompt = chain ? "initial chain" : "empty idle";
+  test("CDP lobby waits through " + prompt, async ({ page }) => {
+    const { session, pending } = await agentRoom(page, "training");
+    const read = await pending();
+    session.socket.send(packet(STOC_SELECT_HAND));
+    await expect(page.getByTestId("duel-toolbar")).toBeVisible();
+    await page.evaluate(async (chain) => {
+      const { ChainSetting, matStore } = await import("/src/stores/index.ts");
+      const { getUIContainer } = await import("/src/container/compat.ts");
+      if (chain) {
+        const { default: ask } = await import("/src/service/duel/selectChain.ts");
+        matStore.chainSetting = ChainSetting.CHAIN_ALL;
+        void ask(getUIContainer(), { chains: [], special_count: 0 });
+      } else {
+        const { ygopro } = await import("/src/api/index.ts");
+        const { default: idle } = await import("/src/service/duel/selectIdleCmd.ts");
+        matStore.currentPlayer = 0;
+        matStore.phase.currentPhase = ygopro.StocGameMessage.MsgNewPhase.PhaseType.MAIN1;
+        await idle(getUIContainer(), { player: 0, idle_cmds: [] });
+      }
+    }, chain);
+    if (chain) await expect(page.getByText("没有卡片可以连锁。")).toBeVisible();
+    else {
+      expect(await page.evaluate(() => !!window.neosDuelAgent)).toBe(false);
+      await page.evaluate(async () => {
+        const { getUIContainer } = await import("/src/container/compat.ts");
+        const { default: idle } = await import("/src/service/duel/selectIdleCmd.ts");
+        await idle(getUIContainer(), { player:0, idle_cmds:[], enable_ep:true });
+      });
+    }
+    expect(await read()).toEqual({action:"duel"});
+    expect(await page.evaluate(() => window.neosDuelAgent.observe().prompt)).toBe(chain?"confirm":"idle");
+    expect(sent(session, CTOS_RESPONSE)).toHaveLength(0);
+  });
+}
+
+for (const path of ["/", "/build", "/match", "/match/"]) {
+  for (const mode of ["practice", "training", "ai"] as const) {
+    test(`CDP lobby ${path} returns from ${mode}`, async ({ page }) => {
+      const sessions = await mockServer(page);
+      await page.goto(path);
+      await canEdit(page);
+      const deck = { ...currentDeck, deckName: "copy" };
+      const [results, id] = await page.evaluate(async ([mode, a, b]) => {
+        const api = window.neosAgent;
+        return [
+          [
+            api.status().loaded,
+            await api.buildDeck(a),
+            await api.buildDeck(b),
+            await api.selectDeck(a.deckName),
+          ],
+          await api.joinRoom({ deckName: a.deckName, mode }),
+        ];
+      }, [mode, currentDeck, deck] as const);
+      expect(results).toEqual([true, currentDeck, deck, currentDeck]);
+      expect(id).toBeTruthy();
+      await expect(page).toHaveURL(/\/waitroom$/);
+      expect(sessions).toHaveLength(1);
+      if (mode !== "training") {
+        expect(await nextStep(page, id)).toMatchObject({ action: "ready" });
+        expect(sent(sessions[0], CTOS_UPDATE_DECK)).toHaveLength(0);
+      }
+      await page.goBack();
+      await expect.poll(() => sessions[0].closed).toBe(true);
+      await canEdit(page);
+      const result = await page.evaluate(async ([copy, name]) => {
+        const api = window.neosAgent;
+        return [await api.buildDeck(copy), await api.selectDeck(name)];
+      }, [savedDeck, deck.deckName] as const);
+      expect(result).toEqual([savedDeck, deck]);
+    });
+  }
+}
+
+test("CDP lobby protect unsaved drafts", async ({ page }) => {
+  const sessions = await mockServer(page);
+  await setupEditor(page);
+  expect(
+    await page.evaluate(async (deck) => {
+      const api = window.neosAgent;
+      return [
+        await api.navigate("/"),
+        await api.buildDeck({ ...deck, deckName: "new" }),
+        await api.selectDeck(deck.deckName),
+        await api.joinRoom({ mode: "practice", deckName: deck.deckName }),
+      ];
+    }, savedDeck),
+  ).toEqual([null, null, null, null]);
+  await expect(page.getByPlaceholder("请输入卡组名字")).toHaveValue(
+    currentDeck.deckName,
+  );
+  expect(sessions).toHaveLength(0);
+});
+
+async function readyUp(page: Page, step: {action: string, requestId: string}) {
+  expect(step.action).toBe("ready");
+  expect(await answer(page, "ready", step.requestId)).toBe("submitted");
+}
+
+function answer(page: Page, action: string, id: string, value?: string) {
+  return page.evaluate(
+    ([action, id, value]) => window.neosAgent[action](id, value),
+    [action, id, value],
+  );
+}
+
+test("CDP lobby host starts once", async ({ page }) => {
+  const sessions = await mockServer(page);
+  await openEditor(page, savedDeck);
+  const [ranked, other, id] = await page.evaluate(async deckName => {
+    const {joinRoom} = window.neosAgent;
+    return [
+      await joinRoom({mode: "ranked", deckName}),
+      await joinRoom({mode: "practice", deckName: "different"}),
+      await joinRoom({mode: "practice", deckName}),
+    ];
+  }, savedDeck.deckName);
+  expect([ranked, other]).toEqual([null, null]);
+  expect(id).toBeTruthy();
+  const wait = () => nextStep(page, id);
+  const ready = await wait();
+  expect(await page.evaluate(() => window.neosAgent.navigate("/for-agent"))).toBeNull();
+  expect(sent(sessions[0], CTOS_UPDATE_DECK)).toHaveLength(0);
+  expect(await answer(page, "start", "stale")).toBe("rejected");
+  await readyUp(page, ready);
+  expect(await answer(page, "ready", ready.requestId)).toBe("rejected");
+  const [{ socket }] = sessions;
+  socket.send(
+    Buffer.concat([
+      packet(STOC_TYPE_CHANGE, [0x10]),
+      packet(STOC_HS_PLAYER_CHANGE, [9]),
+      packet(STOC_HS_PLAYER_CHANGE, [0x19]),
+    ]),
+  );
+  const start = await wait();
+  expect(start.action).toBe("start");
+  expect(await answer(page, "start", start.requestId)).toBe("submitted");
+  expect(await answer(page, "start", start.requestId)).toBe("rejected");
+  const pending = await startWait(page, id);
+  socket.send(packet(STOC_SELECT_HAND));
+  const hand = await pending();
+  expect(hand.action).toBe("chooseHand");
+  expect(await answer(page, "chooseHand", "stale", "rock")).toBe("rejected");
+  expect(await answer(page, "chooseHand", hand.requestId, "rock")).toBe("submitted");
+  const tp = await wait();
+  expect(tp.action).toBe("chooseTurn");
+  expect(await answer(page, "chooseTurn", tp.requestId, "second")).toBe("submitted");
+  await expect(page).toHaveURL(/\/duel$/);
+  for (const type of [CTOS_JOIN_GAME, CTOS_HS_START, ...opening])
+    expect(sent(sessions[0], type)).toHaveLength(1);
+  expect(sent(sessions[0], CTOS_TP_RESULT)[0][3]).toBe(0);
+  expect(sessions).toHaveLength(1);
+});
+for (const failure of ["deck", "ready", "hand", "turn"]) {
+  test(`CDP lobby handles failed ${failure} sends`, async ({ page }) => {
+    const { session, wait } = await agentRoom(page, "practice");
+    let current = await wait();
+    expect(current.action).toBe("ready");
+    if (failure === "hand" || failure === "turn") {
+      session.socket.send(packet(STOC_SELECT_HAND));
+      await expect(page.getByTestId("waitroom-mora-rock")).toBeVisible();
+      current = await wait();
+      expect(current.action).toBe("chooseHand");
+      if (failure === "turn") {
+        expect(await answer(page, current.action, current.requestId, "rock")).toBe("submitted");
+        current = await wait();
+        expect(current.action).toBe("chooseTurn");
+        await expect(page.getByTestId("waitroom-tp-first")).toBeVisible();
+      }
+    }
+    const partial = failure === "ready";
+    const result = await page.evaluate(async ({ partial, current }) => {
+      const { getUIContainer } = await import("/src/container/compat.ts");
+      const { roomStore, RoomStage } = await import("/src/stores/index.ts");
+      const ws = getUIContainer().conn.ws;
+      const original = ws.send.bind(ws);
+      let attempts = 0;
+      ws.send = data => {
+        if (++attempts === 1 && partial) return original(data);
+        throw Error("send failure");
+      };
+      const {action, requestId} = current;
+      const receipt = window.neosAgent[action](requestId, action === "chooseHand" ? "rock" : "first");
+      return [receipt, attempts, RoomStage[roomStore.stage]];
+    }, { partial, current });
+    const stages = { hand: "HAND_SELECTING", turn: "TP_SELECTING" };
+    expect(result).toEqual([
+      partial ? "unknown" : "rejected", partial ? 2 : 1, stages[failure] ?? "WAITING",
+    ]);
+    expect(await wait()).toBeNull();
+    expect(sent(session, CTOS_HS_READY)).toHaveLength(0);
+  });
+}
+for (const change of ["opponent replacement", "ready reversal"]) {
+  test(`CDP lobby no second Ready after ${change}`, async ({ page }) => {
+    const { session, pending, wait } = await agentRoom(page, "practice");
+    await readyUp(page, await wait());
+    const read = await pending();
+    const state = (value: number) => packet(STOC_HS_PLAYER_CHANGE, [value]);
+    session.socket.send(Buffer.concat(change === "ready reversal"
+      ? [state(9), state(10)]
+      : [state(0x1b), playerEnter("Rainbow", 1)]));
+    expect(await read()).toBeNull();
+    expect(await wait()).toBeNull();
+    await expect(page.getByTestId("waitroom-ready-toggle")).toBeVisible();
+    expect(sent(session, CTOS_UPDATE_DECK)).toHaveLength(1);
+    expect(sent(session, CTOS_HS_READY)).toHaveLength(1);
+  });
+}
+
+for (const cause of ["takeover", "stop", "disconnect"]) {
+  test(`CDP lobby ${cause} cancels waits`, async ({ page }) => {
+    const { session, wait } = await agentRoom(page, "ai");
+    const step = await wait();
+    expect(step.action).toBe("ready");
+    if (cause === "stop") await stop(page);
+    if (cause === "takeover") await page.keyboard.press("Escape");
+    if (cause === "disconnect") {
+      await session.socket.close();
+      await expect
+        .poll(() => page.evaluate(() => window.neosAgent.status().connection))
+        .not.toBe("connected");
+    }
+    expect(await wait()).toBeNull();
+    expect(await answer(page, "ready", step.requestId)).toBe("rejected");
+    expect(sent(session, CTOS_HS_READY)).toHaveLength(0);
+  });
+}

@@ -3,7 +3,6 @@ import {
   MoreOutlined,
   UserOutlined,
 } from "@ant-design/icons";
-import { App, Dropdown, Pagination } from "antd";
 import React, { memo, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { type INTERNAL_Snapshot as Snapshot, useSnapshot } from "valtio";
@@ -13,6 +12,7 @@ import { useConfig } from "@/config";
 import { accountStore } from "@/stores";
 import { deckDraftStore } from "@/stores/deckDraftStore";
 import { mdproDeckStore } from "@/stores/mdproDeckStore";
+import { Dropdown, Pagination, useFeedback } from "@/ui/controls";
 import { IconFont, Loading } from "@/ui/Shared";
 
 import styles from "./index.module.scss";
@@ -22,7 +22,7 @@ const { assetsPath } = useConfig();
 export const DeckResults: React.FC = memo(() => {
   const snap = useSnapshot(mdproDeckStore.state);
   const { user } = useSnapshot(accountStore);
-  const { message } = App.useApp();
+  const { message } = useFeedback();
   const { t: i18n } = useTranslation("DeckResults");
   useEffect(() => {
     mdproDeckStore.setAccount(user);
@@ -54,9 +54,6 @@ export const DeckResults: React.FC = memo(() => {
                 onChange={onChangePage}
                 total={snap.total}
                 pageSize={mdproDeckStore.pageSize}
-                showLessItems
-                showSizeChanger={false}
-                hideOnSinglePage
               />
             </div>
           </div>
@@ -79,7 +76,7 @@ const MdproDeckBlock: React.FC<{
   deck: Snapshot<MdproDeckLike>;
   onlyMine: boolean;
 }> = ({ deck, onlyMine }) => {
-  const { message, modal } = App.useApp();
+  const { message, modal } = useFeedback();
   const deleting = useRef(false);
   const { t } = useTranslation("BuildDeck");
   const fallback = `${assetsPath}/deck-cases/DeckCase0001_L.png`;
@@ -88,7 +85,7 @@ const MdproDeckBlock: React.FC<{
     if (deleting.current) return;
     const owner = accountStore.user;
     if (!owner || owner.id !== ownerId) {
-      const text = "账号已切换，请重新打开删除确认";
+      const text = t("AccountChangedBeforeDelete");
       message.error(text);
       throw new Error(text);
     }
@@ -107,23 +104,20 @@ const MdproDeckBlock: React.FC<{
   if (onlyMine) {
     items.push({
       key: 0,
-      label: "删除",
+      label: t("DeleteDeck"),
       danger: true,
       onClick: () => {
         const ownerId = accountStore.user?.id;
         modal.confirm({
-          centered: true,
-          title: "删除云卡组",
+          title: t("DeckSelect:DeleteCloud"),
           content: (
             <>
-              <p>将删除云端保存的卡组：{deck.deckName}。</p>
-              <p>
-                删除会同步到其他设备，无法撤销。该卡组未保存的修改也会被放弃，已另存的本地副本不受影响。
-              </p>
+              <p>{t("DeckSelect:DeleteCloudNamed", { name: deck.deckName })}</p>
+              <p>{t("DeckSelect:DeleteCloudWarning")}</p>
             </>
           ),
-          okText: "删除云端卡组",
-          cancelText: "取消",
+          okText: t("DeckSelect:ConfirmDeleteCloud"),
+          cancelText: t("DeckSelect:Cancel"),
           okButtonProps: { danger: true },
           onOk: () => onDelete(ownerId),
         });
@@ -154,18 +148,15 @@ const MdproDeckBlock: React.FC<{
                 );
                 if (result === "confirm")
                   modal.confirm({
-                    centered: true,
-                    title: "当前卡组有未保存的修改",
-                    content: "打开另一套卡组会放弃这些修改。",
-                    okText: "放弃修改并打开",
-                    cancelText: "继续编辑",
+                    title: t("UnsavedDeck"),
+                    content: t("OpenDiscardsEdits"),
+                    okText: t("DiscardAndOpen"),
+                    cancelText: t("KeepEditing"),
                     onOk: () => select(true),
                   });
               } catch (error) {
                 message.error(
-                  error instanceof Error
-                    ? error.message
-                    : "加载卡组失败，请重试",
+                  error instanceof Error ? error.message : t("LoadDeckRetry"),
                 );
               }
             };

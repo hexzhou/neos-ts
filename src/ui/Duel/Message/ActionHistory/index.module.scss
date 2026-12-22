@@ -1,9 +1,9 @@
 .root {
-  :global(.ant-drawer-content-wrapper) {
+  :global(.neos-drawer-content-wrapper) {
     right: 12px;
   }
 
-  :global(.ant-drawer-content) {
+  :global(.neos-drawer-content) {
     width: 100%;
     display: flex;
     flex-direction: column;
@@ -13,23 +13,23 @@
 .drawer {
   width: 100%;
   right: 0;
-  --height: min(640px, 100%);
+  --height: min(40rem, 100%);
   top: calc((100% - var(--height)) / 2);
   height: var(--height) !important;
   max-height: 100%;
   position: relative;
-  border-radius: 6px;
+  border-radius: 14px;
 
-  :global(.ant-drawer-header) {
-    padding: 13px 0;
+  :global(.neos-drawer-header) {
+    padding: 1rem 0;
 
-    :global(.ant-drawer-header-title) {
+    :global(.neos-drawer-header-title) {
       flex-direction: row-reverse;
-      padding-left: 24px;
+      padding-left: 1.5rem;
     }
   }
 
-  :global(.ant-drawer-body) {
+  :global(.neos-drawer-body) {
     min-height: 0;
     overflow: hidden;
   }
@@ -42,33 +42,33 @@
   .timeline {
     display: flex;
     flex-direction: column;
-    padding-top: 13px;
-    gap: 8px;
+    padding-top: 1rem;
+    gap: 0.5rem;
 
     .history {
       display: flex;
       align-items: center;
       font-family: var(--theme-font);
-      font-size: 13px;
+      font-size: 1rem;
 
       .card-container {
         display: flex;
         align-items: center;
         flex-shrink: 0;
-        gap: 6px;
+        gap: 0.4rem;
 
         .card {
-          width: 48px;
+          width: 4rem;
           height: auto;
         }
 
-        color: #385967;
+        color: var(--signal);
       }
 
       .op-container {
         display: flex;
         flex-direction: column;
-        margin: 0 8px;
+        margin: 0 0.8rem;
         flex-shrink: 0;
 
         .op-text {
@@ -76,21 +76,21 @@
           flex: 1;
           align-items: flex-end;
           justify-content: center;
-          margin-bottom: 3px;
-          color: #245d53;
+          margin-bottom: 0.2rem;
+          color: var(--muted);
         }
 
         .op-icon {
           display: flex;
           flex: 1;
-          width: 36px;
+          width: 3rem;
           height: auto;
         }
       }
 
       .target {
         min-width: 0;
-        color: #8a442d;
+        color: var(--gold);
       }
     }
   }
@@ -100,31 +100,30 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
-  font-size: 12px;
+  gap: 0.25rem;
+  font-size: 0.75rem;
   line-height: 1.25;
   text-align: center;
   overflow-wrap: anywhere;
 }
 
 .side {
-  color: #4b605b;
-  font-size: 11px;
+  color: var(--muted);
+  font-size: 0.625rem;
 }
 .note {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 8px 0;
-  border-top: 1px solid #b5c2bc;
-  color: #273d43;
+  border-top: 1px solid var(--edge);
+  color: var(--ink-light);
   font-size: 12px;
   line-height: 1.5;
   overflow-wrap: anywhere;
   small {
     flex-shrink: 0;
-    font-size: 11px;
-    color: #4b605b;
+    color: var(--muted);
   }
   > span {
     min-width: 0;
@@ -148,4 +147,19 @@
       opacity: 1;
     }
   }
+}
+
+:global(html:is([data-duel-portrait], [data-duel-landscape])) .root {
+  .drawer {
+    top: 0;
+    height: 100% !important;
+  }
+  .timeline { padding-top: 0; }
+  .history {
+    font-size: 13px;
+    flex-wrap: wrap;
+    gap: 4px;
+    .op-container { margin: 0 4px; }
+  }
+  .location, .side { font-size: 12px; }
 }

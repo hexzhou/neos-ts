@@ -1,9 +1,11 @@
+import { readFile } from "node:fs/promises";
+
 import { expect, type Page, test } from "@playwright/test";
 import JSZip from "jszip";
 import initSqlJs from "sql.js";
 import * as wire from "ygopro-msg-encode";
 import { YGOProYrp } from "ygopro-yrp-encode";
-import { writeYrp3dPackets } from "ygopro-yrp3d-encode";
+import { readYrp3dPackets, writeYrp3dPackets } from "ygopro-yrp3d-encode";
 
 import { replayFixture } from "../helpers/codecFixtures";
 import {
@@ -31,12 +33,19 @@ test.beforeAll(async () => {
 
   // 为正式卡补充效果说明文案，并让 46986414 在测试脚本中作为效果怪兽触发卡名宣言。
   const SQL = await initSqlJs();
-  const db = new SQL.Database(new Uint8Array(fixture.resources.databases.release));
+  const db = new SQL.Database(
+    new Uint8Array(fixture.resources.databases.release),
+  );
   db.run("ALTER TABLE texts ADD COLUMN str1 TEXT DEFAULT ''");
   db.run("UPDATE texts SET str1 = '正式版效果文案' WHERE id = ?", [
     OFFICIAL_CODE,
   ]);
   db.run("UPDATE datas SET type = 33 WHERE id = ?", [ANNOUNCER_CODE]);
+  db.run("ALTER TABLE texts ADD COLUMN str3 TEXT DEFAULT ''");
+  db.run("INSERT INTO datas (id, type) VALUES (38572779, 33)");
+  db.run(
+    "INSERT INTO texts (id, name, str3) VALUES (38572779, '幻创之混种恐龙', '测试选择效果')",
+  );
   releaseDbWithEffect = Buffer.from(db.export());
   db.close();
 
@@ -64,7 +73,9 @@ function c${ANNOUNCER_CODE}.initial_effect(c)
 end
 `,
   );
-  announceScriptsZip = Buffer.from(await zip.generateAsync({ type: "arraybuffer" }));
+  announceScriptsZip = Buffer.from(
+    await zip.generateAsync({ type: "arraybuffer" }),
+  );
 });
 
 async function setupRoutes(
@@ -148,10 +159,10 @@ async function openLocalReplay(page: Page, file: string) {
   await Promise.race([
     page.waitForURL(/\/duel/, { timeout: 30_000 }),
     page
-      .locator(".ant-message-error")
+      .locator(".neos-message-error")
       .waitFor({ state: "visible", timeout: 30_000 })
       .then(async () => {
-        throw new Error(await page.locator(".ant-message-error").innerText());
+        throw new Error(await page.locator(".neos-message-error").innerText());
       }),
   ]);
 }
@@ -164,7 +175,9 @@ function buildFormerPreReleaseYrp(
   const yrp = new YGOProYrp().fromYrp(new Uint8Array(baseReplay));
   for (const deck of [yrp.hostDeck, yrp.clientDeck]) {
     if (!deck) continue;
-    deck.main = deck.main.map((code) => (code === replaceCode ? withCode : code));
+    deck.main = deck.main.map((code) =>
+      code === replaceCode ? withCode : code,
+    );
   }
   return yrp.toYrp().slice().buffer as ArrayBuffer;
 }
@@ -200,7 +213,9 @@ test("renders YRP with released former-prerelease cards, coexists with active pr
         player: deck.player,
         main: [...deck.main],
       })),
-      codes: [...new Set(cardStore.inner.map((card) => card.code).filter(Boolean))],
+      codes: [
+        ...new Set(cardStore.inner.map((card) => card.code).filter(Boolean)),
+      ],
     };
   });
   expect(replayState.decks[0].main).toEqual([OFFICIAL_CODE, OFFICIAL_CODE]);
@@ -288,13 +303,8 @@ test("resolves temporary card codes in MSG_ANNOUNCE_CARD responses even when abs
   expect(net.getChangelogCalls()).toBe(1);
 });
 
-test("plays legacy YRP3D and extracts decks with released former-prerelease cards", async ({
-  page,
-}, info) => {
-  test.setTimeout(120_000);
-  const net = await setupRoutes(page, { useAnnounceResources: true });
-
-  const start = new wire.YGOProMsgStart()
+function replayStart() {
+  return new wire.YGOProMsgStart()
     .fromPartial({
       playerType: 0,
       duelRule: 5,
@@ -304,6 +314,199 @@ test("plays legacy YRP3D and extracts decks with released former-prerelease card
       player1: { deckCount: 1, extraCount: 0 },
     })
     .toPayload();
+}
+
+function gamePackets(...messages: Uint8Array[]) {
+  return messages.map((bytes) => ({
+    type: bytes[0],
+    payload: bytes.subarray(1),
+  }));
+}
+
+test("recovers the same released card on the board and in the replay menu YDK after HTTP 503", async ({
+  page,
+}, info) => {
+  let attempts = 0;
+  const net = await setupRoutes(page, {
+    changelog: () =>
+      ++attempts === 1
+        ? { status: 503 }
+        : { json: { [OLD_RELEASED_CODE]: OFFICIAL_CODE } },
+  });
+  const draw = new wire.YGOProMsgDraw()
+    .fromPartial({ player: 0, count: 1, cards: [OLD_RELEASED_CODE] })
+    .toPayload();
+  const file = await writeReplayFixture(
+    info,
+    "embedded.yrp3d",
+    writeYrp3dPackets([
+      ...gamePackets(replayStart(), draw),
+      {
+        type: 231,
+        payload: new Uint8Array(
+          replayFixture({
+            host: [OLD_RELEASED_CODE],
+            client: [ANNOUNCER_CODE],
+          }),
+        ),
+      },
+    ]),
+  );
+  await openLocalReplay(page, file);
+  expect(
+    await page.evaluate(async () =>
+      (await import("/src/stores/index.ts")).replayStore.seek(1),
+    ),
+  ).toBe(true);
+  await expect(
+    page.locator(
+      `[data-testid="duel-card"][data-card-code="${OFFICIAL_CODE}"]`,
+    ),
+  ).toHaveCount(1);
+  await page.getByTestId("replay-extract-decks").click();
+  const download = page.waitForEvent("download");
+  await page
+    .getByTestId("replay-extracted-deck")
+    .first()
+    .getByRole("button", { name: "导出 YDK" })
+    .click();
+  const path = info.outputPath("recovered.ydk");
+  await (await download).saveAs(path);
+  const ydk = await readFile(path, "utf8");
+  expect(ydk).toMatch(/^89631139$/m);
+  expect(ydk).not.toContain(String(OLD_RELEASED_CODE));
+  expect(net.getChangelogCalls()).toBe(2);
+});
+
+test("interprets a selection string ID and a place-selection card ID from replay packets", async ({
+  page,
+}, info) => {
+  const net = await setupRoutes(page, { useAnnounceResources: true });
+  const hint = (desc: number) =>
+    new wire.YGOProMsgHint()
+      .fromPartial({ type: 3, player: 0, desc })
+      .toPayload();
+  const file = await writeReplayFixture(
+    info,
+    "official-hint.yrp3d",
+    writeYrp3dPackets(
+      gamePackets(
+        replayStart(),
+        hint(617164466),
+        new wire.YGOProMsgSelectDisField()
+          .fromPartial({ player: 0, count: 1, flag: 0xfffffcff })
+          .toPayload(),
+      ),
+    ),
+  );
+  await openLocalReplay(page, file);
+  expect(
+    await page.evaluate(async () => {
+      const { replayStore, matStore } = await import("/src/stores/index.ts");
+      await replayStore.seek(1);
+      return matStore.hint.esSelectHint;
+    }),
+  ).toBe("测试选择效果");
+  expect(net.getChangelogCalls()).toBe(0);
+
+  const place = new wire.YGOProMsgSelectPlace()
+    .fromPartial({ player: 0, count: 1, flag: 0xfffffcff })
+    .toPayload();
+  const placeFile = await writeReplayFixture(
+    info,
+    "place-hint.yrp3d",
+    writeYrp3dPackets(
+      gamePackets(
+        replayStart(),
+        hint(OLD_RELEASED_CODE),
+        new wire.YGOProMsgWaiting().toPayload(),
+        place,
+      ),
+    ),
+  );
+  await openLocalReplay(page, placeFile);
+  expect(
+    await page.evaluate(async () => {
+      const { replayStore, matStore } = await import("/src/stores/index.ts");
+      await replayStore.seek(1);
+      return matStore.hint.code;
+    }),
+  ).toBe(OFFICIAL_CODE);
+  expect(net.getChangelogCalls()).toBe(1);
+});
+
+test("recovers unconsumed place hints in truncated recordings and keeps official effect strings offline", async ({
+  page,
+}, info) => {
+  const net = await setupRoutes(page, { useAnnounceResources: true });
+  const hint = (desc: number) =>
+    new wire.YGOProMsgHint()
+      .fromPartial({ type: 3, player: 0, desc })
+      .toPayload();
+  for (const [value, expected] of [
+    [-1, -1], // Hidden card password for a face-down placement.
+    [617164466, 617164466],
+    [OLD_RELEASED_CODE, OFFICIAL_CODE],
+  ]) {
+    const file = await writeReplayFixture(
+      info,
+      `truncated-${value}.yrp3d`,
+      writeYrp3dPackets(gamePackets(replayStart(), hint(value))),
+    );
+    await openLocalReplay(page, file);
+    const result = await page.evaluate(async () => {
+      const { replayStore, matStore } = await import("/src/stores/index.ts");
+      await replayStore.seek(1);
+      return {
+        code: matStore.hint.code,
+        description: matStore.hint.esSelectHint,
+      };
+    });
+    expect(result.code).toBe(expected);
+    if (value === 617164466) expect(result.description).toBe("测试选择效果");
+    expect(net.getChangelogCalls()).toBe(value === OLD_RELEASED_CODE ? 1 : 0);
+  }
+});
+
+test("seeks a large official replay using its prepared timeline", async ({
+  page,
+}, info) => {
+  const net = await setupRoutes(page);
+  const records = readYrp3dPackets(
+    await readFile("tests/e2e/fixtures/replays/2/replay.yrp3d"),
+  );
+  const sample = writeYrp3dPackets(
+    Array.from({ length: 40 }, () => records).flat(),
+  );
+  const file = await writeReplayFixture(info, "large-official.yrp3d", sample);
+  await openLocalReplay(page, file);
+  const state = await page.evaluate(async () => {
+    const { replayStore } = await import("/src/stores/index.ts");
+    const turn = replayStore.turns[0];
+    const sought = await replayStore.seek(turn);
+    return {
+      sought,
+      turn,
+      index: replayStore.currentIndex,
+      total: replayStore.total,
+    };
+  });
+  expect(state.total).toBe(
+    records.filter((record) => record.type !== 231).length * 40,
+  );
+  expect(state.turn).toBeGreaterThan(0);
+  expect(state.index).toBe(state.turn);
+  expect(state.sought).toBe(true);
+  expect(net.getChangelogCalls()).toBe(0);
+});
+
+test("plays legacy YRP3D and extracts decks with released former-prerelease cards", async ({
+  page,
+}, info) => {
+  test.setTimeout(120_000);
+  const net = await setupRoutes(page, { useAnnounceResources: true });
+
+  const start = replayStart();
   const draw = new wire.YGOProMsgDraw()
     .fromPartial({
       player: 0,
@@ -484,11 +687,12 @@ test("preserves LOCATION_DECK code sort order when temporary card IDs map to sma
   const SEARCHER_CODE = 55550001;
 
   const SQL = await initSqlJs();
-  const db = new SQL.Database(new Uint8Array(fixture.resources.databases.release));
-  db.run(
-    "INSERT INTO datas VALUES (?, 3, 0, 0, 33, 1000, 1000, 4, 1, 1, 0)",
-    [SEARCHER_CODE],
+  const db = new SQL.Database(
+    new Uint8Array(fixture.resources.databases.release),
   );
+  db.run("INSERT INTO datas VALUES (?, 3, 0, 0, 33, 1000, 1000, 4, 1, 1, 0)", [
+    SEARCHER_CODE,
+  ]);
   db.run("INSERT INTO texts VALUES (?, '排序校验怪兽', '')", [SEARCHER_CODE]);
   const sortDb = Buffer.from(db.export());
   db.close();

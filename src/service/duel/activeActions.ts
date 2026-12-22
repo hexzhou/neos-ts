@@ -7,11 +7,16 @@ import {
   ygopro,
 } from "@/api";
 import type { Container } from "@/container";
+import { currentUIContainer } from "@/container/compat";
+import { receivedDuelEnd } from "@/middleware/socket";
 import { type CardType, InteractType, replayStore } from "@/stores";
 import type { ActiveAction } from "@/stores/activeActionProcess";
 import { connectionStore } from "@/stores/connectionStore";
-import { fieldSelection } from "@/stores/fieldSelection";
-import { chooseOption, displaySimpleSelectCardsModal } from "@/ui/Duel/Message";
+import { runDuelCleanup } from "@/stores/duelDialogs";
+import { fieldInteraction } from "@/stores/fieldCards";
+
+import { chooseOption } from "./decisions";
+import { displaySimpleSelectCardsModal } from "./pickers";
 
 type Idle = ygopro.StocGameMessage.MsgSelectIdleCmd;
 type Battle = ygopro.StocGameMessage.MsgSelectBattleCmd;
@@ -25,13 +30,18 @@ export function openActiveActions(
   const { matStore, cardStore } = container.context;
   const { conn } = container;
   const { player } = input.message;
-  matStore.clearPhaseCommands();
+  runDuelCleanup(() => matStore.clearPhaseCommands());
   for (const card of cardStore.inner) card.idleInteractivities = [];
   const actions: ActiveAction<CardType>[] = [];
   const add = (
     interactType: InteractType | undefined,
     data: {
-      card_info: { controller: number; location: number; sequence: number };
+      card_info: {
+        controller: number;
+        location: number;
+        sequence: number;
+        code?: number;
+      };
       response: number;
       effect_description?: number;
       direct_attackable?: boolean;
@@ -49,6 +59,7 @@ export function openActiveActions(
       interactType,
       response: data.response,
       activateIndex: data.effect_description,
+      offeredCode: data.card_info.code,
       directAttackAble: data.direct_attackable,
     });
   };
@@ -95,12 +106,14 @@ export function openActiveActions(
     { source: input.source, actions, phases },
     {
       eligible: () =>
+        currentUIContainer() === container &&
         [1, 2].includes(matStore.selfType) &&
         matStore.isMe(player) &&
         matStore.isMe(matStore.currentPlayer) &&
         !matStore.duelEnd &&
+        !receivedDuelEnd(conn) &&
         !replayStore.isReplay &&
-        !fieldSelection.active &&
+        !fieldInteraction.active &&
         !connectionStore.offline &&
         !conn.cancelled &&
         !conn.isClosed(),
@@ -157,6 +170,7 @@ export function openActiveActions(
         );
       },
       clear: () => {
+        if (matStore.phase.command?.id === id) matStore.phase.command = null;
         for (const card of cardStore.inner) card.idleInteractivities = [];
       },
     },

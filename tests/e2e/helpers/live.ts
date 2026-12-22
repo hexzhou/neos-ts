@@ -22,7 +22,7 @@ export interface LiveDeck {
   side: number[];
 }
 
-export type LiveChainSetting = "all" | "ignore" | "smart";
+export type LiveChainSetting = "all" | "ignore" | "smart" | "available";
 
 export const DEFAULT_AI_BOT_NAME = "蓝子";
 export const DEFAULT_AI_ROOM_CODES = "AI,SS,NS,NC";
@@ -711,78 +711,20 @@ export async function expectSelectCardsModal(
   }
 }
 
-export async function expectSelectChainModal(
+export async function selectFieldChainCard(
   page: Page,
-  options: {
-    cardCodes: number[];
-    controller?: string | number;
-    zone?: string;
-    min?: number;
-    max?: number;
-    cancelable?: boolean;
-  },
+  code: number,
+  sequence?: number,
 ) {
-  const modal = activeSelectChainModal(page);
-
-  await expect(modal).toBeVisible({ timeout: 120000 });
-  await expect(modal).toHaveAttribute(
-    "data-select-min",
-    String(options.min ?? 1),
+  const prompt = page.locator(
+    '[data-testid="field-selection"][data-select-is-chain="true"]',
   );
-  await expect(modal).toHaveAttribute(
-    "data-select-max",
-    String(options.max ?? 1),
+  await expect(prompt).toBeVisible({ timeout: 120000 });
+  const candidate = duelCard(page, { code, zone: "SZONE", sequence }).and(
+    page.locator('[data-card-selectable="true"]'),
   );
-  await expect(modal).toHaveAttribute("data-select-single", "false");
-  await expect(modal).toHaveAttribute("data-select-is-chain", "true");
-  await expect(modal).toHaveAttribute(
-    "data-select-cancelable",
-    String(options.cancelable ?? true),
-  );
-  await expect(
-    modal.locator('[data-testid="duel-select-card-option"]'),
-  ).toHaveCount(options.cardCodes.length);
-
-  for (const cardCode of options.cardCodes) {
-    const selector = [
-      '[data-testid="duel-select-card-option"]',
-      `[data-card-code="${cardCode}"]`,
-      options.controller !== undefined
-        ? `[data-card-controller="${options.controller}"]`
-        : "",
-      options.zone ? `[data-card-zone="${options.zone}"]` : "",
-    ].join("");
-
-    await expect(modal.locator(selector)).toHaveCount(1);
-  }
-
-  await expect(
-    page.locator('[data-testid="duel-select-card-cancel"]:visible').last(),
-  ).toBeVisible();
-  await expect(
-    page.locator('[data-testid="duel-select-card-submit"]:visible').last(),
-  ).toBeDisabled();
-}
-
-export async function selectChainCardFromModal(page: Page, cardCode: number) {
-  const modal = activeSelectChainModal(page);
-
-  await expect(modal).toBeVisible({
-    timeout: 120000,
-  });
-
-  await modal
-    .locator(
-      `[data-testid="duel-select-card-option"][data-card-code="${cardCode}"]`,
-    )
-    .first()
-    .click();
-
-  const submit = page
-    .locator('[data-testid="duel-select-card-submit"]:visible:enabled')
-    .last();
-  await expect(submit).toBeEnabled({ timeout: 30000 });
-  await submit.click();
+  await candidate.click();
+  await prompt.getByTestId("field-selection-submit").click();
 }
 
 export async function expectChainMarker(
@@ -1498,7 +1440,7 @@ async function closeVisibleDrawer(
     required?: boolean;
   } = {},
 ) {
-  const close = page.locator(".ant-drawer-close:visible").last();
+  const close = page.locator(".neos-drawer-close:visible").last();
 
   if (await close.isVisible()) {
     await close.dispatchEvent("click");
@@ -1514,7 +1456,7 @@ async function closeVisibleDrawer(
 
 async function expectSelectedDeck(deckSelect: Locator) {
   await expect(
-    deckSelect.locator(".ant-select-selection-item").first(),
+    deckSelect.locator(".neos-select-selection-item").first(),
     "Expected a deck to be selected before entering a live room.",
   ).not.toHaveText("", { timeout: 120000 });
 }
@@ -1626,12 +1568,4 @@ async function chooseSelectCardOption(option: Locator) {
   }
 
   await option.click({ force: true });
-}
-
-function activeSelectChainModal(page: Page) {
-  return page
-    .locator(
-      '[data-testid="duel-select-cards-modal"][data-select-is-chain="true"]:visible:not([data-select-max="0"])',
-    )
-    .last();
 }

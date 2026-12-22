@@ -52,8 +52,7 @@ self.onmessage = async ({
           loadReleasedCardCodes: requestReleasedCardCodes,
         },
       );
-      result.replay = rendered.replay;
-      result.decks = rendered.decks;
+      Object.assign(result, rendered);
     }
     self.postMessage(
       { result, cdnProxyUnavailable: isCdnProxyUnavailable() },

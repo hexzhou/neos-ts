@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page, type Route, test } from "@playwright/test";
 import { YGOProYrp } from "ygopro-yrp-encode";
 
 import { replayFixture } from "../helpers/codecFixtures";
@@ -21,10 +21,10 @@ async function openLocalReplay(page: Page, file: string) {
   await Promise.race([
     page.waitForURL(/\/duel/, { timeout: 30_000 }),
     page
-      .locator(".ant-message-error")
+      .locator(".neos-message-error")
       .waitFor({ state: "visible", timeout: 30_000 })
       .then(async () => {
-        throw new Error(await page.locator(".ant-message-error").innerText());
+        throw new Error(await page.locator(".neos-message-error").innerText());
       }),
   ]);
 }
@@ -126,6 +126,72 @@ for (const { format, yrp2, compressed } of [
     expect(errors).toEqual([]);
   });
 }
+
+test("compares the opening board when the duel route mounts late", async ({
+  page,
+}) => {
+  await mockResources(page);
+  await page.route("**/script-zip/script.zip", (route) =>
+    route.fulfill({ body: Buffer.from(resources.scripts[0]) }),
+  );
+  await page.goto("/match");
+  await page.evaluate(async () => {
+    (await import("/scripts/yrp-comparison/neos.mjs")).install();
+  });
+
+  const duelModule = Promise.withResolvers<Route>();
+  await page.route("**/src/ui/Duel/Main.tsx*", (route) =>
+    duelModule.resolve(route),
+  );
+  await page.getByText("录像回放", { exact: true }).click();
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "late-duel.yrp",
+    mimeType: "application/octet-stream",
+    buffer: Buffer.from(await completedReplay()),
+  });
+  await page.getByRole("button", { name: "开始回放", exact: true }).click();
+  const route = await duelModule.promise;
+  try {
+    await expect
+      .poll(() =>
+        page.evaluate(async () => {
+          const { replayStore } = await import("/src/stores/index.ts");
+          return {
+            opening: replayStore.currentIndex === replayStore.keyframes[0],
+            paused: replayStore.paused,
+            waiting: replayStore.waiting,
+          };
+        }),
+      )
+      .toEqual({ opening: true, paused: true, waiting: true });
+  } finally {
+    await route.continue();
+  }
+
+  await page.getByTestId("replay-toggle").waitFor();
+  const records: number[] = [];
+  await page.exposeFunction("lastWrittenRecord", () => records.at(-1) ?? null);
+  await page.exposeFunction(
+    "receiveNeos",
+    (
+      index: number,
+      board: {
+        players: { life: number; observations: { uiLife: number | null } }[];
+      },
+    ) => {
+      for (const player of board.players)
+        expect(player.observations.uiLife).toBe(player.life);
+      records.push(index);
+    },
+  );
+  const requested = await page.evaluate(async () => {
+    const { replayStore } = await import("/src/stores/index.ts");
+    const indices = [replayStore.currentIndex, replayStore.total - 1];
+    await window.inspectTimeline(indices);
+    return indices;
+  });
+  expect(records).toEqual(requested);
+});
 
 test("plays a TAG replay through partner swaps and retains all four decks", async ({
   page,
@@ -243,7 +309,7 @@ test("banlist selection updates editor and search badges and remembers each envi
   const select = page.getByTestId("banlist-select");
   const environment = page.getByTestId("deck-environment-select");
   const visibleOptions = page.locator(
-    ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content",
+    ".neos-select-dropdown:not(.neos-select-dropdown-hidden) .neos-select-item-option-content",
   );
   await select.click();
   await expect(visibleOptions).toHaveText(["Current", "Historical"]);

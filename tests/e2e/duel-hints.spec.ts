@@ -256,14 +256,23 @@ test("list names and proper summon status follow live query data", async ({
   page,
 }) => {
   await setup(page);
+  // Query a changed name and summon status, then confirm the known identity.
+  await send(page, [
+    7,
+    0,
+    16,
+    0,
+    ...u32(16),
+    ...u32(0x80004),
+    ...u32(1000002),
+    ...u32(8),
+  ]);
+  await send(page, [31, 0, 0, 1, ...u32(1000003), 0, 16, 0]);
   await page.evaluate(async () => {
-    const { cardStore } = await import("/src/stores/index.ts");
     const { ygopro } = await import("/src/api/index.ts");
     const { displayCardListModal } = await import(
       "/src/ui/Duel/Message/CardListModal/index.tsx"
     );
-    cardStore.inner[2].meta.data.alias = 1000002;
-    cardStore.inner[2].status = 8;
     displayCardListModal({
       isZone: true,
       zone: ygopro.CardZone.GRAVE,
@@ -305,9 +314,12 @@ test("chain targets retain separate numbers and highlight both ends, with distin
   await expect(
     page.locator('[data-testid="field-relation"][data-kind="chain"]'),
   ).toHaveCount(2);
+  await send(page, [72, 2]);
   await send(page, [75, 1]);
   await send(page, [76, 2]);
   const chains = page.getByTestId("duel-chain-card");
+  await expect(chains.nth(0)).toHaveAttribute("data-resolving", "false");
+  await expect(chains.nth(1)).toHaveAttribute("data-resolving", "true");
   await expect(chains.nth(0)).toContainText("发动无效");
   await expect(chains.nth(1)).toContainText("效果无效");
   await send(page, [73, 2]);
@@ -315,6 +327,44 @@ test("chain targets retain separate numbers and highlight both ends, with distin
   await send(page, [74]);
   await expect(page.getByTestId("duel-chain-card")).toHaveCount(0);
   await expect(target.getByTestId("field-card-chain-relation")).toHaveCount(0);
+});
+
+test("link 2 remembers its graveyard target after the card returns to the deck", async ({
+  page,
+}) => {
+  await setup(page);
+  await send(page, chainMessage());
+  await send(page, chainMessage(1000002, 1, 4, 1, 2));
+  await send(page, [83, 1, 0, 16, 0, 5]);
+  const graveCard = page.locator(
+    '[data-testid="duel-card"][data-card-uuid="grave"]',
+  );
+  await expect(
+    graveCard.getByTestId("field-card-chain-relation"),
+  ).toHaveAttribute("data-relation-number", "2");
+
+  await send(page, [50, ...u32(1000003), 0, 16, 0, 5, 0, 1, 0, 10, ...u32(0)]);
+  await expect(graveCard).toHaveAttribute("data-card-zone", "DECK");
+  await expect(graveCard.getByTestId("field-card-chain-relation")).toHaveCount(
+    0,
+  );
+  const link = await page.evaluate(async () => {
+    const { matStore } = await import("/src/stores/index.ts");
+    const { ygopro } = await import("/src/api/index.ts");
+    const link = matStore.chainCards[1];
+    return {
+      bindings: link.targets,
+      history: link.targetLocations?.map(({ controller, zone, sequence }) => ({
+        controller,
+        zone: ygopro.CardZone[zone],
+        sequence,
+      })),
+    };
+  });
+  expect(link).toEqual({
+    bindings: [],
+    history: [{ controller: 0, zone: "GRAVE", sequence: 0 }],
+  });
 });
 
 test("off-field activations identify facedown targets without revealing their identity, and set shuffles clear bindings", async ({
@@ -364,6 +414,14 @@ test("chain identity follows movement and control changes, and hand, extra and d
     "1",
   );
   await expect(target).toHaveAttribute("data-card-controller", "0");
+  const selectedLocations = () =>
+    page.evaluate(async () => {
+      const { matStore } = await import("/src/stores/index.ts");
+      return matStore.chainCards[0].targetLocations;
+    });
+  await expect
+    .poll(selectedLocations)
+    .toMatchObject([{ controller: 1, zone: 2, sequence: 1 }]);
   for (const [zone, command] of [
     [2, 33],
     [64, 39],
@@ -405,6 +463,9 @@ test("chain identity follows movement and control changes, and hand, extra and d
         }),
       )
       .toEqual({ hint: null, descriptions: {}, source: null, targets: [] });
+    await expect
+      .poll(selectedLocations)
+      .toMatchObject([{ controller: 0, zone: Math.log2(zone), sequence: 0 }]);
   }
 });
 
@@ -448,7 +509,8 @@ test("auxiliary hints preserve the active decision and clock", async ({
   page,
 }) => {
   await setup(page);
-  await send(page, [11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1]);
+  // Player 0, six empty action lists, battle/end available, no shuffle.
+  await send(page, [11, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0]);
   await page.evaluate(async () => {
     const { matStore } = await import("/src/stores/index.ts");
     matStore.timeLimits.set(0, 180);

@@ -1,3 +1,6 @@
+@use "/src/styles/glass";
+@use "/src/styles/utils.scss";
+
 .modal {
   position: fixed;
   left: 0;
@@ -14,12 +17,12 @@
   bottom: 0 !important;
   margin: 0 auto;
 
-  :global(.ant-modal-body),
-  :global(.ant-modal-footer) {
+  :global(.neos-modal-body),
+  :global(.neos-modal-footer) {
     display: none;
   }
 
-  :global(.ant-modal-header) {
+  :global(.neos-modal-header) {
     margin-bottom: 0;
   }
 
@@ -29,8 +32,8 @@
     white-space: nowrap;
   }
 }
-.movable:global(.ant-modal) :global(.ant-modal-content) {
-  background: rgba(246, 248, 242, 0.86);
+.movable:global(.neos-modal) :global(.neos-modal-content) {
+  @include glass.pane(16px, 11px, var(--field-glass));
 }
 .drag-handle {
   font:
@@ -38,7 +41,8 @@
     sans-serif;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 0.5rem;
+  padding-right: 1.5rem;
   cursor: grab;
   user-select: none;
 
@@ -46,15 +50,14 @@
     cursor: grabbing;
   }
   &:focus-visible {
-    outline: 2px solid #edf578;
+    outline: 2px solid var(--signal);
     outline-offset: 4px;
   }
 }
 
 .prompt {
   min-width: 0;
-  max-height: calc(1.4em * 4);
-  max-height: 4lh;
+  max-height: 26dvh;
   overflow-y: auto;
   overscroll-behavior: contain;
   touch-action: pan-y;
@@ -63,10 +66,10 @@
 .grip {
   display: grid;
   place-items: center;
-  min-width: 18px;
-  min-height: 24px;
+  min-width: 24px;
+  min-height: 32px;
   touch-action: none;
-  color: #e2ec51;
+  color: var(--gold);
   flex-shrink: 0;
 }
 
@@ -74,17 +77,61 @@
   pointer-events: none;
 }
 
-:global(html[data-duel-landscape]) .drag-handle {
-  font-size: calc(var(--duel-ui-text) + 1px);
+:global(html:is([data-duel-portrait], [data-duel-landscape])) {
+  // The portal remains mounted during exit. Let its cleanup finish off screen.
+  .closingDock {
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .drag-handle {
+    font-size: 14px;
+    gap: 3px;
+    padding: 0;
+    line-height: 1.35;
+  }
+  .grip {
+    min-width: 30px;
+    min-height: 34px;
+  }
+  .prompt {
+    overflow-wrap: anywhere;
+  }
+  .modal:global(.neos-modal) {
+    padding: 0 !important;
+  }
+  .modal.mini:global(.neos-modal) {
+    :global(.neos-modal-body),
+    :global(.neos-modal-footer) {
+      display: none;
+    }
+  }
+  :global(.duel-docked) .modal {
+    top: var(--duel-dock-top, 0px) !important;
+    bottom: auto !important;
+    left: auto;
+    right: var(--duel-dock-inset, 0px);
+    width: var(--duel-dock-width) !important;
+    max-width: none;
+    margin: 0;
+
+    :global(.neos-modal-content) {
+      max-height: var(--duel-dock-limit);
+      box-shadow: 0 4px 14px #07141655;
+      background: var(--field-glass);
+    }
+    :global(.neos-modal-header) {
+      max-height: none;
+      overflow: visible;
+    }
+    .prompt {
+      max-height: min(84px, calc(var(--duel-dock-limit) * 0.32));
+    }
+  }
 }
 
-// 横屏标题栏最多占场地高度的 31%，扣除上下内边距后只显示完整行。
-@supports (height: round(down, 2lh, 1lh)) {
-  :global(html[data-duel-landscape]) .prompt {
-    max-height: clamp(
-      1lh,
-      round(down, var(--duel-surface-height) * 0.31 - 16px, 1lh),
-      4lh
-    );
+:global(html[data-duel-portrait]) .drag-handle {
+  font-size: 13px;
+  .grip {
+    min-width: 24px;
   }
 }

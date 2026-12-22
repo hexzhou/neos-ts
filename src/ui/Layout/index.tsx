@@ -6,18 +6,18 @@ import {
   MenuFoldOutlined,
   MenuOutlined,
   MenuUnfoldOutlined,
+  QuestionCircleOutlined,
+  ReloadOutlined,
   SettingFilled,
   TeamOutlined,
   UserOutlined,
 } from "@ant-design/icons";
-import { Avatar, Button, Dropdown } from "antd";
 import classNames from "classnames";
 import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   type LoaderFunction,
   NavLink,
-  Outlet,
   useLocation,
   useNavigate,
 } from "react-router-dom";
@@ -31,19 +31,30 @@ import {
 } from "@/api";
 import { useConfig } from "@/config";
 import { useAdaptiveViewportScale } from "@/hook";
-import { accountStore } from "@/stores";
+import { useLobbyMotion } from "@/hook/useLobbyMotion";
+import { DUEL_DESIGN_HEIGHT } from "@/hook/viewportScale";
+import { routeCategory } from "@/infra/diagnostics/cases";
+import { accountStore, initStore } from "@/stores";
 import { deckLibraryStore } from "@/stores/deckLibraryStore";
 import { mdproDeckStore } from "@/stores/mdproDeckStore";
+import { Avatar, Button, Dropdown } from "@/ui/controls";
+import { PageDiagnostics, RecentDiagnostics } from "@/ui/Shared/Diagnostics";
 
 import { setCssProperties } from "../Duel/PlayMat/css";
 import { SettingDialog } from "../Setting";
 import { ConnectionStatus } from "../Shared/ConnectionStatus";
 import styles from "./index.module.scss";
 import { RailGlyph } from "./RailGlyph";
+import { ENTRANCE_HOLD_MS, isLobbyPage, useRouteVeil } from "./routeVeil";
 import { getLoginStatus, handleSSOLogin, initializeApp } from "./utils";
 
 const NeosConfig = useConfig();
 const DEFAULT_VIEWPORT_SCALE = { designWidth: 1000, designHeight: 620 };
+const DUEL_VIEWPORT_SCALE = {
+  designWidth: 1000,
+  designHeight: DUEL_DESIGN_HEIGHT,
+  duel: true,
+};
 
 export const loader: LoaderFunction = async () => {
   getLoginStatus();
@@ -70,6 +81,15 @@ const HeaderBtn: React.FC<
     </Element>
   );
 };
+
+const ShutterEmblem = () => (
+  <>
+    <i className={styles.veilTrace} />
+    <div className={styles.veilMark}>
+      <img src={`${NeosConfig.assetsPath}/neos-emblem.svg`} alt="" />
+    </div>
+  </>
+);
 
 let entranceShown = false;
 
@@ -114,20 +134,41 @@ export const Component = () => {
       disabled: !logined,
     },
   ];
-  const lobbyPage =
-    ["/", "/build", "/build/", "/match"].includes(pathname) ||
-    pathname.startsWith("/match/");
-  const [entrance, setEntrance] = useState(() => !entranceShown);
+  const lobbyPage = isLobbyPage(pathname);
+  const motion = useLobbyMotion();
+  const [entrance, setEntrance] = useState(
+    () => !entranceShown && lobbyPage && motion,
+  );
+  const entranceVisible = entrance && lobbyPage && motion;
+
+  const {
+    outlet,
+    outletSection,
+    locationKey,
+    phase,
+    onTransitionEnd,
+    revealBase,
+    closeMs,
+    openMs,
+  } = useRouteVeil(pathname, routerLocation.key, entranceVisible, motion);
+  const transitioning = phase !== "idle";
   useEffect(() => {
     entranceShown = true;
-    if (!entrance) return;
-    const timeout = window.setTimeout(() => setEntrance(false), 1300);
+    if (!entranceVisible || transitioning) {
+      setEntrance(false);
+      return;
+    }
+    const timeout = window.setTimeout(
+      () => setEntrance(false),
+      ENTRANCE_HOLD_MS + openMs,
+    );
     return () => window.clearTimeout(timeout);
-  }, [entrance]);
+  }, [entranceVisible, transitioning, openMs]);
   useAdaptiveViewportScale(
-    /^\/duel\/?$/.test(pathname) ? null : DEFAULT_VIEWPORT_SCALE,
+    /^\/duel\/?$/.test(pathname) ? DUEL_VIEWPORT_SCALE : DEFAULT_VIEWPORT_SCALE,
   );
   const pathnamesHideHeader = ["/waitroom", "/duel", "/duel/", "/side"];
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const callbackUrl = `${location.origin}/match/`;
   const onLogin = () => location.replace(getSSOSignInUrl(callbackUrl));
@@ -146,7 +187,30 @@ export const Component = () => {
     document.fullscreenElement
       ? document.exitFullscreen()
       : document.documentElement.requestFullscreen();
+  const { errorDismissed } = useSnapshot(initStore);
   const accountItems = [
+    ...(errorDismissed
+      ? [
+          {
+            key: "reload-resources",
+            icon: <ReloadOutlined />,
+            label: i18n("Match:ReloadResources"),
+            onClick: () => void initializeApp().catch(() => undefined),
+          },
+        ]
+      : []),
+    {
+      key: "feedback",
+      icon: <QuestionCircleOutlined />,
+      label: i18n("Diagnostics:Help"),
+      children: [
+        {
+          key: "recent-diagnostics",
+          label: i18n("Diagnostics:Recent"),
+          onClick: () => setFeedbackOpen(true),
+        },
+      ],
+    },
     {
       key: "profile",
       icon: <UserOutlined />,
@@ -201,16 +265,19 @@ export const Component = () => {
 
   return (
     <>
-      {lobbyPage && entrance && (
+      {entranceVisible && !transitioning && (
         <div
           className={styles.entrance}
           aria-hidden="true"
           data-testid="site-entrance"
+          style={
+            {
+              "--entrance-hold": `${ENTRANCE_HOLD_MS}ms`,
+              "--veil-open": `${openMs}ms`,
+            } as React.CSSProperties
+          }
         >
-          <div className={styles.shutter}>
-            <img src={`${NeosConfig.assetsPath}/neos-emblem.svg`} alt="" />
-            <i />
-          </div>
+          <ShutterEmblem />
         </div>
       )}
       {!pathnamesHideHeader.includes(pathname) && (
@@ -231,7 +298,7 @@ export const Component = () => {
             <picture>
               <source
                 media="(max-width: 767px)"
-                srcSet={`${NeosConfig.assetsPath}/neos-logo.svg#ink`}
+                srcSet={`${NeosConfig.assetsPath}/neos-logo.svg`}
               />
               <img
                 src={`${NeosConfig.assetsPath}/neos-emblem.svg`}
@@ -306,7 +373,7 @@ export const Component = () => {
           </button>
           <Dropdown
             trigger={["click"]}
-            overlayClassName={styles.menuPopup}
+            overlayClassName={styles.navigationPopup}
             overlayStyle={{ zIndex: 20 }}
             menu={{
               items: routes.map(({ to, label, icon, disabled }) => ({
@@ -327,14 +394,49 @@ export const Component = () => {
           </Dropdown>
         </nav>
       )}
+      <div
+        className={styles.veil}
+        data-phase={phase}
+        onTransitionEnd={onTransitionEnd}
+        style={
+          {
+            "--veil-close": `${closeMs}ms`,
+            "--veil-open": `${openMs}ms`,
+          } as React.CSSProperties
+        }
+        aria-hidden="true"
+        data-testid={transitioning ? "route-veil" : undefined}
+      >
+        <ShutterEmblem />
+      </div>
       {lobbyPage && <div className={styles.lobbyBackdrop} aria-hidden="true" />}
+      <RecentDiagnostics
+        open={feedbackOpen}
+        close={() => setFeedbackOpen(false)}
+      />
       <SettingDialog
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
       />
-      <main className={styles.main}>
+      <main
+        ref={(main) => {
+          if (main) main.inert = transitioning;
+        }}
+        className={styles.main}
+        style={
+          {
+            "--reveal-base": `${revealBase}s`,
+          } as React.CSSProperties
+        }
+      >
         <ConnectionStatus />
-        <Outlet />
+        <PageDiagnostics
+          key={outletSection}
+          locationKey={locationKey}
+          route={routeCategory("/" + outletSection)}
+        >
+          {outlet}
+        </PageDiagnostics>
       </main>
     </>
   );

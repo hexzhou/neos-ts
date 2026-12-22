@@ -1,13 +1,14 @@
-import { App, Button, Input, Select } from "antd";
 import React, { ChangeEvent, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate } from "react-router-dom";
+import { v4 as uuid } from "uuid";
 import { proxy, useSnapshot } from "valtio";
 
 import { sendChat } from "@/api";
 import { useConfig } from "@/config";
 import { normalizeWebSocketAddress, WebSocketStream } from "@/infra";
 import { accountStore, roomStore } from "@/stores";
+import { Button, Input, Select, useFeedback } from "@/ui/controls";
 import { LobbyDialog } from "@/ui/Shared/LobbyDialog";
 
 import { connectSrvpro, disconnectSession } from "../util";
@@ -38,7 +39,7 @@ const defaultProps: Props = {
 export const matchStore = proxy<Props>(defaultProps);
 
 export const MatchModal: React.FC = ({}) => {
-  const { message } = App.useApp();
+  const { message } = useFeedback();
   const { open } = useSnapshot(matchStore);
   const { user } = useSnapshot(accountStore);
   const { joined, errorMsg } = useSnapshot(roomStore);
@@ -115,7 +116,7 @@ export const MatchModal: React.FC = ({}) => {
       });
     } catch (error) {
       message.error(
-        error instanceof Error ? error.message : "连接失败，请重试",
+        error instanceof Error ? error.message : i18n("Match:ConnectionFailed"),
       );
     } finally {
       setConfirmLoading(false);
@@ -264,6 +265,14 @@ export const MatchModal: React.FC = ({}) => {
             value={passwd}
             onChange={handlePasswdChange}
           />
+          {serverId === KOISHI_INDEX && (
+            <Button
+              disabled={confirmLoading}
+              onClick={() => setPasswd("TAG#" + uuid().slice(0, 8))}
+            >
+              {i18n("CreateTagRoom")}
+            </Button>
+          )}
         </div>
       </div>
     </LobbyDialog>

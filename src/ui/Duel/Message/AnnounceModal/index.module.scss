@@ -1,43 +1,22 @@
 .container {
   display: flex;
   flex-direction: column;
-  min-height: 0;
 
-  > * {
-    flex: none;
-  }
-
-  .results {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-  }
-}
-
-.search {
-  display: flex;
-  gap: 8px;
-  align-items: center;
   .input {
-    flex: 1;
-    min-width: 0;
-  }
-  @media (max-width: 480px) {
-    flex-direction: column;
-    align-items: stretch;
+    display: flex;
   }
 }
 
 .card {
-  width: 88px;
+  width: 6.25rem;
   flex-shrink: 0;
 }
 
 .summary {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin: 8px 0;
+  gap: 0.25rem;
+  margin: 0.75rem 0;
   overflow-wrap: anywhere;
 }
 
@@ -49,12 +28,12 @@
   display: flex;
   align-items: center;
   width: 100%;
-  padding: 8px 4px;
+  padding: 0.75rem 0.25rem;
 
   > span:last-child {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 0.75rem;
     min-width: 0;
   }
 
@@ -67,24 +46,10 @@
 .description {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 0.5rem;
   overflow-wrap: anywhere;
 }
 
 .pagination {
-  margin-top: 8px;
-}
-
-@media (max-height: 400px) {
-  .announce:global(.ant-modal) :global(.ant-modal-body) {
-    padding-block: 4px;
-  }
-  .summary {
-    flex-flow: row wrap;
-    gap: 0 12px;
-    margin: 4px 0;
-  }
-  .card {
-    width: 56px;
-  }
+  margin-top: 0.75rem;
 }

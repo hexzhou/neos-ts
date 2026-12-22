@@ -23,7 +23,8 @@ let loading: Promise<void> | undefined;
 
 /** 百鸽的历史对照表也包含已经从超先行卡库移除的旧密码。 */
 export function loadReleasedCardCodes(): Promise<void> {
-  return (loading ??= pfetch(changelogUrl, { timeoutMs: 3_000 })
+  // 对照表全量 JSON 跨节点传输耗时可能超过 3 秒，按需查询需留足超时余量以免静默回退。
+  return (loading ??= pfetch(changelogUrl, { timeoutMs: 15_000 })
     .then((response) => response.json())
     .then((data: unknown) => {
       changes = parseReleasedCardCodes(data);

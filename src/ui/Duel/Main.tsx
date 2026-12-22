@@ -1,11 +1,10 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect } from "react";
 import { createPortal } from "react-dom";
 import { LoaderFunction, useNavigate, useSearchParams } from "react-router-dom";
 import { useSnapshot } from "valtio";
 
 import { ygopro } from "@/api";
-import { useAdaptiveViewportScale, useEnv } from "@/hook";
-import { DUEL_DESIGN_HEIGHT } from "@/hook/viewportScale";
+import { useEnv } from "@/hook";
 import { AudioActionType, changeScene } from "@/infra/audio";
 import {
   matStore,
@@ -14,6 +13,7 @@ import {
   sideStore,
   trainingStore,
 } from "@/stores";
+import { connectionStore } from "@/stores/connectionStore";
 import { disconnectSession } from "@/ui/Match/util";
 
 import {
@@ -46,14 +46,7 @@ export const loader: LoaderFunction = async () => {
 };
 
 export const Component: React.FC = () => {
-  const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
-  const [selectionBar, setSelectionBar] = useState<HTMLDivElement | null>(null);
-  useAdaptiveViewportScale({
-    duel: true,
-    designHeight: DUEL_DESIGN_HEIGHT,
-    toolbar,
-    selectionBar,
-  });
+  const { generation } = useSnapshot(connectionStore);
   const { stage } = useSnapshot(sideStore);
   const { duelEnd } = useSnapshot(matStore);
   const { savingReplay } = useSnapshot(trainingStore);
@@ -99,18 +92,31 @@ export const Component: React.FC = () => {
 
   return (
     <>
-      <Underlying />
-      <SelectActionsModal />
-      <Alert />
       {createPortal(
         <div className="duel-right-rail">
-          <FieldSelection barRef={setSelectionBar} />
+          <FieldSelection />
+          <CheckCounterModal />
           <HintNotification />
           <ChainCards />
-          <Menu toolbarRef={setToolbar} />
+          <Menu key={generation} />
         </div>,
         document.body,
       )}
+      <DuelBoard key={generation} />
+      <ChatBox />
+      <ActionHistory />
+    </>
+  );
+};
+Component.displayName = "NeosDuel";
+
+// Rebind interactive controls without dropping the ongoing conversation.
+const DuelBoard: React.FC = () => {
+  return (
+    <>
+      <Underlying />
+      <SelectActionsModal />
+      <Alert />
       <LifeBar />
       <Mat />
       <LifeChange />
@@ -121,14 +127,10 @@ export const Component: React.FC = () => {
       <YesNoModal />
       <PositionModal />
       <OptionModal />
-      <CheckCounterModal />
       <SortCardModal />
       <SimpleSelectCardsModal />
       <AnnounceModal />
       <EndModal />
-      <ChatBox />
-      <ActionHistory />
     </>
   );
 };
-Component.displayName = "NeosDuel";

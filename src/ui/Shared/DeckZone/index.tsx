@@ -1,9 +1,9 @@
-import { App } from "antd";
 import classNames from "classnames";
 import React, { useState } from "react";
 import { useDrop } from "react-dnd";
 
 import { CardMeta } from "@/api";
+import { useFeedback } from "@/ui/controls";
 
 import { DeckCard, DeckCardDragItem, DeckCardMouseUpEvent } from "../DeckCard";
 import styles from "./index.module.scss";
@@ -14,6 +14,8 @@ export type Type = "main" | "extra" | "side";
 export const DeckZone: React.FC<{
   type: Type;
   heading?: string;
+  canDrag?: boolean;
+  selectedIndex?: number;
   cards: CardMeta[];
   canAdd: (
     card: CardMeta,
@@ -35,6 +37,8 @@ export const DeckZone: React.FC<{
 }> = ({
   type,
   heading,
+  canDrag,
+  selectedIndex,
   cards,
   canAdd,
   onChange,
@@ -44,7 +48,7 @@ export const DeckZone: React.FC<{
   is408,
   banlistHash,
 }) => {
-  const { message } = App.useApp();
+  const { message } = useFeedback();
   const [allowToDrop, setAllowToDrop] = useState(false);
   const [{ isOver }, dropRef] = useDrop<
     DeckCardDragItem,
@@ -102,6 +106,8 @@ export const DeckZone: React.FC<{
             key={`${type}-${i}`}
             source={type}
             index={i}
+            canDrag={canDrag}
+            selected={selectedIndex === i}
             onReorder={onReorder}
             onMouseUp={onElementMouseUp}
             onDoubleClick={onDoubleClick}

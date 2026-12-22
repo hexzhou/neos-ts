@@ -8,17 +8,9 @@ import {
   SwapOutlined,
   UndoOutlined,
 } from "@ant-design/icons";
-import {
-  App,
-  Button,
-  ConfigProvider,
-  Input,
-  message,
-  theme,
-  Tooltip,
-} from "antd";
 import { HTML5toTouch } from "rdndmb-html5-to-touch";
 import { useEffect, useMemo, useState } from "react";
+import { useDragDropManager } from "react-dnd";
 import { DndProvider } from "react-dnd-multi-backend";
 import { useTranslation } from "react-i18next";
 import { LoaderFunction } from "react-router-dom";
@@ -38,6 +30,13 @@ import {
 import { banlistStore } from "@/stores/banlistStore";
 import { deckDraftStore } from "@/stores/deckDraftStore";
 import { deckLibraryStore, localDeckId } from "@/stores/deckLibraryStore";
+import {
+  Button,
+  FeedbackProvider,
+  Input,
+  Tooltip,
+  useFeedback,
+} from "@/ui/controls";
 import { initializeApp } from "@/ui/Layout/utils";
 import { disconnectSession } from "@/ui/Match/util";
 import {
@@ -63,6 +62,11 @@ import {
 } from "./utils";
 
 export const loader: LoaderFunction = async () => {
+  // Clear old training before a new session can start during the transition.
+  if (trainingStore.session) {
+    disconnectSession();
+    resetUniverse();
+  }
   // 必须先加载卡组，不然页面会崩溃
   if (!initStore.decks) {
     await new Promise<void>((rs) => {
@@ -97,38 +101,15 @@ export const selectedCard = proxy({
 
 export const Component: React.FC = () => (
   <DndProvider options={HTML5toTouch}>
-    <ConfigProvider
-      theme={{
-        inherit: false,
-        algorithm: theme.defaultAlgorithm,
-        token: {
-          colorPrimary: "#235962",
-          colorLink: "#255e67",
-          colorText: "#1b2529",
-          colorTextSecondary: "#4e5d61",
-          colorBorder: "#b8c2c0",
-          borderRadius: 2,
-          fontFamily: "system-ui, sans-serif",
-          controlHeightSM: 28,
-        },
-      }}
-    >
-      <App component={false}>
-        <Workbench />
-      </App>
-    </ConfigProvider>
+    <FeedbackProvider>
+      <Workbench />
+    </FeedbackProvider>
   </DndProvider>
 );
 Component.displayName = "Build";
 
 const Workbench = () => {
-  // 从浏览器历史返回编辑器时也结束训练，防止旧连接继续更新对局状态。
-  useEffect(() => {
-    if (trainingStore.session) {
-      disconnectSession();
-      resetUniverse();
-    }
-  }, []);
+  const dragDrop = useDragDropManager();
   const snapDecks = useSnapshot(deckStore);
   const { progress } = useSnapshot(initStore.sqlite);
   const {
@@ -138,7 +119,7 @@ const Workbench = () => {
     loading,
     error: saveError,
   } = useSnapshot(deckDraftStore.state);
-  const { message, modal } = App.useApp();
+  const { message, modal } = useFeedback();
   const { t: i18n } = useTranslation("BuildDeck");
   useEffect(() => {
     deckDraftStore.resume();
@@ -152,16 +133,15 @@ const Workbench = () => {
         const result = await deckDraftStore.select(id, discard);
         if (result === "confirm")
           modal.confirm({
-            centered: true,
-            title: "当前卡组有未保存的修改",
-            content: "切换卡组会放弃这些修改。",
-            okText: "放弃修改并切换",
-            cancelText: "继续编辑",
+            title: i18n("UnsavedDeck"),
+            content: i18n("SwitchDiscardsEdits"),
+            okText: i18n("DiscardAndSwitch"),
+            cancelText: i18n("KeepEditing"),
             onOk: () => select(true),
           });
       } catch (error) {
         message.error(
-          error instanceof Error ? error.message : "加载卡组失败，请重试",
+          error instanceof Error ? error.message : i18n("LoadDeckRetry"),
         );
       }
     };
@@ -176,22 +156,20 @@ const Workbench = () => {
       if (saved)
         message.success(
           saved.id.startsWith("cloud:")
-            ? "已保存到云端"
+            ? i18n("SavedToCloud")
             : i18n("SaveSuccessful"),
         );
     } catch (error) {
-      message.error(
-        error instanceof Error ? error.message : "保存失败，请重试",
-      );
+      message.error(error instanceof Error ? error.message : i18n("SaveRetry"));
     }
   };
   const saveLocalCopy = async () => {
     try {
       if (await deckDraftStore.saveLocalCopy())
-        message.success("已另存为本地卡组");
+        message.success(i18n("DeckSelect:LocalCopySaved"));
     } catch (error) {
       message.error(
-        error instanceof Error ? error.message : "本地保存失败，请重试",
+        error instanceof Error ? error.message : i18n("SaveLocalRetry"),
       );
     }
   };
@@ -205,13 +183,19 @@ const Workbench = () => {
   };
 
   return (
-    <section className={styles.studio}>
+    <section
+      className={styles.studio}
+      data-native-pinch-zoom
+      onTouchMoveCapture={(event) => {
+        if (event.touches.length < 2) return;
+        // Two fingers on different cards each look like one target touch to
+        // the drag backend. Let the browser handle the entire pinch.
+        event.stopPropagation();
+        if (dragDrop.getMonitor().isDragging()) dragDrop.getActions().endDrag();
+      }}
+    >
       <header className={styles.masthead}>
         <h1>{i18n("StudioTitle")}</h1>
-        <div className={styles.draftSummary}>
-          <span>{i18n("CurrentDeck")}</span>
-          <strong>{snapSelectedDeck.deckName || "—"}</strong>
-        </div>
       </header>
       <div className={styles.layout}>
         <div className={styles.sider}>
@@ -223,12 +207,12 @@ const Workbench = () => {
             onSelectCloud={(id) => void selectEntry(id)}
             onDeleteCloud={async (id) => {
               if (deckDraftStore.state.saving)
-                throw new Error("请等待保存完成后再删除");
+                throw new Error(i18n("WaitForSaveToDelete"));
               await deckLibraryStore.deleteCloud(id);
             }}
             onDelete={async (name) => {
               if (deckDraftStore.state.saving)
-                throw new Error("请等待保存完成后再删除");
+                throw new Error(i18n("WaitForSaveToDelete"));
               await deckStore.delete(name);
               await deckDraftStore.sync();
             }}
@@ -301,6 +285,7 @@ export const DeckEditor: React.FC<{
   onSort,
 }) => {
   // 同步回写受控输入框，避免旧值打断中文输入法的组合输入。
+  const { message } = useFeedback();
   const snapEditDeck = useSnapshot(editDeckStore, { sync: true });
   const { environment: env, selected, revision } = useSnapshot(banlistStore);
   const selectedBanlist = env === "408" ? forbidden_408 : forbidden;
@@ -396,14 +381,14 @@ export const DeckEditor: React.FC<{
               data-error={!!saveError}
             >
               {saving
-                ? "正在保存…"
+                ? i18n("Saving")
                 : saveError
-                ? `${saveError}，修改已保留，可重试`
+                ? i18n("SaveErrorWithRetry", { error: saveError })
                 : snapEditDeck.edited
-                ? "未保存的修改"
+                ? i18n("UnsavedChanges")
                 : cloud
-                ? "云端卡组 · 已保存"
-                : "本地卡组"}
+                ? i18n("CloudDeckSaved")
+                : i18n("LocalDeck")}
             </div>
           </div>
           <div className={styles.saveActions}>
@@ -415,10 +400,10 @@ export const DeckEditor: React.FC<{
               loading={saving}
               disabled={loading}
               data-testid="deck-save"
-              aria-label={cloud ? "保存到云端" : "保存到本地"}
+              aria-label={cloud ? i18n("SaveToCloud") : i18n("SaveLocally")}
               onClick={() => onSave()}
             >
-              {cloud ? "保存到云端" : "保存到本地"}
+              {cloud ? i18n("SaveToCloud") : i18n("SaveLocally")}
             </Button>
             {cloud && (
               <Button
@@ -427,7 +412,7 @@ export const DeckEditor: React.FC<{
                 disabled={saving || loading}
                 onClick={onSaveLocal}
               >
-                另存为本地
+                {i18n("DeckSelect:SaveLocalCopy")}
               </Button>
             )}
           </div>

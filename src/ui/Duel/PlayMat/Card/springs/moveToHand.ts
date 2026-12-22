@@ -1,5 +1,5 @@
 import { ygopro } from "@/api";
-import { cardStore, isMe } from "@/stores";
+import { cardStore, type CardType, isMe } from "@/stores";
 
 import { matConfig } from "../../css";
 import type { MoveFunc } from "./types";
@@ -18,8 +18,7 @@ const {
 
 const { HAND } = ygopro.CardZone;
 
-export const moveToHand: MoveFunc = async (props) => {
-  const { card, api } = props;
+export function handPosition(card: CardType) {
   const { sequence, controller } = card.location;
   // 手卡会有很复杂的计算...
   const hand_circle_center_x = 0;
@@ -37,8 +36,10 @@ export const moveToHand: MoveFunc = async (props) => {
     0.9;
   // 接下来计算每一张手卡
   const hands_length = cardStore.at(HAND, controller).length;
-  // 窗口变矮时鼠标用户也可能出现侧栏。限制大手牌的扇宽，旋转时不用重新发牌。
-  const spacing = THETA * Math.min(1, 9 / Math.max(1, hands_length - 1));
+  // Keep a large touch hand inside the central board when side controls are open.
+  const spacing = window.matchMedia("(any-pointer: coarse)").matches
+    ? THETA * Math.min(1, 9 / Math.max(1, hands_length - 1))
+    : THETA;
   const angle = (sequence - (hands_length - 1) / 2) * spacing;
   const r = HAND_CIRCLE_CENTER_OFFSET_Y + HAND_CARD_HEIGHT / 2;
   const negativeX = Math.sin(angle) * r;
@@ -48,15 +49,23 @@ export const moveToHand: MoveFunc = async (props) => {
 
   const _rz = (angle * 180) / Math.PI;
 
-  await asyncStart(api)({
+  return {
     x: isMe(controller) ? x : -x,
     y: isMe(controller) ? y : -y,
     z: sequence + 5,
     rz: isMe(controller) ? _rz : 180 - _rz,
-    ry: isMe(controller) || card.code > 0 ? 0 : 180,
+    ry: card.code > 0 ? 0 : 180,
     height: HAND_CARD_HEIGHT,
     zIndex: sequence,
-    // rx: -PLANE_ROTATE_X,
+  };
+}
+
+export const moveToHand: MoveFunc = async ({ card, api, options }) => {
+  await asyncStart(
+    api,
+    options?.immediate,
+  )({
+    ...handPosition(card),
     config: {
       duration: getDuration(),
       clamp: true,

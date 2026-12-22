@@ -1,4 +1,5 @@
 import { useConfig } from "@/config";
+import { getCardResourceLocale } from "@/infra/language";
 import sqliteMiddleWare, { sqliteCmd } from "@/middleware/sqlite";
 import { FtsParams } from "@/middleware/sqlite/fts";
 
@@ -99,7 +100,7 @@ export function getCardStr(meta: CardMeta, idx: number): string | undefined {
   const str = `str${idx + 1}` as CardStrRange;
   const text = meta.text[str];
   // 效果选项沿用原数据库文本，只统一其中的卡名标记。
-  return text === undefined
+  return typeof text !== "string"
     ? undefined
     : formatCardName(text, meta.text.name ?? "");
 }
@@ -116,23 +117,10 @@ export function getCardImgUrl(code: number, back = false) {
     // 超先行资源只提供 JPG，不能沿用正式卡图的 WebP 后缀。
     return `${preReleaseResource.img}/${code}.jpg`;
   } else {
-    // Define translations for different languages (I18N)
-    const language = localStorage.getItem("language");
-    let imgUrl;
-
-    switch (language) {
-      case "en":
-      case "br":
-      case "pt":
-      case "fr":
-      case "es":
-        imgUrl = releaseResource.img.replace("zh-CN", "en-US");
-        break;
-      default:
-        imgUrl = releaseResource.img;
-        break;
-    }
-    /* End of definition (I18N) */
+    const imgUrl = releaseResource.img.replace(
+      "zh-CN",
+      getCardResourceLocale(),
+    );
 
     return `${imgUrl}/${code}.webp`;
   }

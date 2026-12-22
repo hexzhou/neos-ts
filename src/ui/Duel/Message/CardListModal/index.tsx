@@ -1,4 +1,3 @@
-import { Drawer } from "antd";
 import React from "react";
 import { proxy, useSnapshot } from "valtio";
 
@@ -6,17 +5,16 @@ import { getCardDisplayName, ygopro } from "@/api";
 import { isGraveInspectionBlocked } from "@/api/duelHints";
 import { cardStore, CardType, matStore } from "@/stores";
 import { registerDuelDialogReset } from "@/stores/duelDialogs";
+import { Drawer, Space } from "@/ui/controls";
 import { YgoCard } from "@/ui/Shared";
 
 import { cancelOnRightClick } from "../../cancelOnRightClick";
+import { focusReader } from "../../useDecisionPriority";
 import { CardHints } from "../CardHints";
 import { showCardModal } from "../CardModal";
 import styles from "./index.module.scss";
 
-const CARD_WIDTH = "100px";
-const DRAWER_WIDTH = "168px";
-
-// TODO: 显示的位置还需要细细斟酌
+const DRAWER_WIDTH = "10rem";
 
 const defaultStore = {
   zone: ygopro.CardZone.HAND,
@@ -67,7 +65,7 @@ export const CardListModal = () => {
 
   return (
     <Drawer
-      rootClassName={`duel-side-drawer duel-translucent-drawer ${styles.drawer}`}
+      rootClassName={`duel-side-drawer duel-translucent-drawer duel-inspection-list ${styles.drawer}`}
       data-testid="duel-card-list-drawer"
       open={isOpen}
       onClose={handleOkOrCancel}
@@ -87,7 +85,7 @@ export const CardListModal = () => {
       {graveBlocked ? (
         <p data-testid="grave-inspection-blocked">暂不能查看自己的墓地</p>
       ) : (
-        <div className={styles.cards} style={{ width: CARD_WIDTH }}>
+        <Space direction="vertical" className={styles.entries}>
           {cardList.map((card) => {
             const { name, renamed } = getCardDisplayName(
               card.meta,
@@ -119,7 +117,7 @@ export const CardListModal = () => {
               </button>
             );
           })}
-        </div>
+        </Space>
       )}
     </Drawer>
   );
@@ -131,6 +129,7 @@ export const displayCardListModal = ({
   zone,
   controller,
 }: Partial<Omit<typeof defaultStore, "isOpen">>) => {
+  focusReader("inspection-list");
   store.isOpen = true;
   store.isZone = isZone ?? false;
   monster && (store.monster = monster);

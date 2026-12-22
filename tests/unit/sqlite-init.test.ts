@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -45,6 +46,7 @@ function setup(records = new Map<string, CacheEntry>()) {
     exports: {} as typeof import("../../src/middleware/sqlite/index.ts"),
   };
   const imports = new Map<string, unknown>([
+    ["crypto", crypto],
     ["sql.js", initSqlJs],
     ["sql.js/dist/sql-wasm.wasm?url", wasmUrl],
     ["@/api", { isSuperReleaseCard: () => false }],

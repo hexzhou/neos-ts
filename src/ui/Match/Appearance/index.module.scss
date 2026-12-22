@@ -1,39 +1,12 @@
 .intro {
   margin: 0 0 14px;
-  color: #4b605d;
+  color: var(--muted);
   font-size: 13px;
 }
 .studio {
   display: grid;
   grid-template-columns: 155px minmax(0, 1fr);
   gap: 16px;
-}
-
-// 矮屏放不下四个预览按钮时，交给弹窗正文统一滚动。
-@media (min-height: 530px) {
-  .appearance:global(.ant-modal) :global(.ant-modal-body) {
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
-  .intro {
-    flex: none;
-  }
-  .studio {
-    min-height: 0;
-    grid-template-rows: minmax(0, 1fr);
-  }
-  .browser {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-  }
-  .catalog {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-  }
 }
 .previews {
   display: grid;
@@ -42,23 +15,23 @@
 }
 .previews button,
 .catalog button {
-  border: 1px solid #c6d2c9;
-  background: #fff;
-  color: #263b40;
+  border: 1px solid var(--edge);
+  background: var(--panel);
+  color: var(--ink-light);
   cursor: pointer;
   font: inherit;
   &:hover {
-    border-color: #648581;
+    border-color: var(--signal);
   }
   &:focus-visible {
-    outline: 2px solid #2f717a;
+    outline: 2px solid var(--signal);
     outline-offset: -2px;
   }
   &[aria-pressed="true"] {
-    border-color: #283e44;
-    background: #283e44;
-    color: #fff;
-    box-shadow: inset 3px 0 #deeb53;
+    border-color: var(--hover);
+    background: var(--hover);
+    color: var(--ink-light);
+    box-shadow: inset 3px 0 var(--gold);
   }
 }
 .previews button {
@@ -83,13 +56,16 @@
   font:
     650 12px/1.45 system-ui,
     sans-serif;
-  color: #4c615d;
+  color: var(--muted);
 }
 .catalog {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(75px, 1fr));
   gap: 7px;
   align-content: start;
+  max-height: min(53dvh, 460px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   button {
     display: flex;
     align-items: stretch;
@@ -107,14 +83,13 @@
     line-height: 1.3;
     overflow-wrap: anywhere;
   }
-  :global(.ant-empty) {
+  :global(.neos-empty) {
     grid-column: 1/-1;
   }
 }
 @media (max-width: 600px) {
   .studio {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
     gap: 12px;
   }
   .previews {
@@ -128,5 +103,6 @@
   }
   .catalog {
     grid-template-columns: repeat(auto-fill, minmax(66px, 1fr));
+    max-height: none;
   }
 }

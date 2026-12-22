@@ -1,80 +1,34 @@
-import { Button } from "antd";
 import classNames from "classnames";
-import { useEffect, useState } from "react";
-import { proxy, useSnapshot } from "valtio";
+import { useSnapshot } from "valtio";
 
-import { type CardMeta, sendSortCardResponse } from "@/api";
-import { getUIContainer } from "@/container/compat";
-import { createDuelDialog } from "@/stores/duelDialogs";
+import { sortState } from "@/service/duel/decisions";
+import { Button } from "@/ui/controls";
 import { ScrollableArea, YgoCard } from "@/ui/Shared";
 
 import { showCardModal } from "../CardModal";
 import { NeosModal } from "../NeosModal";
 import styles from "./index.module.scss";
 
-interface SortOption {
-  meta: CardMeta;
-  response: number;
-}
-interface SortCardModalProps {
-  isOpen: boolean;
-  options: SortOption[];
-}
-
-const localStore = proxy<SortCardModalProps>({
-  isOpen: false,
-  options: [],
-});
-
 export const SortCardModal = () => {
-  const container = getUIContainer();
-  const { isOpen, options } = useSnapshot(localStore);
-  const [selecteds, setSelecteds] = useState<number[]>([]);
+  const { options, list } = useSnapshot(sortState);
+  const selecteds = list?.selected ?? [];
   const complete = options.length > 0 && selecteds.length === options.length;
 
-  useEffect(() => {
-    setSelecteds([]);
-  }, [options, isOpen]);
-
-  const onFinish = (order = selecteds) => {
-    if (
-      !localStore.isOpen ||
-      order.length === 0 ||
-      order.length !== localStore.options.length
-    )
-      return;
-    // 协议按原候选顺序返回排序后的位置，不能直接发送玩家的点击顺序。
-    // 例如点击顺序 [2, 0, 1] 应转换为位置数组 [1, 2, 0]。
-    const ranks = new Array<number>(localStore.options.length);
-    order.forEach((response, position) => {
-      ranks[response] = position;
-    });
-    sendSortCardResponse(container.conn, ranks);
-    rs();
-  };
-
+  const submit = list?.submit;
   return (
     <NeosModal
       movable
       title="请为卡片排序"
-      width="min(612px, calc(100vw - 24px))"
-      open={isOpen}
+      className={styles.sort}
+      width="38.25rem"
+      open={!!list}
       footer={
         <>
-          <Button
-            onClick={() => {
-              if (localStore.isOpen) {
-                sendSortCardResponse(container.conn, [255]);
-                rs();
-              }
-            }}
-          >
-            保持原顺序
-          </Button>
+          <Button onClick={() => list?.keep()}>保持原顺序</Button>
           <Button
             data-testid="duel-sort-card-reset"
             disabled={selecteds.length === 0}
-            onClick={() => setSelecteds([])}
+            onClick={() => list?.clear()}
           >
             重选
           </Button>
@@ -82,14 +36,7 @@ export const SortCardModal = () => {
             data-testid="duel-sort-card-quick-select"
             disabled={options.length === 0}
             title="保留已选顺序，按列表顺序补齐并确认"
-            onClick={() =>
-              onFinish([
-                ...selecteds,
-                ...options
-                  .map((option) => option.response)
-                  .filter((response) => !selecteds.includes(response)),
-              ])
-            }
+            onClick={() => list?.fill()}
           >
             快速选择
           </Button>
@@ -97,7 +44,7 @@ export const SortCardModal = () => {
             data-testid="duel-sort-card-submit"
             type="primary"
             disabled={!complete}
-            onClick={() => onFinish()}
+            onClick={() => submit?.()}
           >
             确认顺序
           </Button>
@@ -137,13 +84,7 @@ export const SortCardModal = () => {
                 aria-pressed={order > 0}
                 onClick={() => {
                   showCardModal(option);
-                  setSelecteds((current) =>
-                    current.includes(option.response)
-                      ? current.filter(
-                          (response) => response !== option.response,
-                        )
-                      : [...current, option.response],
-                  );
+                  list?.toggle(option.response);
                 }}
               >
                 <YgoCard code={option.meta.id} width="100%" />
@@ -164,14 +105,4 @@ export const SortCardModal = () => {
   );
 };
 
-const dialog = createDuelDialog(() => {
-  localStore.isOpen = false;
-  localStore.options = [];
-}, undefined);
-const rs = dialog.finish;
-
-export const displaySortCardModal = async (options: SortOption[]) => {
-  localStore.options = options;
-  localStore.isOpen = true;
-  await dialog.wait();
-};
+export { displaySortCardModal } from "@/service/duel/decisions";

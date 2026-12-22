@@ -1,5 +1,4 @@
 import { animated, to, useSpring } from "@react-spring/web";
-import { Dropdown, type MenuProps } from "antd";
 import classnames from "classnames";
 import React, {
   type CSSProperties,
@@ -15,6 +14,7 @@ import { isExtraDeckCard } from "@/common";
 import { getUIContainer } from "@/container/compat";
 import { eventbus, Task } from "@/infra";
 import { duelAnimation, presentationDuration } from "@/infra/duelAnimation";
+import { isRebuilding } from "@/infra/replayPresentation";
 import {
   cardStore,
   CardType,
@@ -23,9 +23,10 @@ import {
   matStore,
 } from "@/stores";
 import { appearanceStore, sleeveUrl } from "@/stores/appearanceStore";
+import { fieldInteraction } from "@/stores/fieldCards";
 import { fieldInspection } from "@/stores/fieldInspection";
-import { fieldSelection, toggleFieldSelection } from "@/stores/fieldSelection";
 import { settingStore } from "@/stores/settingStore";
+import { Dropdown, type MenuProps } from "@/ui/controls";
 import { showCardModal as displayCardModal } from "@/ui/Duel/Message/CardModal";
 import { YgoCard } from "@/ui/Shared";
 
@@ -33,6 +34,8 @@ import { displayCardListModal } from "../../Message";
 import { interactTypeToIcon, interactTypeToString } from "../../utils";
 import { CardChainMarkers } from "../ChainCards";
 import { matConfig } from "../css";
+import { fieldPoint } from "../fieldGeometry";
+import { describeLocation } from "../FieldSelection/location";
 import { useDestructionEffect } from "./DestructionEffect";
 import { FieldCardInfo } from "./FieldCardInfo";
 import { LinkArrows } from "./FieldSigns";
@@ -51,6 +54,7 @@ import {
   shuffle,
   type ShuffleOptions,
 } from "./springs";
+import { deckShuffleX } from "./springs/deckShuffle";
 import type { SpringApiProps } from "./springs/types";
 
 const { DECK, HAND, GRAVE, REMOVED, EXTRA, MZONE, SZONE, TZONE } =
@@ -60,6 +64,7 @@ const mountedCards = new Set<string>();
 
 interface CardProps {
   card: CardType;
+  placeImmediately: boolean;
   extraStackIndex?: number;
   relationActive: boolean;
   visible: boolean;
@@ -85,7 +90,8 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
   const backSrcRef = useRef(backSrc);
   backSrcRef.current = backSrc;
   const destruction = useDestructionEffect();
-  const selecting = useSnapshot(fieldSelection).active;
+  const fieldClick = useSnapshot(fieldInteraction).click;
+  const selecting = !!fieldClick;
   const [presenting, setPresenting] = useState(false);
   const [attacking, setAttacking] = useState(false);
 
@@ -103,6 +109,7 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
         focusScale: 1,
         focusDisplay: "none",
         focusOpacity: 1,
+        deckCut: 0,
         subZ: 0,
         opacity: 1,
       }) satisfies SpringApiProps,
@@ -112,7 +119,10 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
 
   // 每张卡都需要移动到初始位置
   useLayoutEffect(() => {
-    addToAnimation(() => move({ card, api }), false);
+    addToAnimation(
+      () => move({ card, api, options: { immediate: props.placeImmediately } }),
+      false,
+    );
   }, []);
 
   const [classFocus, setClassFocus] = useState(false);
@@ -177,7 +187,7 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
     });
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedCards.add(card.uuid);
     const activeAnimations = new Set<AbortController>();
     const unregister = [
@@ -340,8 +350,10 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
   };
 
   const onClick = () => {
+    // A new question may own this same slot before React renders it.
+    if (fieldClick !== fieldInteraction.click) return;
     fieldInspection.pinned = card.uuid;
-    if (toggleFieldSelection(card, displayCardModal)) return;
+    if (fieldClick) return fieldClick(card, displayCardModal);
     const onCardClick = (card: CardType) => {
       // 中央弹窗展示选中卡牌信息
       // TODO: 同一张卡片，是否重复点击会关闭CardModal？
@@ -383,6 +395,9 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
 
   const location = snap.location;
   const knownHand = location.zone === HAND && snap.code > 0;
+  // 静止手牌的朝向由卡号决定。抽牌前后层级可能相同，不能依赖弹簧刷新。
+  const restingHand =
+    location.zone === HAND && !confirming && !classFocus && !shuffling;
   const previewSetCard =
     location.zone === SZONE &&
     !location.is_overlay &&
@@ -414,6 +429,8 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
   const attackInteractivity = snap.idleInteractivities.find(
     ({ interactType }) => interactType === InteractType.ATTACK,
   );
+  const fieldButton =
+    selecting && (snap.selectInfo.selectable || snap.selectInfo.selected);
   const showDetails = visible || presenting;
   const showStack =
     !showDetails &&
@@ -433,6 +450,23 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
     <>
       <animated.div
         data-testid="duel-card"
+        role={fieldButton ? "button" : undefined}
+        tabIndex={fieldButton ? 0 : undefined}
+        aria-label={
+          fieldButton
+            ? [
+                describeLocation(location),
+                snap.meta.text.name || "未知卡片",
+              ].join(" · ")
+            : undefined
+        }
+        aria-pressed={fieldButton ? snap.selectInfo.selected : undefined}
+        onKeyDown={(event) => {
+          if (fieldButton && (event.key === "Enter" || event.key === " ")) {
+            event.preventDefault();
+            onClick();
+          }
+        }}
         data-card-uuid={snap.uuid}
         data-card-code={snap.code}
         data-card-controller={location.controller}
@@ -453,6 +487,11 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
         data-card-status={snap.status}
         data-card-selectable={snap.selectInfo.selectable}
         data-card-selected={snap.selectInfo.selected}
+        data-card-undoable={
+          selecting &&
+          snap.selectInfo.selected &&
+          snap.selectInfo.response !== undefined
+        }
         data-card-targeted={snap.targeted}
         data-card-disabled={disabled}
         data-relation-active={relationActive}
@@ -480,13 +519,18 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
                 spring.height,
                 hitSpring.x,
                 hitSpring.y,
+                spring.deckCut,
               ],
-              (x, y, rx, rz, height, hitX, hitY) =>
-                `translate(${x + hitX}px, ${
+              (x, y, rx, rz, height, hitX, hitY, cut) => {
+                if (cut > 0 && cut < 1) {
+                  x += deckShuffleX(cut, location.sequence, y, height);
+                }
+                return `translate(${x + hitX}px, ${
                   y + hitY
                 }px) rotateX(${rx}deg) rotateZ(${rz}deg) scale(${
                   height / CARD_HEIGHT
-                })`,
+                })`;
+              },
             ),
             zIndex: spring.zIndex,
             opacity: spring.opacity,
@@ -560,24 +604,28 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
                 className={classnames(styles["img-wrap"], {
                   [styles.focusing]: classFocus,
                 })}
-                style={{
-                  ...({
+                style={
+                  {
+                    "--card-depth": to(
+                      [spring.z, spring.subZ],
+                      (z, subZ) =>
+                        `${z + Math.min(subZ, 100 - subZ) * 4 + 0.1}px`,
+                    ),
+                    "--card-rotation": spring.ry.to(
+                      (ry) => `rotateY(${ry}deg)`,
+                    ),
+                    "--hand-rotation": restingHand
+                      ? knownHand
+                        ? "rotateY(0deg)"
+                        : "rotateY(180deg)"
+                      : undefined,
                     "--focus-duration": `${presentationDuration(
                       duelAnimation.reveal.enter +
                         duelAnimation.reveal.hold +
                         duelAnimation.reveal.leave,
                     )}ms`,
-                  } as CSSProperties),
-                  transform: to(
-                    [spring.z, spring.subZ, spring.ry],
-                    (z, subZ, ry) =>
-                      `translateZ(${
-                        z + Math.min(subZ, 100 - subZ) * 4 + 0.1
-                      }px) rotateY(${
-                        knownHand && !confirming && !classFocus ? 0 : ry
-                      }deg)`,
-                  ),
-                }}
+                  } as CSSProperties
+                }
               >
                 <YgoCard
                   className={styles.cover}
@@ -648,12 +696,32 @@ type DropdownItem = NonNullable<MenuProps["items"]>[number] & {
 const call =
   <Options,>(task: Task) =>
   (uuid: string, options?: Options extends undefined ? never : Options) =>
-    eventbus.call(task, uuid, options);
+    // 未挂载时没有监听者能发出结束事件。挂载时会按最新位置摆牌。
+    mountedCards.has(uuid)
+      ? eventbus.call(task, uuid, options)
+      : Promise.resolve();
 
 export const callCardMove = call<MoveOptions>(Task.Move);
 export const callCardFocus = call<FocusOptions>(Task.Focus);
 export const callCardConfirm = call<ConfirmOptions>(Task.Confirm);
-export const callCardShuffle = call<ShuffleOptions>(Task.Shuffle);
+export const callCardShuffle = (uuid: string, options: ShuffleOptions = {}) => {
+  if (options.signal?.aborted) return Promise.resolve();
+  if (isRebuilding() || !mountedCards.has(uuid)) {
+    options.onCovered?.();
+    return Promise.resolve();
+  }
+  return eventbus.callWithSignal(Task.Shuffle, options.signal, uuid, options);
+};
+export const callSetCardShuffle = (hosts: CardType[], signal: AbortSignal) => {
+  const slots = hosts.map(({ location }) => fieldPoint(location));
+  return Promise.all(
+    hosts.map(({ uuid }, index) =>
+      hosts.length < 2
+        ? callCardMove(uuid)
+        : callCardShuffle(uuid, { signal, setCard: { slots, index } }),
+    ),
+  );
+};
 export const callCardAttack = (uuid: string, options: AttackOptions) =>
   mountedCards.has(uuid)
     ? eventbus.callWithSignal(Task.Attack, options.signal, uuid, options)

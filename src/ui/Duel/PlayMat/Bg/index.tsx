@@ -2,16 +2,15 @@ import classnames from "classnames";
 import { createContext, useContext, useEffect, useState } from "react";
 import { type INTERNAL_Snapshot as Snapshot, useSnapshot } from "valtio";
 
-import { sendSelectPlaceResponse, ygopro } from "@/api";
-import { Container } from "@/container";
+import { ygopro } from "@/api";
 import { getUIContainer } from "@/container/compat";
+import { choosePlace as onBlockClick } from "@/service/duel/choosePlace";
 import type { CardType } from "@/stores";
 import {
   type BlockState,
   cardStore,
   isMe,
   matStore,
-  type PlaceInteractivity,
   placeStore,
 } from "@/stores";
 import { fieldInspection } from "@/stores/fieldInspection";
@@ -234,27 +233,17 @@ export const Bg: React.FC = () => {
   const linked = linkedZoneKeys(
     inner.find((card) => card.uuid === inspected) as CardType | undefined,
   );
-  const { cancelPlacePlayer, inner: snap } = useSnapshot(placeStore);
+  const { cancelPlacement, inner: snap } = useSnapshot(placeStore);
   return (
     <HintedZones.Provider value={hinted}>
       <LinkedZones.Provider value={linked}>
         <div className={styles["mat-bg"]}>
           <FieldArtwork />
-          {cancelPlacePlayer !== null && (
+          {cancelPlacement && (
             <button
               type="button"
               style={{ position: "absolute", zIndex: 5 }}
-              onClick={() => {
-                if (
-                  placeStore.cancelPlacePlayer !== null &&
-                  sendSelectPlaceResponse(getUIContainer().conn, {
-                    controller: placeStore.cancelPlacePlayer,
-                    zone: ygopro.CardZone.EMPTY,
-                    sequence: 0,
-                  })
-                )
-                  placeStore.endPlaceSelection();
-              }}
+              onClick={() => cancelPlacement()}
             >
               取消选区
             </button>
@@ -273,32 +262,6 @@ export const Bg: React.FC = () => {
       </LinkedZones.Provider>
     </HintedZones.Provider>
   );
-};
-
-const onBlockClick = (
-  container: Container,
-  placeInteractivity: PlaceInteractivity,
-) => {
-  if (placeInteractivity && placeStore.selectionHint !== null) {
-    placeStore.pushPlaceResponse(placeInteractivity.response);
-    if (
-      placeStore.selectPlaceResponses.length >=
-      placeStore.selectPlaceRequiredCount
-    ) {
-      if (
-        !sendSelectPlaceResponse(
-          container.conn,
-          placeStore.selectPlaceResponses,
-        )
-      ) {
-        // 离线时可以重选最后一个区域；断线重置可能已经清空整次请求。
-        placeStore.selectPlaceResponses.pop();
-        return;
-      }
-      cardStore.inner.forEach((card) => (card.idleInteractivities = []));
-      placeStore.endPlaceSelection();
-    }
-  }
 };
 
 const DisabledCross: React.FC<{ disabled: boolean }> = ({ disabled }) => (

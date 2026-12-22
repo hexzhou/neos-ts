@@ -1,3 +1,4 @@
+import type { Decision } from "../../src/service/duel/agent/session.ts";
 import type { Browser, BrowserContext, Page } from "@playwright/test";
 
 export type AgentMode = "headed" | "headless";
@@ -16,6 +17,7 @@ export interface AgentConfig {
   rootDir: string;
   command: string;
   positional: string[];
+  cdpPort?: number;
   baseURL: string;
   startPath: string;
   duelUrl: string;
@@ -133,6 +135,7 @@ export interface DuelObservation {
 }
 
 export interface RawActionCard {
+  fieldLabel?: string | null;
   uuid: string | null;
   code: string | null;
   controller: string | null;
@@ -159,6 +162,8 @@ export interface RawActionPosition {
 }
 
 export interface RawSelectCardOption {
+  response?: string | null;
+  label?: string | null;
   code: string | null;
   controller: string | null;
   zone: string | null;
@@ -166,6 +171,7 @@ export interface RawSelectCardOption {
 }
 
 export interface RawActionSnapshot {
+  fieldSelection: boolean;
   cards: RawActionCard[];
   phase: {
     visible: boolean;
@@ -219,16 +225,18 @@ export interface LlmDecisionRequest {
   duelId: string;
   stepId: number;
   instruction: string;
-  gameState: {
-    summary: string;
-    turn: number | "unknown";
-    phase: string;
-    life: DuelObservation["life"];
-    self: DuelObservation["self"];
-    opponent: DuelObservation["opponent"];
-    pendingInteraction: string;
-    recentHistory: string[];
-  };
+  gameState:
+    | Omit<Decision, "actions">
+    | {
+        summary: string;
+        turn: number | "unknown";
+        phase: string;
+        life: DuelObservation["life"];
+        self: DuelObservation["self"];
+        opponent: DuelObservation["opponent"];
+        pendingInteraction: string;
+        recentHistory: string[];
+      };
   legalActions: LlmVisibleAction[];
 }
 
@@ -255,6 +263,7 @@ export interface LlmClient {
   decide: (
     request: LlmDecisionRequest,
     privateActions: AgentPrivateAction[],
+    signal?: AbortSignal,
   ) => Promise<LlmDecisionResponse>;
 }
 

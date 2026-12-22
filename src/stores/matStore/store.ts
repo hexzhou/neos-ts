@@ -6,7 +6,7 @@ import { ygopro } from "@/api";
 import { ActiveActionProcess } from "../activeActionProcess";
 import { BattlePresentation } from "../battlePresentation";
 import type { CardType } from "../cardStore";
-import { registerDuelDialogReset } from "../duelDialogs";
+import { registerDuelDialogReset, runDuelCleanup } from "../duelDialogs";
 import { type NeosStore } from "../shared";
 import { remainingTime } from "./clock";
 import { ChainSetting, InitInfo, MatState } from "./types";
@@ -61,6 +61,7 @@ const initInfo: MatState["initInfo"] = proxy({
 
 const initialState: Omit<MatState, "reset" | "clearPhaseCommands"> = {
   chains: [],
+  attackMessage: null,
   attackDeclaration: null,
   chainCards: [],
   playerHints: {},
@@ -89,6 +90,7 @@ const initialState: Omit<MatState, "reset" | "clearPhaseCommands"> = {
   },
   initInfo,
   selfType: ygopro.StocTypeChange.SelfType.UNKNOWN,
+  waitingForPlayer: false,
   hint: { code: -1 },
   currentPlayer: -1,
   phase: {
@@ -120,6 +122,7 @@ const initialState: Omit<MatState, "reset" | "clearPhaseCommands"> = {
 export class MatStore implements MatState, NeosStore {
   readonly activeActions = ref(new ActiveActionProcess<CardType>());
   readonly battlePresentation = ref(new BattlePresentation());
+  attackMessage: MatState["attackMessage"] = null;
   attackDeclaration: MatState["attackDeclaration"] = null;
   stopClock = initialState.stopClock;
   chains = initialState.chains;
@@ -131,6 +134,7 @@ export class MatStore implements MatState, NeosStore {
   initInfo = initialState.initInfo;
   observerSide = 0;
   selfType = initialState.selfType;
+  waitingForPlayer = initialState.waitingForPlayer;
   hint = initialState.hint;
   currentPlayer = initialState.currentPlayer;
   phase = initialState.phase;
@@ -144,6 +148,10 @@ export class MatStore implements MatState, NeosStore {
   // methods
   isMe = initialState.isMe;
   clearAttack(): void {
+    this.attackMessage = null;
+    this.clearAttackPresentation();
+  }
+  clearAttackPresentation(): void {
     this.attackDeclaration = null;
     this.battlePresentation.cancel();
   }
@@ -179,6 +187,7 @@ export class MatStore implements MatState, NeosStore {
     this.initInfo.op = defaultInitInfo;
     this.observerSide = 0;
     this.selfType = ygopro.StocTypeChange.SelfType.UNKNOWN;
+    this.waitingForPlayer = false;
     this.hint = { code: -1 };
     this.currentPlayer = -1;
     this.phase = {
@@ -203,13 +212,15 @@ export class MatStore implements MatState, NeosStore {
  * 具体介绍可以点进`MatState`去看
  */
 export const matStore = proxy<MatStore>(new MatStore());
+registerDuelDialogReset(() => matStore.clearAttack(), "presentation");
 registerDuelDialogReset(() => {
-  matStore.clearAttack();
-  matStore.clearPhaseCommands();
+  if (!runDuelCleanup(() => matStore.clearPhaseCommands()))
+    runDuelCleanup(() => matStore.activeActions.reset());
+
   matStore.chainCards = [];
   matStore.playerHints = {};
+  matStore.waitingForPlayer = false;
   matStore.hint.zones = [];
-  matStore.hint.nextPlaceHint = undefined;
 });
 
 // @ts-ignore 挂到全局，便于调试

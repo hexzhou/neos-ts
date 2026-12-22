@@ -45,16 +45,18 @@ npm_build:
     - cp neos.config.prod.json neos.config.json
     - npm run build:prod
   artifacts:
+    # The job identifies the source commit for its opaque production release ID.
+    public: false
     paths:
       - dist
 
 deploy:
   stage: deploy
+  resource_group: mycard-web
   tags:
     - linux
   only:
     - main
   dependencies:
     - npm_build
-  script:
-    - aws s3 --endpoint=https://minio.mycard.moe:9000 sync --delete dist/ s3://mycard/neos
+  script: sh scripts/deploy-mycard.sh

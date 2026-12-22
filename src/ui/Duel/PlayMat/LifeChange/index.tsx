@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { proxy, subscribe, useSnapshot } from "valtio";
 
 import { duelAnimation, presentationDuration } from "@/infra/duelAnimation";
-import { replayPresentation } from "@/infra/replayPresentation";
+import { isRebuilding } from "@/infra/replayPresentation";
 import { createDuelDialog } from "@/stores/duelDialogs";
 import { settingStore } from "@/stores/settingStore";
 
@@ -20,10 +20,14 @@ const state = proxy<{ change: LifeChangeInfo | null }>({ change: null });
 let sequence = 0;
 let mounted = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
-const dialog = createDuelDialog(() => {
-  clearTimeout(timer);
-  state.change = null;
-}, undefined);
+const dialog = createDuelDialog(
+  () => {
+    clearTimeout(timer);
+    state.change = null;
+  },
+  undefined,
+  "presentation",
+);
 
 export function displayLifeChange(
   isMe: boolean,
@@ -32,7 +36,7 @@ export function displayLifeChange(
 ): Promise<void> {
   dialog.finish();
   if (
-    replayPresentation.seeking ||
+    isRebuilding() ||
     !mounted ||
     !amount ||
     !settingStore.animation.enabled ||

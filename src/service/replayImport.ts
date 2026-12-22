@@ -1,31 +1,56 @@
-import { parseYrp3dRecords } from "@/api/ocgcore/replay";
+import i18next from "i18next";
+
+import { fetchCard, getCardStr } from "@/api/cards";
+import {
+  prepareReplayTimeline,
+  type ReplayChainSources,
+  type ReplayPlaybackInput,
+  type ReplayShuffleUpdates,
+} from "@/api/ocgcore/replay";
 import {
   extractReplayDecks,
   type ReplayDeck,
   upgradeReplayDecks,
 } from "@/api/ocgcore/replayDecks";
-import { replayDecksHavePossibleReleasedCard } from "@/api/ocgcore/replayReleasedCards";
+import {
+  replayDecksHavePossibleReleasedCard,
+  resolveReplayDecks,
+} from "@/api/ocgcore/replayReleasedCards";
 import { isYrp } from "@/api/ocgcore/yrp";
-import { isCardDatabaseReady } from "@/middleware/sqlite";
+import {
+  getReleasedCardCodeMap,
+  loadReleasedCardCodes,
+  resolveReleasedCardCodeFromMap,
+} from "@/api/releasedCardCode";
+import { fetchStrings, Region } from "@/api/strings";
+import { hasReleasedCard, isCardDatabaseReady } from "@/middleware/sqlite";
 import { ReplayImportSession } from "@/stores/replayImportSession";
 import { replayStore } from "@/stores/replayStore";
 import { initializeApp } from "@/ui/Layout/utils";
 import { connectSrvpro } from "@/ui/Match/util";
 
-export const replayImport = new ReplayImportSession<ReplayDeck>({
+export const replayImport = new ReplayImportSession<
+  ReplayDeck,
+  ReplayPlaybackInput
+>({
   async prepare(data, mode, options) {
     let decks: ReplayDeck[] = [];
     let deckError = "";
+    let chainSources: ReplayChainSources | undefined;
+    let shuffleUpdates: ReplayShuffleUpdates | undefined;
     if (mode === "play") {
-      options.onProgress?.("正在加载卡片数据库");
+      options.onProgress?.(i18next.t("ReplayModal:PreparingCards"));
       await initializeApp();
       options.signal?.throwIfAborted();
     }
     if (mode === "play" && isYrp(data)) {
       const { renderLocalReplay } = await import("@/api/ocgcore/localReplay");
       const result = await renderLocalReplay(data, options);
-      if (!result.replay) throw new Error("本地录像演算没有生成播放数据");
+      if (!result.replay)
+        throw new Error(i18next.t("ReplayModal:NoPlaybackData"));
       data = result.replay;
+      chainSources = result.chainSources;
+      shuffleUpdates = result.shuffleUpdates;
       decks = result.decks;
     } else {
       try {
@@ -41,16 +66,42 @@ export const replayImport = new ReplayImportSession<ReplayDeck>({
         }
       } catch (error) {
         options.signal?.throwIfAborted();
-        deckError = error instanceof Error ? error.message : "卡组提取失败";
+        deckError =
+          error instanceof Error
+            ? error.message
+            : i18next.t("ReplayModal:DeckExtractionFailed");
       }
     }
     options.signal?.throwIfAborted();
+    if (mode === "extract") return { decks, deckError };
+    const replay = prepareReplayTimeline(
+      data,
+      {
+        hasCard: hasReleasedCard,
+        hasSystemString: (id) => fetchStrings(Region.System, id) !== "?",
+        hasDescription: (word) =>
+          Boolean(getCardStr(fetchCard(word >>> 4), word & 0xf)),
+      },
+      chainSources,
+      shuffleUpdates,
+    );
+    if (!replay.names.includes("start"))
+      throw new Error(i18next.t("ReplayModal:MissingDuelStart"));
     if (
-      mode === "play" &&
-      !parseYrp3dRecords(data).some((record) => record.func === 4)
-    )
-      throw new Error("录像没有开局数据，无法播放");
-    return { decks, deckError, replay: mode === "play" ? data : undefined };
+      replay.hasPossibleReleasedCard ||
+      replayDecksHavePossibleReleasedCard(decks)
+    ) {
+      await loadReleasedCardCodes();
+      options.signal?.throwIfAborted();
+    }
+    const changes = getReleasedCardCodeMap();
+    const resolveCode = (code: number) =>
+      resolveReleasedCardCodeFromMap(code, changes, hasReleasedCard);
+    return {
+      decks: resolveReplayDecks(decks, resolveCode),
+      deckError,
+      replay: { ...replay, resolveCode },
+    };
   },
   publishDecks({ decks, deckError }) {
     replayStore.decks = decks;

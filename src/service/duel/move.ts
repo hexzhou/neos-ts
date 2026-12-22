@@ -110,13 +110,14 @@ export default async (container: Container, move: MsgMove) => {
     }
   }
 
-  // 在更新目标位置前确定附属素材，避免将刚叠放的卡自身误认为附属素材。
   const declaration = context.matStore.attackDeclaration;
   if (
     declaration &&
     [declaration.attackerUuid, declaration.targetUuid].includes(target.uuid)
   )
-    context.matStore.clearAttack();
+    context.matStore.clearAttackPresentation();
+
+  // 在更新目标位置前确定附属素材，避免将刚叠放的卡自身误认为附属素材。
   const attachedMaterials =
     !fromEmpty && !from.is_overlay && !to.is_overlay
       ? context.cardStore.findOverlay(from.zone, from.controller, from.sequence)
@@ -188,10 +189,25 @@ export default async (container: Container, move: MsgMove) => {
     const host = context.cardStore.at(to.zone, to.controller, to.sequence);
     if (host) to.position = host.location.position;
   }
+  target.handCode = to.zone === HAND ? code : undefined;
+  // 确认卡组顶前可能先把已知卡原地移回。它没有重新盖放，保留查询属性。
+  const sameDeckCard =
+    code !== 0 &&
+    target.code === code &&
+    from.zone === DECK &&
+    to.zone === DECK &&
+    !from.is_overlay &&
+    !to.is_overlay &&
+    from.controller === to.controller &&
+    from.sequence === to.sequence &&
+    from.position === to.position &&
+    target.location.position === to.position &&
+    from.revealed === to.revealed;
   target.code = code;
   // 区域变化、成为或脱离素材、盖放时重置旧状态；同区移位或换控制方保留。
   if (
     !fromEmpty &&
+    !sameDeckCard &&
     (from.zone !== to.zone ||
       from.is_overlay !== to.is_overlay ||
       [FACEDOWN, FACEDOWN_ATTACK, FACEDOWN_DEFENSE].includes(to.position))

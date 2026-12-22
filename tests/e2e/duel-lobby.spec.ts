@@ -1,10 +1,34 @@
-import { expect, test } from "@playwright/test";
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 
+import {
+  type Download,
+  expect,
+  type Page,
+  test,
+  type WebSocketRoute,
+} from "@playwright/test";
+import {
+  type YGOProMsgBase,
+  YGOProMsgDamage,
+  YGOProMsgDraw,
+  YGOProMsgNewPhase,
+  YGOProMsgNewTurn,
+  YGOProMsgStart,
+  YGOProMsgWin,
+  YGOProStocDuelStart,
+  YGOProStocGameMsg,
+  YGOProStocJoinGame,
+  YGOProStocReplay,
+  YGOProStocTypeChange,
+  YGOProStocWaitingSide,
+} from "ygopro-msg-encode";
+
+import { CTOS_JOIN_GAME } from "../../src/api/ocgcore/ocgAdapter/protoDecl";
 import { localReplayResources } from "../helpers/localReplayResources";
+import { serverReplayPayload } from "./helpers/serverReplay";
 
-test("sign-in returns to the lobby and both home actions work after reload", async ({
-  page,
-}) => {
+async function mockLobbyResources(page: Page) {
   const { databases } = await localReplayResources();
   await page.route("**/version.txt", (route) => route.fulfill({ body: "1" }));
   await page.route(/\.cdb(?:\?.*)?$/, (route) =>
@@ -30,7 +54,47 @@ test("sign-in returns to the lobby and both home actions work after reload", asy
       },
     }),
   );
+}
 
+test("Safari and the web app manifest share a full-size Home Screen icon", async ({
+  page,
+}) => {
+  await page.goto("/match", { waitUntil: "domcontentloaded" });
+  const touch = page.locator('link[rel="apple-touch-icon"]');
+  const manifest = page.locator('link[rel="manifest"]');
+  const manifestURL = await manifest.evaluate(
+    (link: HTMLLinkElement) => link.href,
+  );
+  const response = await page.request.get(manifestURL);
+  const { icons } = await response.json();
+  const icon = icons.find(
+    (item: { sizes: string }) => item.sizes === "512x512",
+  );
+  expect(icon).toMatchObject({ type: "image/png" });
+  await expect(touch).toHaveAttribute("sizes", "512x512");
+  const url = new URL(icon.src, manifestURL).href;
+  // Vite fingerprints the HTML link but the manifest keeps its relative URL.
+  const touchURL = await touch.evaluate((link: HTMLLinkElement) => link.href);
+  const [apple, installed] = await Promise.all([
+    page.request.get(touchURL),
+    page.request.get(url),
+  ]);
+  await expect(apple).toBeOK();
+  await expect(installed).toBeOK();
+  expect((await apple.body()).equals(await installed.body())).toBe(true);
+  const size = await page.evaluate(async (src) => {
+    const image = new Image();
+    image.src = src;
+    await image.decode();
+    return [image.naturalWidth, image.naturalHeight];
+  }, url);
+  expect(size).toEqual([512, 512]);
+});
+
+test("sign-in returns to the lobby and both home actions work after reload", async ({
+  page,
+}) => {
+  await mockLobbyResources(page);
   // Simulate the provider returning a test identity through the regular SSO callback.
   const user = new URLSearchParams({
     id: "12345",
@@ -65,11 +129,11 @@ test("sign-in returns to the lobby and both home actions work after reload", asy
   await expect(page.getByRole("button", { name: /MC娱乐匹配/ })).toBeVisible();
   await page.getByTestId("match-deck-select").click();
   await page
-    .locator(".ant-select-item-option")
+    .locator(".neos-select-item-option")
     .filter({ hasText: "Hero" })
     .click();
   await expect(page.getByTestId("match-deck-select")).toContainText("Hero");
-  await expect(page.locator(".ant-select-dropdown:visible")).toHaveCount(0);
+  await expect(page.locator(".neos-select-dropdown:visible")).toHaveCount(0);
   const deckPreview = page.getByRole("region", { name: "当前出战卡组" });
   await expect(deckPreview.getByRole("heading")).toHaveText("Hero");
   await expect(deckPreview.locator("dd")).toHaveCount(3);
@@ -96,13 +160,13 @@ test("sign-in returns to the lobby and both home actions work after reload", asy
   await expect(page.getByRole("dialog")).toBeHidden();
 });
 
-test("shows the full French deck label on hover and keyboard focus", async ({
+test("shows the full Brazilian Portuguese deck label on hover and keyboard focus", async ({
   page,
 }) => {
-  await page.addInitScript(() => localStorage.setItem("language", "fr"));
+  await page.addInitScript(() => localStorage.setItem("language", "br"));
   await page.goto("/", { waitUntil: "domcontentloaded" });
   const rail = page.getByRole("navigation");
-  const label = rail.getByText("Construction de Deck", { exact: true });
+  const label = rail.getByText("Montagem de baralho", { exact: true });
   const rightInset = () =>
     label.evaluate((element) => {
       const text = document.createRange();
@@ -121,11 +185,11 @@ test("shows the full French deck label on hover and keyboard focus", async ({
   await expect(rail.getByRole("link", { name: "NEOS" })).toBeFocused();
   await expect(label).toHaveCSS("opacity", "1");
   await expect.poll(rightInset).toBeGreaterThan(0);
-  await rail.getByRole("link", { name: "Page d'accueil" }).click();
+  await rail.getByRole("link", { name: "Página Inicial" }).click();
   await page.mouse.move(620, 280);
   await expect(label).toHaveCSS("opacity", "0");
   await rail.hover();
-  const compact = rail.getByRole("button", { name: "Navigation compacte" });
+  const compact = rail.getByRole("button", { name: "Navegação compacta" });
   await compact.click();
   await expect(compact).toHaveAttribute("aria-pressed", "true");
   await expect(label).toHaveCSS("opacity", "0");
@@ -134,6 +198,41 @@ test("shows the full French deck label on hover and keyboard focus", async ({
   await expect(compact).toHaveAttribute("aria-pressed", "false");
   await expect(label).toHaveCSS("opacity", "1");
   await expect.poll(rightInset).toBeGreaterThan(0);
+});
+
+test("falls back for a removed language and offers the three supported choices", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    if (localStorage.getItem("language") === null) {
+      localStorage.setItem("language", "pt");
+    }
+  });
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  const rail = page.getByRole("navigation");
+  await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
+  await expect(rail.getByRole("link", { name: "主页" })).toBeAttached();
+  await page.evaluate(async () => {
+    const { openSettingPanel } = await import("/src/ui/Setting/index.tsx");
+    openSettingPanel({ defaultKey: "language" });
+  });
+  const choices = page.getByRole("dialog").getByRole("radio");
+  await expect(choices).toHaveCount(3);
+  await expect(choices.nth(0)).toHaveAccessibleName(/简体中文$/);
+  await expect(choices.nth(1)).toHaveAccessibleName(/English$/);
+  await expect(choices.nth(2)).toHaveAccessibleName(/Português do Brasil$/);
+  await expect(choices.nth(0)).toBeChecked();
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem("language")))
+    .toBe("cn");
+  await page
+    .getByRole("dialog")
+    .getByText("Português do Brasil", { exact: true })
+    .click();
+  await expect(
+    rail.getByRole("link", { name: "Página Inicial" }),
+  ).toBeAttached();
+  await expect(page.locator("html")).toHaveAttribute("lang", "pt-BR");
 });
 
 test.describe("phone layout", () => {
@@ -146,7 +245,7 @@ test.describe("phone layout", () => {
   test("keeps long mode labels and the deck controls inside the viewport", async ({
     page,
   }) => {
-    await page.addInitScript(() => localStorage.setItem("language", "fr"));
+    await page.addInitScript(() => localStorage.setItem("language", "br"));
     await page.goto("/match/", { waitUntil: "domcontentloaded" });
     const replay = page.getByTestId("match-mode-replay");
     await expect(replay).toBeVisible();
@@ -167,8 +266,8 @@ test.describe("phone layout", () => {
       .getByRole("button", { name: "Close" })
       .click();
     await expect(page.getByRole("dialog")).toBeHidden();
-    await page.getByRole("button", { name: "Menu de navigation" }).click();
-    await page.getByRole("menuitem", { name: "Page d'accueil" }).click();
+    await page.getByRole("button", { name: "Menu de navegação" }).click();
+    await page.getByRole("menuitem", { name: "Página Inicial" }).click();
     await expect(page).toHaveURL(/\/$/);
   });
 });
@@ -186,3 +285,942 @@ test.describe("touch tablet navigation", () => {
     await expect(page).toHaveURL(/\/$/);
   });
 });
+
+const fixtureLogin =
+  "?sso=" +
+  encodeURIComponent(
+    Buffer.from(
+      "id=12345&external_id=12345&username=lobby-test&name=Preview",
+    ).toString("base64"),
+  );
+
+for (const viewport of [
+  { width: 390, height: 844 },
+  { width: 844, height: 390 },
+]) {
+  test.describe(`phone navigation at ${viewport.width}px`, () => {
+    test.use({ viewport, hasTouch: true, isMobile: true });
+
+    test("shows all icons and single-line labels on first open", async ({
+      page,
+    }) => {
+      await page.goto("/match/" + fixtureLogin, {
+        waitUntil: "domcontentloaded",
+      });
+      const toggle = page.getByRole("button", { name: "导航菜单" });
+      await toggle.tap();
+      const items = page.getByRole("menuitem");
+      await expect(items).toHaveText(["主页", "匹配", "组卡"]);
+      for (const item of await items.all()) {
+        const icon = item.locator("svg");
+        await expect(icon).toBeInViewport({ ratio: 1 });
+        const box = (await icon.boundingBox())!;
+        expect(box.width).toBeGreaterThan(0);
+        expect(box.width).toBeLessThanOrEqual(32);
+        expect(box.height).toBe(box.width);
+        const label = item.locator("span");
+        await expect(label).toBeInViewport({ ratio: 1 });
+        expect(
+          await label.evaluate((el) => {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            return range.getClientRects().length;
+          }),
+        ).toBe(1);
+      }
+
+      await items.getByText("匹配").tap();
+      await expect(page).toHaveURL(/\/match$/);
+      await toggle.tap();
+      await items.getByText("主页").tap();
+      await expect(page).toHaveURL(/\/$/);
+      await toggle.tap();
+      await items.getByText("组卡").tap();
+      await expect(page).toHaveURL(/\/build$/);
+    });
+  });
+}
+
+async function delayDeckEditor(page: Page) {
+  await mockLobbyResources(page);
+  const { promise, resolve } = Promise.withResolvers<void>();
+  await page.route("**/strings.conf*", async (route) => {
+    await promise;
+    await route.fulfill({ body: "!system 1000 Deck" });
+  });
+  return resolve;
+}
+
+function sampleShutter(page: Page) {
+  return page.evaluate(async () => {
+    const frames = [];
+    const start = performance.now();
+    while (performance.now() - start < 5000) {
+      const time = await new Promise<number>((resolve) =>
+        requestAnimationFrame(resolve),
+      );
+      const veil = document.querySelector('[data-testid="route-veil"]');
+      if (!veil) {
+        if (frames.length) return frames;
+        continue;
+      }
+      const panel = getComputedStyle(veil, "::before");
+      const y = new DOMMatrix(
+        panel.transform === "none" ? undefined : panel.transform,
+      ).m42;
+      frames.push({
+        time,
+        position: y / parseFloat(panel.height),
+        path: location.pathname,
+        visiblePage: document.querySelector('[data-testid="match-mode-replay"]')
+          ? "/match"
+          : document.querySelector('[data-testid="deck-start-training"]')
+          ? "/build"
+          : document.querySelector('main img[src$="neos-arrival.webp"]')
+          ? "/"
+          : null,
+        phase: veil.getAttribute("data-phase"),
+      });
+    }
+    throw new Error("The route shutter did not complete within five seconds");
+  });
+}
+
+function expectContinuousTravel(
+  frames: Awaited<ReturnType<typeof sampleShutter>>,
+  from: string,
+  to: string,
+) {
+  const changed = frames.findIndex((frame) => frame.visiblePage !== from);
+  expect(changed).toBeGreaterThan(0);
+  expect(frames[changed].position).toBeCloseTo(0, 2);
+  expect(frames.slice(changed).every((f) => f.visiblePage === to)).toBe(true);
+  expect(frames[0].position).toBeLessThan(-0.9);
+  expect(Math.max(...frames.map((f) => f.position))).toBeCloseTo(0);
+  expect(frames.at(-1)!.position).toBeLessThan(-0.99);
+  for (let i = 1; i < frames.length; i++) {
+    const dt = frames[i].time - frames[i - 1].time;
+    // The easing curve travels less than five panel heights per close duration.
+    expect(Math.abs(frames[i].position - frames[i - 1].position)).toBeLessThan(
+      0.04 + (5 * dt) / 340,
+    );
+  }
+}
+
+test("navigation during the first entrance keeps the pending editor covered", async ({
+  page,
+}) => {
+  const release = await delayDeckEditor(page);
+  try {
+    await page.goto("/" + fixtureLogin, { waitUntil: "domcontentloaded" });
+    await expect(page.getByTestId("site-entrance")).toBeVisible();
+    await page.locator('nav a[href="/build"]').press("Enter");
+    const veil = page.getByTestId("route-veil");
+    await expect(veil).toBeVisible();
+    await expect(page.getByTestId("site-entrance")).toBeHidden();
+    await page.waitForTimeout(1350);
+    await expect(veil).toBeVisible();
+    await expect(page.locator("main")).toHaveJSProperty("inert", true);
+    release();
+    await expect(page).toHaveURL(/\/build$/);
+    await expect(veil).toBeHidden();
+  } finally {
+    release();
+  }
+});
+
+test("reducing motion releases the glass shutter during a pending navigation", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const release = await delayDeckEditor(page);
+  try {
+    await page.goto("/match/" + fixtureLogin, {
+      waitUntil: "domcontentloaded",
+    });
+    const entrance = page.getByTestId("site-entrance");
+    await expect(entrance).toBeVisible();
+    const paneColor = (el: Element) =>
+      getComputedStyle(el, "::before").backgroundColor;
+    const background = await page
+      .locator("html")
+      .evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(await entrance.evaluate(paneColor)).toBe(background);
+    await expect(entrance).toBeHidden();
+
+    await page.locator('nav a[href="/build"]').press("Enter");
+    const veil = page.getByTestId("route-veil");
+    await expect(veil).toBeVisible();
+    expect(await veil.evaluate(paneColor)).toBe(background);
+    await expect(page.locator("main")).toHaveJSProperty("inert", true);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect(veil).toBeHidden();
+    await expect(page.locator("main")).toHaveJSProperty("inert", false);
+    release();
+    await expect(page.getByTestId("deck-start-training")).toBeVisible();
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await expect(entrance).toHaveCount(0);
+    await expect(veil).toBeHidden();
+    await expect(page.locator("main")).toHaveJSProperty("inert", false);
+  } finally {
+    release();
+  }
+});
+
+test("the closed shutter blocks replay and the rail can cancel or finish navigation", async ({
+  page,
+}, info) => {
+  const release = await delayDeckEditor(page);
+  try {
+    await page.goto("/match/" + fixtureLogin, {
+      waitUntil: "domcontentloaded",
+    });
+    await expect(page.getByTestId("site-entrance")).toBeHidden();
+    const replay = page.getByTestId("match-mode-replay");
+    const box = (await replay.boundingBox())!;
+    const build = page.locator('nav a[href="/build"]');
+    const match = page.locator('nav a[href="/match"]');
+    const veil = page.getByTestId("route-veil");
+    const waitClosed = () =>
+      expect
+        .poll(() =>
+          veil.evaluate((el) => {
+            const transform = getComputedStyle(el, "::before").transform;
+            return new DOMMatrix(transform === "none" ? undefined : transform)
+              .m42;
+          }),
+        )
+        .toBe(0);
+    await build.click();
+    await waitClosed();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(page.getByRole("dialog")).toBeHidden();
+    await page.screenshot({ path: info.outputPath("closed-veil.png") });
+    await match.click();
+    await expect(veil).toBeHidden();
+    await replay.click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.locator(":focus")).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(replay).toBeFocused();
+    await expect(page.locator(".neos-modal-mask:visible")).toHaveCount(0);
+    const slow = sampleShutter(page);
+    await build.click();
+    await waitClosed();
+    release();
+    await expect(page).toHaveURL(/\/build$/);
+    await expect(veil).toBeHidden();
+
+    expectContinuousTravel(await slow, "/match", "/build");
+    let from = "/build";
+    for (const href of ["/", "/build", "/match"]) {
+      const cached = sampleShutter(page);
+      await page.locator('nav a[href="' + href + '"]').click();
+      await expect(veil).toBeVisible();
+      await expect(page).toHaveURL(new RegExp(href + "$"));
+      await expect(veil).toBeHidden();
+      expectContinuousTravel(await cached, from, href);
+      from = href;
+    }
+    const subpathVisits = await page.evaluateHandle(() => {
+      const activity: string[] = [];
+      const observer = new MutationObserver(() => {
+        const veil = document.querySelector('[data-testid="route-veil"]');
+        if (veil) activity.push(location.pathname);
+      });
+      observer.observe(document.body, {
+        attributes: true,
+        childList: true,
+        subtree: true,
+        attributeFilter: ["data-phase"],
+      });
+      return { activity, observer };
+    });
+    for (const pathname of ["/match/custom", "/match/watch"]) {
+      await page.evaluate((pathname) => {
+        history.pushState({}, "", pathname);
+        dispatchEvent(new PopStateEvent("popstate"));
+      }, pathname);
+      await expect(page).toHaveURL(new RegExp(pathname + "$"));
+      await expect(veil).toBeHidden();
+    }
+    expect(
+      await subpathVisits.evaluate(({ activity, observer }) => {
+        observer.disconnect();
+        return activity;
+      }),
+    ).toEqual([]);
+  } finally {
+    release();
+  }
+});
+
+test("an editor commit between shutter frames completes both movements", async ({
+  page,
+}, info) => {
+  const release = await delayDeckEditor(page);
+  try {
+    await page.goto("/" + fixtureLogin, { waitUntil: "domcontentloaded" });
+    await page.evaluate(async () => {
+      await import("/src/ui/BuildDeck/index.tsx");
+    });
+    await expect(page.getByTestId("site-entrance")).toBeHidden();
+    const samples = sampleShutter(page);
+    await page.locator('nav a[href="/build"]').press("Enter");
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-testid="route-veil"]');
+      if (!el) return false;
+      const panel = getComputedStyle(el, "::before");
+      const progress =
+        new DOMMatrix(panel.transform === "none" ? undefined : panel.transform)
+          .m42 / parseFloat(panel.height);
+      return progress > -1 && progress < -0.5;
+    });
+    release();
+    const frames = await samples;
+    await writeFile(info.outputPath("mid-close.json"), JSON.stringify(frames));
+    const commit = frames.find((f) => f.path === "/build");
+    expect(commit?.phase).toBe("closing");
+    expect(commit!.position).toBeLessThan(-0.01);
+    expectContinuousTravel(frames, "/", "/build");
+  } finally {
+    release();
+  }
+});
+
+test("replay deck extraction takes focus and keeps the field sharp", async ({
+  page,
+}, info) => {
+  await mockLobbyResources(page);
+  await page.goto("/match", { waitUntil: "domcontentloaded" });
+  await page.getByTestId("match-mode-replay").click();
+  await page
+    .locator("input[type=file]")
+    .setInputFiles(path.resolve("tests/e2e/fixtures/replays/1/replay.yrp3d"));
+  const shutter = await page.locator("main").evaluateHandle((main) => {
+    const activity: boolean[] = [];
+    const observer = new MutationObserver(() => activity.push(main.inert));
+    observer.observe(main, { attributes: true, attributeFilter: ["inert"] });
+    return { activity, observer };
+  });
+  await page.getByRole("button", { name: /开始回放/ }).click();
+  await expect(page).toHaveURL(/\/duel/);
+  const trigger = page.getByTestId("replay-extract-decks");
+  await expect(trigger).toBeVisible();
+  expect(
+    await shutter.evaluate(({ activity, observer }) => {
+      observer.disconnect();
+      return activity;
+    }),
+  ).not.toContain(true);
+  await expect(page.getByTestId("route-veil")).toBeHidden();
+  await trigger.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "提取录像卡组" });
+  await expect(dialog.locator(":focus")).toHaveCount(1);
+  await expect(page.locator(".neos-modal-mask:visible")).toHaveCSS(
+    "backdrop-filter",
+    "none",
+  );
+  await page.keyboard.press("Tab");
+  await expect(dialog.locator(":focus")).toHaveCount(1);
+  await page.screenshot({ path: info.outputPath("replay-dialog.png") });
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeFocused();
+});
+
+test("the deck filter keeps keyboard selection until cleared and restores focus", async ({
+  page,
+}) => {
+  await mockLobbyResources(page);
+  await page.goto("/build", { waitUntil: "domcontentloaded" });
+  const trigger = page.getByRole("button", { name: /筛选/ }).first();
+  await trigger.click();
+  const dialog = page.getByRole("dialog", { name: "卡片筛选" });
+  const level = dialog.getByRole("combobox", { name: "星级" });
+  await level.click();
+  await level.press("ArrowDown");
+  await level.press("Enter");
+  const item = dialog.locator(".neos-select-selection-item");
+  await expect(item).toHaveCount(1);
+  await level.press("Escape");
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "确定" }).click();
+  await expect(trigger).toBeFocused();
+  await trigger.press("Enter");
+  await expect(item).toHaveCount(1);
+  await dialog.getByRole("button", { name: "清空" }).click();
+  await expect(item).toHaveCount(0);
+  await dialog.getByRole("button", { name: "确定" }).click();
+  await trigger.click();
+  await expect(item).toHaveCount(0);
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await expect(trigger).toBeFocused();
+});
+
+test("navigation dismisses the editor's unsaved deck confirmation", async ({
+  page,
+}) => {
+  await mockLobbyResources(page);
+  await page.goto("/match", { waitUntil: "domcontentloaded" });
+  const edit = page.getByRole("button", { name: /卡组编辑/ });
+  await edit.click();
+  const name = page.getByPlaceholder("请输入卡组名字");
+  await expect(name).toHaveValue("Drytron");
+  await name.click();
+  await name.fill("未保存草稿");
+  await expect(page.getByTestId("deck-save-status")).toHaveText("未保存的修改");
+  await page.getByRole("button", { name: "Hero", exact: true }).click();
+  const confirm = page.getByRole("button", {
+    name: "放弃修改并切换",
+    exact: true,
+  });
+  await expect(confirm).toBeVisible();
+  await page.goBack();
+  await expect(edit).toBeVisible();
+  await expect(confirm).toHaveCount(0);
+  await edit.click();
+  await expect(name).toHaveValue("未保存草稿");
+});
+
+test("sorted counts stay legible after choosing a deck search order", async ({
+  page,
+}, info) => {
+  await mockLobbyResources(page);
+  await page.goto("/build", { waitUntil: "domcontentloaded" });
+  const sort = page.getByRole("button", { name: /排列/ });
+  await sort.click();
+  await page.getByText("从新到旧", { exact: true }).click();
+  await page.mouse.move(0, 0);
+  const count = sort.locator("span").filter({ hasText: /^\(\d+\)$/ });
+  await expect(count).toHaveCSS("color", "rgb(8, 15, 28)");
+  await sort.focus();
+  await expect(count).toHaveCSS("color", "rgb(8, 15, 28)");
+  await sort.hover();
+  await expect(count).toHaveCSS("color", "rgb(8, 15, 28)");
+  await page.screenshot({ path: info.outputPath("sort-count.png") });
+});
+
+test("closing successive lobby dialogs leaves no visible mask", async ({
+  page,
+}) => {
+  await mockLobbyResources(page);
+  await page.goto("/match", { waitUntil: "domcontentloaded" });
+  const mask = page.locator(".neos-modal-mask:visible");
+  for (const mode of ["replay", "custom-room", "single-player", "appearance"]) {
+    await page.getByTestId("match-mode-" + mode).click();
+    await expect(mask).toHaveCount(1);
+    await page.getByRole("dialog").locator(".neos-modal-close").click();
+    await expect(page.getByRole("dialog")).toBeHidden();
+    await expect(mask).toHaveCount(0);
+  }
+});
+
+test("Enter follows account links once from the row and from its anchor", async ({
+  page,
+}) => {
+  await mockLobbyResources(page);
+  await page.goto("/match", { waitUntil: "domcontentloaded" });
+  const trigger = page.getByRole("button", { name: "账号菜单" });
+  const clicks = await page.evaluateHandle(() => {
+    const links: string[] = [];
+    document.addEventListener(
+      "click",
+      (event) => {
+        const link =
+          event.target instanceof Element &&
+          event.target.closest('[role="menuitem"] a[href]');
+        if (link) {
+          event.preventDefault();
+          links.push(link.textContent ?? "");
+        }
+      },
+      true,
+    );
+    return links;
+  });
+  const labels = ["个人中心", "萌卡社区", "决斗数据库"];
+  for (const [index, name] of labels.entries()) {
+    await trigger.press("Enter");
+    const row = page.getByRole("menuitem", { name });
+    const first = page.getByRole("menuitem", { name: labels[0] });
+    await first.click({ trial: true });
+    await page.keyboard.press("Tab");
+    await expect(first).toBeFocused();
+    for (let n = 1; n <= index; n++) {
+      await page.keyboard.press("ArrowDown");
+      await expect(page.getByRole("link", { name: labels[n] })).toBeFocused();
+    }
+    await page.keyboard.press("Enter");
+    await expect(row).toBeHidden();
+    await expect(trigger).toBeFocused();
+    expect(await clicks.jsonValue()).toEqual(labels.slice(0, index + 1));
+  }
+});
+
+test("keyboard menu selection hands focus to the import dialog or returns it to the trigger", async ({
+  page,
+}) => {
+  await mockLobbyResources(page);
+  await page.goto("/build", { waitUntil: "domcontentloaded" });
+  const add = page.getByTestId("deck-library-add");
+  await add.click({ trial: true });
+  await add.press("Enter");
+  const items = page.getByRole("menuitem");
+  await expect(items).toHaveCount(3);
+  await items.first().click({ trial: true });
+  await page.keyboard.press("Tab");
+  await expect(items.first()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(
+    page.getByRole("menuitem", { name: /从本地文件导入/ }),
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(items).toHaveCount(0);
+  await page.keyboard.press("Tab");
+  await expect(dialog.locator(":focus")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(add).toBeFocused();
+
+  const sort = page.getByRole("button", { name: /排列/ });
+  await sort.press("Enter");
+  const newest = page.getByRole("menuitem", { name: "从新到旧" });
+  await newest.click({ trial: true });
+  await page.keyboard.press("Tab");
+  await expect(newest).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(items).toHaveCount(0);
+  await expect(sort).toBeFocused();
+});
+
+test.describe("mobile editor menus", () => {
+  test.use({ isMobile: true, hasTouch: true });
+  test("short viewports can tap the last sort and the first filter item", async ({
+    page,
+  }) => {
+    await mockLobbyResources(page);
+    await page.goto("/build", { waitUntil: "domcontentloaded" });
+    for (const [width, height] of [
+      [844, 390],
+      [874, 274],
+      [320, 568],
+    ]) {
+      await page.setViewportSize({ width, height });
+      const sort = page.getByRole("button", { name: /排列/ });
+      await sort.tap();
+      const last = page.getByRole("menuitem").last();
+      await last.scrollIntoViewIfNeeded();
+      await expect(last).toBeInViewport({ ratio: 0.95 });
+      await last.tap();
+      await expect(last).toBeHidden();
+      await page.getByRole("button", { name: /筛选/ }).first().tap();
+      const dialog = page.getByRole("dialog", { name: "卡片筛选" });
+      const level = dialog.getByRole("combobox", { name: "星级" });
+      await level.tap();
+      const first = page.getByRole("option").first();
+      await expect(first).toBeInViewport({ ratio: 0.95 });
+      await first.tap();
+      await expect(dialog.locator(".neos-select-selection-item")).toHaveCount(
+        1,
+      );
+      await page.keyboard.press("Escape");
+      await dialog.getByRole("button", { name: "取消" }).tap();
+      await expect(dialog).toBeHidden();
+    }
+  });
+});
+
+test("a failed local write identifies the deck and preserves the rest of the batch", async ({
+  page,
+}) => {
+  await mockLobbyResources(page);
+  await page.goto("/build", { waitUntil: "domcontentloaded" });
+  await page.getByTestId("deck-library-add").click();
+  await page.getByRole("menuitem", { name: /从本地文件导入/ }).click();
+  const dialog = page.getByRole("dialog");
+  await page.evaluate(() => {
+    const add = IDBObjectStore.prototype.add;
+    IDBObjectStore.prototype.add = function (value, key) {
+      if (key === "quota-probe")
+        throw new DOMException("Full", "QuotaExceededError");
+      return add.call(this, value, key);
+    };
+  });
+  await dialog.locator('input[type="file"]').setInputFiles(
+    ["quota-probe.ydk", "survivor.ydk", "empty.ydk"].map((name) => ({
+      name,
+      mimeType: "text/plain",
+      buffer: Buffer.from(
+        name === "empty.ydk" ? "" : "#main\n89631139\n#extra\n!side",
+      ),
+    })),
+  );
+  await dialog.getByRole("button", { name: "上传", exact: true }).click();
+  await expect(page.getByText(/无法保存卡组「quota-probe」/)).toBeVisible();
+  await expect(page.getByText(/empty\.ydk解析失败/)).toBeVisible();
+  await expect(page.getByText("上传成功")).toHaveCount(0);
+  await expect(dialog).toBeHidden();
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(
+    page.getByTestId("deck-library-entry").filter({ hasText: "survivor" }),
+  ).toHaveCount(1);
+  await expect(
+    page.getByTestId("deck-library-entry").filter({ hasText: "quota-probe" }),
+  ).toHaveCount(0);
+});
+
+test("unavailable refresh and save buttons use the shared disabled appearance", async ({
+  page,
+}) => {
+  await mockLobbyResources(page);
+  await page.goto("/build", { waitUntil: "domcontentloaded" });
+  const refresh = page.getByRole("button", { name: "刷新云卡组" });
+  const save = page.getByTestId("deck-save");
+  await expect(refresh).toBeDisabled();
+  await expect(refresh).toHaveCSS(
+    "background-image",
+    /repeating-linear-gradient/,
+  );
+  await expect(save).toBeEnabled();
+  const active = await save.evaluate(
+    (el) => getComputedStyle(el).backgroundImage,
+  );
+  await page.evaluate(async () => {
+    const { deckDraftStore } = await import("/src/stores/deckDraftStore.ts");
+    deckDraftStore.state.loading = true;
+  });
+  await expect(save).toBeDisabled();
+  await expect(save).toHaveCSS("background-image", /repeating-linear-gradient/);
+  await expect(save).not.toHaveCSS("background-image", active);
+});
+
+async function readSpectatorReplay(page: Page, file: Download) {
+  expect(file.suggestedFilename()).toMatch(/\.yrp3d$/);
+  return page.evaluate(
+    async (bytes) => {
+      const { parseYrp3dRecords } = await import("/src/api/ocgcore/replay.ts");
+      const { extractReplayDecks } = await import(
+        "/src/api/ocgcore/replayDecks.ts"
+      );
+      const data = Uint8Array.from(bytes).buffer;
+      return {
+        games: (await extractReplayDecks(data)).map((deck) => deck.game),
+        records: parseYrp3dRecords(data)
+          .map(({ func }) => func)
+          .filter((id) => [4, 5, 231].includes(id)),
+      };
+    },
+    [...(await readFile(await file.path()))],
+  );
+}
+
+for (const scenario of [
+  "disconnect before next result",
+  "cancel in non-MC room",
+  "save in non-MC room",
+  "slow route",
+  "cancel after disconnect",
+  "ready route",
+  "disconnect during save",
+]) {
+  test(`MC spectator reaches the live game: ${scenario}`, async ({ page }) => {
+    const delayed = scenario !== "ready route";
+    await mockLobbyResources(page);
+    await page.route("**/accounts/authUser", (route) =>
+      route.fulfill({ json: { u16Secret: 1 } }),
+    );
+    await page.routeWebSocket(/tiramisu.*:8923/, (socket) => {
+      socket.send(
+        JSON.stringify({
+          event: "init",
+          data: [
+            {
+              id: "42",
+              users: ["Atlas", "Vega"].map((username) => ({
+                username,
+                avatar: "/neos-assets/neos-emblem.svg",
+              })),
+            },
+          ],
+        }),
+      );
+    });
+    const { promise, resolve } = Promise.withResolvers<void>();
+    if (delayed)
+      await page.route("**/Duel/Main.tsx*", async (route) => {
+        await promise;
+        await route.continue();
+      });
+    const start = new YGOProMsgStart().fromPartial({
+      playerType: 0x10,
+      duelRule: 5,
+      startLp0: 8000,
+      startLp1: 8000,
+      player0: { deckCount: 40, extraCount: 0 },
+      player1: { deckCount: 40, extraCount: 0 },
+    });
+    const game = (msg: YGOProMsgBase) =>
+      new YGOProStocGameMsg().fromPartial({ msg }).toFullPayload();
+    const draw = (player: number, count = 5) =>
+      game(
+        new YGOProMsgDraw().fromPartial({
+          player,
+          count,
+          cards: Array(count).fill(0),
+        }),
+      );
+    const turn = (player: number) =>
+      game(new YGOProMsgNewTurn().fromPartial({ player }));
+    const phase = (phase: number) =>
+      game(new YGOProMsgNewPhase().fromPartial({ phase }));
+    const win = game(new YGOProMsgWin().fromPartial({ player: 0, type: 4 }));
+    const opening = [game(start), draw(0), draw(1), turn(0), phase(4)];
+    let server: WebSocketRoute;
+    await page.routeWebSocket(/tiramisu.*:8912/, (socket) => {
+      server = socket;
+      socket.onMessage((bytes) => {
+        if (Buffer.from(bytes)[2] !== CTOS_JOIN_GAME) return;
+        socket.send(
+          Buffer.concat([
+            new YGOProStocJoinGame()
+              .fromPartial({ info: { mode: 1 } })
+              .toFullPayload(),
+            new YGOProStocTypeChange().fromPartial({ type: 7 }).toFullPayload(),
+            new YGOProStocDuelStart().toFullPayload(),
+            ...opening,
+          ]),
+        );
+        if (!delayed)
+          socket.send(
+            Buffer.concat([
+              win,
+              new YGOProStocWaitingSide().toFullPayload(),
+              ...opening,
+            ]),
+          );
+        socket.send(Buffer.concat([turn(1), phase(4), draw(1, 1)]));
+      });
+    });
+    const login = Buffer.from(
+      "id=12345&external_id=12345&username=observer&token=test",
+    ).toString("base64");
+    const otherRoom = scenario.endsWith("non-MC room");
+    if (otherRoom) {
+      await page.goto("/match");
+      await expect(page.getByTestId("match-deck-select")).toBeVisible();
+      await page.evaluate(async () => {
+        const { connectSrvpro } = await import("/src/ui/Match/util.ts");
+        await connectSrvpro({
+          ip: "tiramisu.invalid:8912",
+          player: "Observer",
+          passWd: "",
+        });
+      });
+    } else {
+      await page.goto("/match/?sso=" + encodeURIComponent(login));
+      await page.getByRole("button", { name: /MC观战列表/ }).click();
+      await page.getByRole("button", { name: /Atlas.*Vega/ }).click();
+      await page.getByRole("button", { name: "进入观战" }).click();
+    }
+    try {
+      if (delayed) {
+        await expect(page).toHaveURL(/\/waitroom/);
+        // Wait until the opening delay has elapsed and the queued turns have been applied.
+        // A further live draw arrives before the board can register listeners.
+        await page.waitForFunction(async () => {
+          const { matStore } = await import("/src/stores/index.ts");
+          return matStore.turnCount === 2;
+        });
+        server!.send(Buffer.concat([draw(0, 1), phase(8)]));
+        await page.waitForFunction(
+          async () => {
+            const { matStore } = await import("/src/stores/index.ts");
+            const { ygopro } = await import("/src/api/index.ts");
+            return (
+              matStore.phase.currentPhase ===
+              ygopro.StocGameMessage.MsgNewPhase.PhaseType.BATTLE_START
+            );
+          },
+          undefined,
+          { timeout: 5000 },
+        );
+      }
+    } finally {
+      resolve();
+    }
+    const status = page.getByTestId("duel-phase-turn");
+    await expect(status).toHaveText("TURN 2", { timeout: 9000 });
+    await expect(page.locator('[data-card-zone="HAND"]')).toHaveCount(
+      delayed ? 12 : 11,
+    );
+    await expect(page.getByTestId("duel-end-modal")).toBeHidden();
+    server!.send(Buffer.concat([turn(0), phase(1), draw(0, 1)]));
+    await expect(status).toHaveText("TURN 3");
+    await expect(page.getByTestId("duel-phase-select")).toHaveAttribute(
+      "data-current-phase",
+      "draw",
+    );
+    await expect(page.locator('[data-card-zone="HAND"]')).toHaveCount(
+      delayed ? 13 : 12,
+    );
+    if (!delayed) {
+      // A burst on an already mounted board may be batched into one render.
+      const hand = page.locator(
+        '[data-card-zone="HAND"][data-card-controller="0"]',
+      );
+      await expect(hand).toHaveCount(6);
+      const damage = (value: number) =>
+        game(new YGOProMsgDamage().fromPartial({ player: 0, value }));
+      const trace = await page.evaluateHandle(() => {
+        const deckSelector =
+          '[data-card-zone="DECK"][data-card-controller="1"][data-card-sequence="33"]';
+        const deckX = () => {
+          const card = document.querySelector(deckSelector);
+          return card
+            ? new DOMMatrix(getComputedStyle(card).transform).e
+            : undefined;
+        };
+        const initial = deckX();
+        const history: number[] = [];
+        const positions: number[] = [];
+        const live: number[] = [];
+        let frame = 0;
+        const sample = () => {
+          const life = document.querySelector('[data-target-life="7000"]');
+          if (life) {
+            history.push(Number(life.textContent));
+            const x = deckX();
+            if (x !== undefined) positions.push(x);
+          }
+          const next = document.querySelector('[data-target-life="6500"]');
+          if (next) live.push(Number(next.textContent));
+          frame = requestAnimationFrame(sample);
+        };
+        sample();
+        return () => {
+          cancelAnimationFrame(frame);
+          return { initial, positions, history, live };
+        };
+      });
+      server!.send(
+        Buffer.concat([phase(2), draw(0, 1), damage(1000), phase(4)]),
+      );
+      await expect(hand).toHaveCount(7);
+      // The new last card must join the fan and the old middle card must recenter.
+      await expect
+        .poll(() =>
+          hand.evaluateAll((cards) => {
+            const x = cards
+              .sort(
+                (a, b) =>
+                  Number(a.getAttribute("data-card-sequence")) -
+                  Number(b.getAttribute("data-card-sequence")),
+              )
+              .map((card) => new DOMMatrix(getComputedStyle(card).transform).e);
+            return (
+              x.length === 7 &&
+              Math.abs(x[3]) < 1 &&
+              Math.abs(x[0] + x[6]) < 1 &&
+              x.every((v, i) => !i || v > x[i - 1])
+            );
+          }),
+        )
+        .toBe(true);
+      await expect(page.locator('[data-target-life="7000"]')).toHaveText(
+        "7000",
+      );
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+      server!.send(Buffer.from(damage(500)));
+      await expect(page.locator('[data-target-life="6500"]')).toHaveText(
+        "6500",
+      );
+      const samples = await trace.evaluate((stop) => stop());
+      expect(samples.history.length).toBeGreaterThan(0);
+      expect(samples.history.every((value) => value === 7000)).toBe(true);
+      expect(samples.positions.length).toBeGreaterThan(0);
+      expect(new Set(samples.positions)).toEqual(new Set([samples.initial]));
+      expect(samples.live.some((value) => value < 7000 && value > 6500)).toBe(
+        true,
+      );
+    }
+    server!.send(Buffer.from(win));
+    await expect(page.getByTestId("duel-end-modal")).toBeVisible();
+    if (delayed) {
+      const save = page.getByRole("dialog").locator("button.neos-btn-primary");
+      await save.click();
+      await expect(save).toHaveClass(/loading/);
+      const cancelAfterClose = async () => {
+        await page.waitForFunction(async () => {
+          const { getUIContainer } = await import("/src/container/compat.ts");
+          return getUIContainer().conn.isClosed();
+        });
+        await page.getByRole("button", { name: "不保存" }).click();
+      };
+      if (otherRoom || scenario === "disconnect before next result") {
+        const fullSave =
+          scenario === "save in non-MC room"
+            ? page.waitForEvent("download", { timeout: 8000 })
+            : undefined;
+        server!.send(Buffer.concat(otherRoom ? [...opening, win] : opening));
+        await server!.close();
+        if (fullSave) {
+          const match = await readSpectatorReplay(page, await fullSave);
+          expect(match.records).toEqual([4, 5, 4, 5]);
+        } else await cancelAfterClose();
+        await expect(page.getByTestId("match-deck-select")).toBeVisible();
+        return;
+      }
+      const replay = Buffer.from(
+        new YGOProStocReplay()
+          .fromPayload(serverReplayPayload(false))
+          .toFullPayload(),
+      );
+      const lateDecks = scenario === "slow route";
+      const cancel = scenario === "cancel after disconnect";
+      const downloaded = cancel
+        ? undefined
+        : page.waitForEvent("download", { timeout: 8000 });
+      // The server replay belongs to the last completed game. An earlier
+      // game may have no server replay at all.
+      server!.send(
+        Buffer.concat([
+          ...opening,
+          ...(lateDecks ? [replay, win] : [win, replay]),
+        ]),
+      );
+      await server!.close();
+      if (downloaded) {
+        const saved = await readSpectatorReplay(page, await downloaded);
+        expect(saved.records).toEqual(lateDecks ? [4, 5, 231] : [4, 5]);
+        expect(saved.games).toEqual(lateDecks ? [1, 1] : []);
+      } else {
+        await cancelAfterClose();
+      }
+      await expect(status).toHaveText("TURN 1");
+      await expect(page.getByTestId("duel-end-modal")).toBeVisible();
+      await expect(save).not.toHaveClass(/loading/);
+      const full = page.waitForEvent("download");
+      await save.click();
+      const match = await readSpectatorReplay(page, await full);
+      expect(match.records).toEqual(
+        lateDecks ? [4, 5, 231, 4, 5] : [4, 5, 4, 5, 231],
+      );
+      expect(match.games).toEqual(lateDecks ? [1, 1] : [2, 2]);
+    } else {
+      // A later game can still arrive after the display reached the socket tail.
+      server!.send(
+        Buffer.concat([
+          new YGOProStocWaitingSide().toFullPayload(),
+          ...opening,
+        ]),
+      );
+      await expect(page.getByTestId("duel-end-modal")).toBeHidden();
+      await expect(status).toHaveText("TURN 1");
+      await expect(page.locator('[data-card-zone="HAND"]')).toHaveCount(10);
+    }
+  });
+}

@@ -1,30 +1,8 @@
 // Field coordinates leave room for the arc of a full hand above and below the mat.
 export const DUEL_DESIGN_HEIGHT = 920;
-const RAIL_DUEL_DESIGN_HEIGHT = 960;
-const MIN_RAIL_WIDTH = 108;
+export const TOUCH_DUEL_DESIGN_HEIGHT = 960;
 
-function sideRoom(width: number, height: number, designWidth: number) {
-  const boardWidth =
-    designWidth * Math.min(1, height / RAIL_DUEL_DESIGN_HEIGHT);
-  const preferred = Math.max(MIN_RAIL_WIDTH, Math.min(240, width * 0.2));
-  return Math.max(0, Math.min(preferred, (width - boardWidth) / 2));
-}
-
-export function needsDuelRail(
-  width: number,
-  height: number,
-  spaceAboveControls: number,
-  designWidth: number,
-) {
-  // 半尺寸的手卡约宽 44px。底部能放下这个尺寸的牌面时，保留居中提示。
-  // 侧栏至少容纳两个 48px 按钮及其间距，不能为它挤小牌面。
-  return (
-    width > height &&
-    spaceAboveControls <
-      DUEL_DESIGN_HEIGHT * Math.min(0.5, width / designWidth) &&
-    sideRoom(width, height, designWidth) >= MIN_RAIL_WIDTH
-  );
-}
+export type ViewportLayout = "default" | "landscapeDuel" | "portraitDuel";
 
 export function fitViewport(
   width: number,
@@ -32,16 +10,37 @@ export function fitViewport(
   designWidth: number,
   designHeight: number,
   minScale: number,
-  landscapeDuel: boolean,
+  layout: ViewportLayout,
+  bottomInset = 0,
 ) {
-  const rail = landscapeDuel ? sideRoom(width, height, designWidth) : 0;
+  // Reserve a readable column on narrow phones, without squeezing a square board.
+  const rail =
+    layout === "landscapeDuel"
+      ? Math.min(240, width * 0.28, Math.max(156, width * 0.2))
+      : 0;
+  // Portrait phones need less horizontal margin beyond the tilted stacks.
+  // Keep a fixed budget for life + a dock above, and actions + toolbar below.
+  // Even a one-frame change in either budget moves the player's tap target.
+  const portrait = layout === "portraitDuel";
+  const fieldWidth = portrait ? 960 : designWidth;
+  const top = portrait ? Math.min(200, height * 0.32, 104 + height * 0.1) : 0;
+  // 4px hand gap + 44px action + 4px gap + 40px tools + 8px inset.
+  // Above 920px the 18% budget also fits a separate 64px chain row.
+  const bottom = portrait
+    ? Math.min(176, Math.max(100, height * 0.18)) + Math.max(0, bottomInset - 8)
+    : 0;
+  const availableHeight = Math.max(1, height - top - bottom);
   const scale = Math.min(
     1,
-    (width - 2 * rail) / designWidth,
-    height / (landscapeDuel ? RAIL_DUEL_DESIGN_HEIGHT : designHeight),
+    (width - 2 * rail) / fieldWidth,
+    availableHeight /
+      (layout === "default" ? designHeight : TOUCH_DUEL_DESIGN_HEIGHT),
   );
   return {
     rail,
-    scale: Number(Math.max(landscapeDuel ? 0 : minScale, scale).toFixed(4)),
+    offsetY: (top - bottom) / 2,
+    scale: Number(
+      Math.max(layout === "default" ? minScale : 0, scale).toFixed(4),
+    ),
   };
 }

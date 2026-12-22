@@ -1,6 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
 import initSqlJs from "sql.js";
 
+import { expectReadableInspector } from "./helpers/card-geometry";
 import { clickCardAction } from "./helpers/live";
 
 test.use({ viewport: { width: 1280, height: 1000 } });
@@ -260,9 +261,9 @@ test("all effect options remain accessible and reopening with fewer options rese
   const options = surface.getByTestId("duel-option-item");
   const submit = page.getByTestId("duel-option-submit");
   await expect(options).toHaveCount(24);
-  await expect(surface.locator(".ant-segmented, .ant-pagination")).toHaveCount(
-    0,
-  );
+  await expect(
+    surface.locator("[role=radiogroup], .neos-pagination"),
+  ).toHaveCount(0);
   await expect
     .poll(() =>
       surface
@@ -281,24 +282,18 @@ test("all effect options remain accessible and reopening with fewer options rese
 
   await openOptions(2);
   await expect(options).toHaveCount(2);
-  await expect(surface.locator(".ant-pro-checkcard-checked")).toHaveCount(0);
+  await expect(surface.getByRole("button", { pressed: true })).toHaveCount(0);
   await expect(submit).toBeDisabled();
   await options.first().click();
   await expect(submit).toBeEnabled();
   await options.last().click();
   await expect(submit).toBeEnabled();
-  await expect(surface.locator(".ant-pro-checkcard-checked")).toHaveCount(1);
-  await expect(
-    options.first().locator(".ant-pro-checkcard-checked"),
-  ).toHaveCount(0);
-  await expect(
-    options.last().locator(".ant-pro-checkcard-checked"),
-  ).toHaveCount(1);
+  await expect(surface.getByRole("button", { pressed: true })).toHaveCount(1);
+  await expect(options.first()).toHaveAttribute("aria-pressed", "false");
+  await expect(options.last()).toHaveAttribute("aria-pressed", "true");
   await options.first().click();
   await expect(submit).toBeEnabled();
-  await expect(
-    options.last().locator(".ant-pro-checkcard-checked"),
-  ).toHaveCount(0);
+  await expect(options.last()).toHaveAttribute("aria-pressed", "false");
   await submit.click();
   await expect.poll(() => page.evaluate(() => window.__sent.length)).toBe(2);
   // 第一个选项的协议值为 0，仍应作为有效选择发送。
@@ -360,7 +355,7 @@ test("card declaration shows every result without pagination and keeps declarati
   const results = surface.getByTestId("duel-announce-card-option");
   const submit = page.getByTestId("duel-announce-submit");
   await expect(results).toHaveCount(12);
-  await expect(surface.locator(".ant-pagination")).toHaveCount(0);
+  await expect(surface.locator(".neos-pagination")).toHaveCount(0);
   await results.last().getByRole("checkbox").check();
   await expect(submit).toBeEnabled();
   await page.getByTestId("duel-announce-name-only").check();
@@ -430,7 +425,7 @@ for (const kind of ["yesno", "position", "option", "announce"] as const) {
     const surface =
       kind === "yesno"
         ? page
-            .locator(".ant-modal:visible")
+            .locator(".neos-modal:visible")
             .filter({ has: page.getByTestId("duel-yesno-modal") })
         : page.locator(`[data-testid="duel-${kind}-modal"]:visible`);
     if (kind === "position") {
@@ -449,7 +444,9 @@ for (const kind of ["yesno", "position", "option", "announce"] as const) {
       await expect
         .poll(() =>
           surface.evaluate((element) => {
-            const rect = element.closest(".ant-modal")!.getBoundingClientRect();
+            const rect = element
+              .closest(".neos-modal")!
+              .getBoundingClientRect();
             return rect.left >= 0 && rect.right <= innerWidth;
           }),
         )
@@ -636,7 +633,7 @@ for (const [zone, source, command] of [
     await expect(menu).toBeVisible();
     await expect(menu.locator("xpath=ancestor::ul[1]")).toHaveCSS(
       "background-color",
-      "rgb(246, 248, 242)",
+      "rgba(10, 23, 44, 0.76)",
     );
     await menu.click();
     const modal = page.locator(
@@ -653,10 +650,9 @@ for (const [zone, source, command] of [
     await expect(modal).not.toContainText("破坏卡片并提升攻击力");
     expect(await page.evaluate(() => window.__sent)).toEqual([]);
     if (zone === "EXTRA") {
-      await expect(page.locator(".ant-modal").filter({ has: modal })).toHaveCSS(
-        "opacity",
-        "1",
-      );
+      await expect(
+        page.locator(".neos-modal").filter({ has: modal }),
+      ).toHaveCSS("opacity", "1");
       await page.screenshot({
         path: info.outputPath("single-summon.png"),
         animations: "disabled",
@@ -667,13 +663,11 @@ for (const [zone, source, command] of [
     expect(await page.evaluate(() => window.__sent)).toEqual([]);
     await clickCardAction(page, pile, command);
     const submit = page.getByTestId("duel-select-card-submit");
-    await expect(option.locator(".ant-pro-checkcard")).toHaveClass(/checked/);
+    await expect(option.locator(".neos-choice")).toHaveClass(/checked/);
     await expect(submit).toBeEnabled();
     await option.click();
     await expect(submit).toBeDisabled();
-    await expect(option.locator(".ant-pro-checkcard")).not.toHaveClass(
-      /checked/,
-    );
+    await expect(option.locator(".neos-choice")).not.toHaveClass(/checked/);
     await option.click();
     await expect(submit).toBeEnabled();
     await submit.click();
@@ -767,7 +761,7 @@ test("a single forced effect displays only the activating card image without a d
   await expect(modal).not.toContainText("破坏卡片并提升攻击力");
   await expect(page.getByTestId("duel-select-card-cancel")).toHaveCount(0);
   expect(await page.evaluate(() => window.__sent)).toEqual([]);
-  await expect(option.locator(".ant-pro-checkcard")).toHaveClass(/checked/);
+  await expect(option.locator(".neos-choice")).toHaveClass(/checked/);
   await expect(page.getByTestId("duel-select-card-submit")).toBeEnabled();
   await page.getByTestId("duel-select-card-submit").click();
   await expect.poll(() => page.evaluate(() => window.__sent.length)).toBe(1);
@@ -982,13 +976,11 @@ test("incremental selection retains highlighted frames across requests and sends
   const expectSelected = async (selected: number[]) => {
     const identities = [ownGrave(0), ownGrave(1), ownRemoved, opponentGrave];
     for (const [index, option] of identities.entries()) {
-      const card = option.locator(".ant-pro-checkcard");
+      const card = option.locator(".neos-choice");
       await expect
         .poll(() =>
           card.evaluate((node) =>
-            getComputedStyle(node, "::before").boxShadow.includes(
-              "rgb(223, 234, 83)",
-            ),
+            getComputedStyle(node).borderColor.includes("rgb(255, 218, 130)"),
           ),
         )
         .toBe(selected.includes(index));
@@ -1152,6 +1144,44 @@ test("click sorting renumbers removed cards, supports reset and preserves origin
   await expect(surface).toHaveCount(0);
 });
 
+test("off-field tribute progress uses the same contribution as confirmation", async ({
+  page,
+}) => {
+  await setup(page);
+  await page.evaluate(async () => {
+    const { ygopro } = await import("/src/api/index.ts");
+    const { getUIContainer } = await import("/src/container/compat.ts");
+    const { default: selectTribute } = await import("/src/service/duel/selectTribute.ts");
+    void selectTribute(getUIContainer(), {
+      min: 2,
+      max: 2,
+      cancelable: true,
+      selectable_cards: [1, 2].map((level, response) => ({
+        code: 1000001 + response,
+        response,
+        level,
+        location: new ygopro.CardLocation({
+          zone: ygopro.CardZone.DECK,
+          controller: 0,
+          sequence: response,
+        }),
+      })),
+    });
+  });
+  const cards = page.getByTestId("duel-select-card-option");
+  const progress = page.getByTestId("duel-select-card-progress");
+  const submit = page.getByTestId("duel-select-card-submit");
+  await cards.first().click();
+  await expect(progress).toHaveText("1 / 2");
+  await expect(submit).toBeDisabled();
+  await cards.first().click();
+  await cards.last().click();
+  await expect(progress).toHaveText("2 / 2");
+  await expect(submit).toBeEnabled();
+  await submit.click();
+  expect(await page.evaluate(() => window.__sent.at(-1).slice(3))).toEqual([1, 1]);
+});
+
 test("mobile sorting keeps every card clickable after opening the detail panel", async ({
   page,
 }) => {
@@ -1170,8 +1200,12 @@ test("mobile sorting keeps every card clickable after opening the detail panel",
   const submit = page.getByTestId("duel-sort-card-submit");
   await expect(cards).toHaveCount(8);
   const quick = page.getByTestId("duel-sort-card-quick-select");
-  const quickBox = (await quick.boundingBox())!;
-  const submitBox = (await submit.boundingBox())!;
+  await quick.click({ trial: true });
+  const [quickBox, submitBox] = await quick
+    .or(submit)
+    .evaluateAll((buttons) =>
+      buttons.map((button) => button.getBoundingClientRect().toJSON()),
+    );
   expect(quickBox.y).toBe(submitBox.y);
   expect(quickBox.x + quickBox.width).toBeLessThanOrEqual(submitBox.x);
   await cards.last().click();
@@ -1182,7 +1216,7 @@ test("mobile sorting keeps every card clickable after opening the detail panel",
   await expect
     .poll(() =>
       page
-        .locator(".ant-drawer-content-wrapper")
+        .locator(".neos-drawer-content-wrapper")
         .evaluate((node) => node.getBoundingClientRect().left),
     )
     .toBe(0);
@@ -1239,12 +1273,12 @@ test("sum popup displays locked mandatory cards and submits them once", async ({
   );
   await expect(mandatory).toHaveCount(1);
   await expect(mandatory).toHaveAttribute("data-card-code", "1000001");
-  await expect(mandatory.locator(".ant-pro-checkcard")).toHaveClass(/checked/);
+  await expect(mandatory.locator(".neos-choice")).toHaveClass(/checked/);
   await expect(submit).toBeEnabled();
   await surface.getByTestId("duel-select-card-option").click();
   await expect(submit).toBeDisabled();
   await mandatory.click();
-  await expect(mandatory.locator(".ant-pro-checkcard")).toHaveClass(/checked/);
+  await expect(mandatory.locator(".neos-choice")).toHaveClass(/checked/);
   await expect(page.getByTestId("duel-card-detail")).toHaveAttribute(
     "data-card-code",
     "1000001",
@@ -1411,6 +1445,70 @@ for (const source of ["idle", "battle"] as const) {
   });
 }
 
+test("multi-candidate special summons open with a steady card picker", async ({
+  page,
+}, info) => {
+  await setup(page);
+  await openActivePrompt(page, "idle", true);
+  const pile = page.getByTestId("duel-card").last();
+  const options = page.getByTestId("duel-select-card-option");
+  const submit = page.getByTestId("duel-select-card-submit");
+
+  for (const index of [0, 1]) {
+    if (index === 1) await page.evaluate(() => window.__activePrompt());
+    const [frames] = await Promise.all([
+      page.evaluate(async () => {
+        const samples = [];
+        let start: number | undefined;
+        do {
+          const now = await new Promise<number>(requestAnimationFrame);
+          const option = document.querySelector(
+            '[data-testid="duel-select-card-option"]',
+          );
+          const panel = option?.closest('[role="dialog"]');
+          if (!panel || !option?.getClientRects().length) {
+            if (start !== undefined)
+              throw new Error("Card picker disappeared during entry");
+            continue;
+          }
+          start ??= now;
+          const { x, y, width, height } = option.getBoundingClientRect();
+          samples.push({
+            opacity: getComputedStyle(panel).opacity,
+            maskOpacity: getComputedStyle(
+              panel
+                .closest(".neos-modal-root")!
+                .querySelector(".neos-modal-mask")!,
+            ).opacity,
+            x,
+            y,
+            width,
+            height,
+          });
+          if (now - start >= 400) return samples;
+        } while (true);
+      }),
+      clickCardAction(page, pile, "sp_summon"),
+    ]);
+    expect(frames.length).toBeGreaterThan(1);
+    for (const frame of frames)
+      expect(frame).toEqual({ ...frames[0], opacity: "1", maskOpacity: "1" });
+
+    await expect(options).toHaveCount(2);
+    await expect(submit).toBeDisabled();
+    await options.nth(index).click();
+    await expect(submit).toBeEnabled();
+    await page.screenshot({
+      path: info.outputPath(`summon-choice-${index + 1}.png`),
+    });
+    await submit.click();
+    await expect(options).toHaveCount(0);
+    const responses = await page.evaluate(() => window.__sent);
+    expect(responses).toHaveLength(index + 1);
+    expect(responses[index].slice(-4)).toEqual([1, 0, index, 0]);
+  }
+});
+
 test("replacing an idle request closes a pending zone-card choice without responding", async ({
   page,
 }) => {
@@ -1521,6 +1619,13 @@ test.describe("landscape touch dialogs", () => {
     const cards = page.getByTestId("duel-sort-card-option");
     await cards.last().tap();
     await expect(cards.last()).toHaveAttribute("data-card-order", "1");
+    const artwork = cards.last().locator("img").first();
+    const order = cards.last().getByText("1", { exact: true });
+    await expect(order).toBeInViewport({ ratio: 0.95 });
+    const face = (await artwork.boundingBox())!;
+    expect(face.y + face.height).toBeLessThanOrEqual(
+      (await order.boundingBox())!.y + 0.5,
+    );
     await page.getByTestId("duel-sort-card-quick-select").tap();
     expect(await page.evaluate(() => window.__sent.at(-1).slice(3))).toEqual([
       1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0,
@@ -1592,7 +1697,7 @@ test.describe("landscape touch dialogs", () => {
       .getByRole("dialog")
       .filter({ has: page.getByTestId("duel-end-result") });
     await result
-      .locator(".ant-modal-body")
+      .locator(".neos-modal-body")
       .evaluate((el) => el.scrollTo(0, el.scrollHeight));
     await result.getByRole("button", { name: "不保存" }).tap();
     await expect(result).not.toBeVisible();
@@ -1655,7 +1760,7 @@ for (const mode of [
     await dispatchSelectionMessage(page, select(1, codes));
     if (mode === "manual choice") {
       await expect(
-        page.getByRole("dialog").locator(".ant-modal-title"),
+        page.getByRole("dialog").locator(".neos-modal-title"),
       ).toContainText("请选择要加入手卡的卡");
       await page.getByTestId("duel-select-card-option").first().dblclick();
     }
@@ -1667,11 +1772,11 @@ for (const mode of [
       .getByRole("dialog")
       .filter({ has: page.getByTestId("duel-select-cards-modal") });
     await expect(dialog).toBeVisible();
-    await expect(dialog.locator(".ant-modal-title")).not.toContainText(
+    await expect(dialog.locator(".neos-modal-title")).not.toContainText(
       "加入手卡",
       { timeout: 2000 },
     );
-    await expect(dialog.locator(".ant-modal-title")).toContainText(
+    await expect(dialog.locator(".neos-modal-title")).toContainText(
       mode === "a new discard hint" ? "请选择要丢弃的手卡" : "请选择卡片",
     );
     await expect(dialog.getByTestId("duel-select-card-option")).toHaveCount(2);
@@ -1682,3 +1787,451 @@ for (const mode of [
     await expect.poll(() => page.evaluate(() => window.__sent.length)).toBe(2);
   });
 }
+
+test("text-only duel prompt opens without the emblem or an empty card row in a narrow window", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 797 });
+  await setup(page);
+  const question = "怪兽特殊召唤成功 是否从卡组把仪式魔法卡加入手卡？";
+  await page.evaluate(async (text) => {
+    const { displayYesNoModal } = await import("/src/ui/Duel/Message/index.ts");
+    void displayYesNoModal(text);
+  }, question);
+  const prompt = page.getByTestId("duel-selection-prompt");
+  await expect(prompt).toHaveText(question);
+  const dialog = page.getByRole("dialog").filter({ has: prompt });
+  await expect(dialog.locator(".neos-modal-header img")).toHaveCount(0);
+  await expect(dialog.locator(".neos-modal-body")).toHaveCSS("height", "0px");
+  await expect
+    .poll(() =>
+      prompt.evaluate((node) =>
+        Math.round(
+          node.scrollHeight / parseFloat(getComputedStyle(node).lineHeight),
+        ),
+      ),
+    )
+    .toBeLessThanOrEqual(3);
+  await page.getByTestId("duel-yesno-yes").click();
+  await expect(prompt).toBeHidden();
+  expect(
+    await page.evaluate(() => window.__sent.map((packet) => packet.slice(3))),
+  ).toEqual([[1, 0, 0, 0]]);
+});
+
+test.describe("touch duel decisions", () => {
+  test.use({
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 390, height: 797 },
+  });
+
+  test("keeps the full effect question and both answers clear of the inspector", async ({
+    page,
+  }) => {
+    await setup(page);
+    const question =
+      "怪兽召唤成功 是否在怪兽区发动『宣告者的神巫』的诱发类效果？";
+    for (const answer of ["no", "yes"]) {
+      await page.evaluate(async (text) => {
+        const { fetchCard } = await import("/src/api/index.ts");
+        const { showCardModal, displayYesNoModal } = await import(
+          "/src/ui/Duel/Message/index.ts"
+        );
+        showCardModal({ meta: fetchCard(1000001) });
+        void displayYesNoModal(text, false, 1000001);
+      }, question);
+      const prompt = page.getByTestId("duel-selection-prompt");
+      await expect(prompt).toHaveText(question);
+      await expect(page.getByTestId("duel-yesno-card")).toBeInViewport({
+        ratio: 1,
+      });
+      await expect
+        .poll(() =>
+          prompt.evaluate((node) => {
+            const line = parseFloat(getComputedStyle(node).lineHeight);
+            const panel = node
+              .closest(".neos-modal-content")!
+              .getBoundingClientRect();
+            const detail = document
+              .querySelector(".duel-inspection-detail")!
+              .getBoundingClientRect();
+            return (
+              node.scrollHeight <= 2 * line + 1 &&
+              node.scrollHeight === node.clientHeight &&
+              panel.height <= 155 &&
+              panel.bottom < detail.top
+            );
+          }),
+        )
+        .toBe(true);
+      await page.getByTestId("duel-yesno-" + answer).tap();
+      await expect(prompt).toBeHidden();
+    }
+    expect(
+      await page.evaluate(() => window.__sent.map((packet) => packet.slice(3))),
+    ).toEqual([
+      [0, 0, 0, 0],
+      [1, 0, 0, 0],
+    ]);
+  });
+
+  test("closing a docked question does not flash a centered dialog or mask", async ({
+    page,
+  }) => {
+    await setup(page);
+    await page.evaluate(async () => {
+      const { displayYesNoModal } = await import(
+        "/src/ui/Duel/Message/index.ts"
+      );
+      void displayYesNoModal("是否发动效果？");
+    });
+    const answer = page.getByTestId("duel-yesno-no");
+    await expect(answer).toBeVisible();
+    const covered = await answer.evaluate(async (button) => {
+      const panel = button.closest(".neos-modal-content")!;
+      const root = button.closest(".duel-docked")!;
+      const top = panel.getBoundingClientRect().top;
+      button.click();
+      for (let frame = 0; frame < 6; frame++) {
+        await new Promise(requestAnimationFrame);
+        const mask = root.querySelector(".neos-modal-mask");
+        if (mask?.checkVisibility({ visibilityProperty: true })) return true;
+        if (
+          panel.checkVisibility({ visibilityProperty: true }) &&
+          panel.getBoundingClientRect().top > top + 30
+        )
+          return true;
+      }
+      return false;
+    });
+    expect(covered).toBe(false);
+    await expect(answer).toBeHidden();
+  });
+
+  test("keeps a disconnect message and all three recovery actions readable", async ({
+    page,
+  }, info) => {
+    await setup(page);
+    await page.evaluate(async () => {
+      const { beginLive } = await import("/src/infra/diagnostics/index.ts");
+      const { replayStore } = await import("/src/stores/index.ts");
+      const { connectionStore } = await import(
+        "/src/stores/connectionStore.ts"
+      );
+      beginLive();
+      replayStore.recordedCount = 1;
+      connectionStore.set(
+        "disconnected",
+        "连接已断开，当前对局无法继续。请保存录像并返回大厅。",
+      );
+    });
+    const banner = page.getByTestId("connection-status");
+    const actions = banner.getByRole("button");
+    await expect(actions).toHaveCount(3);
+    for (const [width, height] of [
+      [844, 330],
+      [568, 240],
+      [320, 480],
+    ]) {
+      await page.setViewportSize({ width, height });
+      await expect
+        .poll(() =>
+          banner.evaluate((node) => {
+            const message = node.querySelector(".neos-alert-message")!;
+            const code = node.querySelector("code")!;
+            return (
+              message.getBoundingClientRect().width > node.clientWidth * 0.7 &&
+              node.scrollWidth <= node.clientWidth &&
+              node.scrollHeight <= node.clientHeight &&
+              code.getBoundingClientRect().top >=
+                message.getBoundingClientRect().bottom
+            );
+          }),
+        )
+        .toBe(true);
+      for (const action of await actions.all())
+        await action.tap({ trial: true });
+      await page.screenshot({
+        path: info.outputPath(`disconnect-${width}.png`),
+      });
+    }
+    await actions.last().tap();
+    await expect(page).toHaveURL(/\/match/);
+  });
+
+  test("brings the requested portrait panel forward without losing a chat draft", async ({
+    page,
+  }) => {
+    await setup(page);
+    const history = page.getByRole("button", { name: "操作历史" });
+    const chat = page.getByRole("button", { name: "聊天室" });
+    const closeHistory = page.locator(".duel-history .neos-drawer-close");
+    const draft = page.locator(".duel-chat textarea");
+    await chat.tap();
+    await draft.fill("未发送的草稿");
+    await history.tap();
+    await closeHistory.tap({ trial: true });
+    await page.evaluate(async () => {
+      const { displayYesNoModal } = await import(
+        "/src/ui/Duel/Message/index.ts"
+      );
+      void displayYesNoModal("是否发动？");
+    });
+    await page.getByTestId("duel-yesno-no").tap();
+    await closeHistory.tap({ trial: true });
+    await chat.tap();
+    await draft.tap();
+    await expect(draft).toHaveValue("未发送的草稿");
+    await history.tap();
+    await closeHistory.tap({ trial: true });
+    await chat.tap();
+    await draft.tap();
+    await expect(draft).toHaveValue("未发送的草稿");
+    await page.locator(".duel-chat .neos-drawer-close").tap();
+    await closeHistory.tap();
+    await expect(closeHistory).toBeHidden();
+
+    await chat.tap();
+    await history.tap();
+    await closeHistory.tap();
+    await draft.tap({ trial: true });
+    await chat.tap();
+    await expect(draft).toBeHidden();
+
+    // A sticky touch tooltip used to cover the center of the input here.
+    await page.setViewportSize({ width: 844, height: 330 });
+    await chat.tap();
+    await draft.tap();
+    await history.tap();
+    await closeHistory.tap({ trial: true });
+    await chat.tap();
+    await draft.tap();
+    await expect(draft).toHaveValue("未发送的草稿");
+  });
+
+  test("docked questions let keyboard users leave and ignore touch context menus", async ({
+    page,
+  }) => {
+    await setup(page);
+    await page.evaluate(async () => {
+      const { displayYesNoModal } = await import(
+        "/src/ui/Duel/Message/index.ts"
+      );
+      void displayYesNoModal("是否发动？");
+    });
+    const dock = page.locator(".duel-docked");
+    const yes = page.getByTestId("duel-yesno-yes");
+    await expect(yes).toBeVisible();
+    await page.locator(".duel-mat").evaluate((el) =>
+      el.dispatchEvent(
+        new PointerEvent("contextmenu", {
+          pointerType: "touch",
+          button: 2,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    await page
+      .getByTestId("duel-toolbar")
+      .dispatchEvent("contextmenu", { button: 2 });
+    await expect(yes).toBeVisible();
+    expect(await page.evaluate(() => window.__sent)).toEqual([]);
+    await expect(dock.getByRole("dialog")).toHaveAttribute(
+      "aria-modal",
+      "false",
+    );
+    await yes.focus();
+    await page.keyboard.press("Tab");
+    await expect(dock.locator(":focus")).toHaveCount(0);
+    await page.setViewportSize({ width: 1280, height: 860 });
+    await expect(dock.getByRole("dialog")).toHaveAttribute(
+      "aria-modal",
+      "true",
+    );
+    await yes.click();
+  });
+
+  test("a new decision takes priority over an open history in landscape", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 568, height: 240 });
+    await setup(page);
+    await page.getByRole("button", { name: "操作历史" }).tap();
+    const history = page.locator(".duel-history .neos-drawer-close");
+    await expect(history).toBeVisible();
+    await page.getByRole("button", { name: "聊天室" }).tap();
+    const draft = page.locator(".duel-chat textarea");
+    await draft.fill("保留草稿");
+    await page.getByRole("button", { name: "操作历史" }).tap();
+    await history.tap();
+    await expect(draft).toHaveValue("保留草稿");
+    await page.locator(".duel-chat .neos-drawer-close").tap();
+    await page.getByRole("button", { name: "操作历史" }).tap();
+    await expect(history).toBeVisible();
+    await page.evaluate(async () => {
+      const { displayYesNoModal } = await import(
+        "/src/ui/Duel/Message/index.ts"
+      );
+      void displayYesNoModal("是否发动？", false, 1000001);
+    });
+    await expect(history).toBeHidden();
+    await expect(page.getByTestId("duel-yesno-no")).toBeVisible();
+    await page.mouse.click(284, 120, { button: "right" });
+    await expect(page.getByTestId("duel-yesno-no")).toBeHidden();
+    await history.tap();
+    await page.mouse.click(284, 120, { button: "right" });
+    expect(
+      await page.evaluate(() => window.__sent.map((packet) => packet.slice(3))),
+    ).toEqual([[0, 0, 0, 0]]);
+  });
+
+  test("inspects a later chain link, rotates and submits the last candidate", async ({
+    page,
+  }) => {
+    await setup(page);
+    await page.evaluate(async () => {
+      const { matStore } = await import("/src/stores/index.ts");
+      const { ygopro } = await import("/src/api/index.ts");
+      const { getUIContainer } = await import("/src/container/compat.ts");
+      const { default: selectCard } = await import(
+        "/src/service/duel/selectCard.ts"
+      );
+      matStore.chainCards = Array.from({ length: 6 }, (_, index) => ({
+        code: 1000001 + index,
+        controller: index % 2,
+        solved: index === 5,
+      }));
+      void selectCard(getUIContainer(), {
+        cancelable: true,
+        min: 1,
+        max: 1,
+        cards: Array.from({ length: 24 }, (_, response) => ({
+          code: 1000001 + (response % 12),
+          response,
+          location: new ygopro.CardLocation({
+            zone: ygopro.CardZone.DECK,
+            controller: 0,
+            sequence: response,
+          }),
+        })),
+      });
+    });
+    const candidate = page.getByTestId("duel-select-card-option").last();
+    const link = page.getByTestId("duel-chain-card").last();
+    await expect(link).toHaveAccessibleName(/连锁 6.*已处理/);
+    const history = page.getByRole("button", { name: "操作历史" });
+    const closeHistory = page.locator(".duel-history .neos-drawer-close");
+    await history.tap();
+    await closeHistory.tap({ trial: true });
+    await link.tap();
+    await page
+      .locator(".duel-inspection-detail .neos-drawer-close")
+      .tap({ trial: true });
+    await history.tap();
+    await closeHistory.tap();
+    await expect(page.getByTestId("duel-card-detail")).toHaveAttribute(
+      "data-card-code",
+      "1000006",
+    );
+    await candidate.tap();
+    await expect(candidate).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("duel-select-card-progress")).toContainText(
+      "1 / 1",
+    );
+    for (const [width, height] of [
+      [390, 797],
+      [844, 330],
+      [568, 240],
+    ]) {
+      await page.setViewportSize({ width, height });
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const box = (s: string) =>
+              document.querySelector(s)!.getBoundingClientRect();
+            const picker = box(".neos-modal-content");
+            const chain = box('[data-testid="duel-chain-cards"]');
+            const toolbar = box('[data-testid="duel-toolbar"]');
+            const phase = box('[data-testid="duel-phase-select"]');
+            return (
+              chain.height >= 48 &&
+              (chain.top >= picker.bottom - 1 || chain.right <= picker.left) &&
+              chain.bottom <= toolbar.top + 1 &&
+              (picker.bottom < phase.top || picker.left > phase.right)
+            );
+          }),
+        )
+        .toBe(true);
+      if (width > height) {
+        await page.evaluate(
+          async (message) => {
+            const { chatStore } = await import("/src/stores/index.ts");
+            chatStore.sender = 8;
+            chatStore.message = message;
+          },
+          width === 844
+            ? "正在确认发动条件，请稍候。"
+            : "正在选择待解放的卡片。",
+        );
+        const notice = page.locator(".neos-notification-notice");
+        await expect(
+          notice.locator(".neos-notification-notice-description"),
+        ).toBeInViewport({ ratio: 0.95 });
+        await expect(page.getByTestId("duel-toolbar")).toBeInViewport({
+          ratio: 0.99,
+        });
+        await notice.locator(".neos-notification-notice-close").tap();
+        await expect(notice).toBeHidden();
+      }
+      await link.tap();
+      await expect(candidate).toHaveAttribute("aria-pressed", "true");
+    }
+    await page.evaluate(async () => {
+      const { matStore } = await import("/src/stores/index.ts");
+      matStore.playerHints[1] = { 1211: 1, 1295: 1 };
+      matStore.playerHints[0] = { 1211: 1 };
+    });
+    await expect(page.getByTestId("duel-player-hint")).toHaveCount(3);
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const bounds = (selector: string) =>
+            document.querySelector(selector)!.getBoundingClientRect();
+          const chain = bounds(".duel-chain-panel");
+          const detail = bounds(".duel-inspection-detail .neos-drawer-content");
+          return (
+            bounds('[data-testid="duel-player-life"][data-player="op"]')
+              .bottom <= chain.top &&
+            chain.bottom <= detail.top &&
+            detail.height >= 40 &&
+            detail.bottom <=
+              bounds('[data-testid="duel-player-life"][data-player="me"]').top
+          );
+        }),
+      )
+      .toBe(true);
+    await expectReadableInspector(page.locator(".duel-inspection-detail"), 18);
+    for (const [name, selector] of [
+      ["操作历史", ".duel-history"],
+      ["聊天室", ".duel-chat"],
+    ]) {
+      await page.getByRole("button", { name }).tap();
+      const panel = page.locator(selector);
+      const body = panel.locator(".neos-drawer-body");
+      await expect
+        .poll(() => body.evaluate((el) => el.clientHeight))
+        .toBeGreaterThan(100);
+      if (selector === ".duel-chat")
+        await panel.locator("textarea").fill("查看连锁");
+      await panel.locator(".neos-drawer-close").tap();
+      await expect(body).toBeHidden();
+      await expect(candidate).toHaveAttribute("aria-pressed", "true");
+    }
+    await page.getByTestId("duel-select-card-submit").tap();
+    expect(
+      await page.evaluate(() => window.__sent.map((packet) => packet.slice(3))),
+    ).toEqual([[1, 23]]);
+  });
+});

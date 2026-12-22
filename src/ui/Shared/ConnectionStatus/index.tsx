@@ -1,24 +1,31 @@
-import { Alert, Button, Space } from "antd";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useSnapshot } from "valtio";
 
+import { activeId } from "@/infra/diagnostics";
 import { initStore, replayStore, resetUniverse, trainingStore } from "@/stores";
 import { connectionStore } from "@/stores/connectionStore";
+import { Alert, Button, Space } from "@/ui/controls";
 import { endModalStore } from "@/ui/Duel/Message/EndModal";
 import { initializeApp } from "@/ui/Layout/utils";
-import { checkSessionConnection, disconnectSession } from "@/ui/Match/util";
+import {
+  backgroundSession,
+  checkSessionConnection,
+  disconnectSession,
+} from "@/ui/Match/util";
+import { CopyCase } from "@/ui/Shared/Diagnostics";
 
 import { SaveReplayButton } from "../SaveReplayButton";
 import styles from "./index.module.scss";
 
 const labels = {
-  matching: "正在等待匹配结果",
-  initializing: "正在准备对局资源",
-  connecting: "正在连接服务器",
-  joining: "已连接，等待服务器确认房间",
+  matching: "WaitingForMatch",
+  initializing: "PreparingDuel",
+  connecting: "Connecting",
+  joining: "WaitingForRoom",
+  resuming: "ResumingDuel",
 };
 
 export const ConnectionStatus = () => {
@@ -33,13 +40,17 @@ export const ConnectionStatus = () => {
   useEffect(() => {
     let hidden = document.hidden;
     const network = () => checkSessionConnection();
+    const background = () => {
+      hidden = true;
+      backgroundSession();
+    };
     const returned = () => {
       checkSessionConnection();
       if (connectionStore.phase === "connected")
         connectionStore.returnedFromBackground = true;
     };
     const visibility = () => {
-      if (document.hidden) hidden = true;
+      if (document.hidden) background();
       else if (hidden) {
         hidden = false;
         returned();
@@ -51,24 +62,27 @@ export const ConnectionStatus = () => {
     window.addEventListener("online", network);
     window.addEventListener("offline", network);
     window.addEventListener("focus", network);
+    window.addEventListener("pagehide", background);
     window.addEventListener("pageshow", pageshow);
     document.addEventListener("visibilitychange", visibility);
     return () => {
       window.removeEventListener("online", network);
       window.removeEventListener("offline", network);
       window.removeEventListener("focus", network);
+      window.removeEventListener("pagehide", background);
       window.removeEventListener("pageshow", pageshow);
       document.removeEventListener("visibilitychange", visibility);
     };
   }, []);
   const busy = state.phase in labels;
   const failed = state.phase === "error" || state.phase === "disconnected";
+  const resourceError = state.offline || init.errorDismissed ? "" : init.error;
   const visible =
     !savingReplay &&
     (busy ||
       failed ||
       state.offline ||
-      Boolean(init.error) ||
+      Boolean(resourceError) ||
       (state.returnedFromBackground && inSession));
   const bannerRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -91,6 +105,7 @@ export const ConnectionStatus = () => {
       root.removeProperty("--connection-notice-bottom");
     };
   }, [visible]);
+  const diagnosticId = resourceError ? init.diagnosticId : activeId();
   if (!visible) return null;
   const leave = () => {
     // disconnectSession 会清除训练标记，因此先决定失败或取消后的返回位置。
@@ -101,9 +116,11 @@ export const ConnectionStatus = () => {
   };
   return createPortal(
     <>
-      {inSession && !resultOpen && (failed || state.offline) && (
-        <div className={styles.blocker} data-testid="session-unavailable" />
-      )}
+      {inSession &&
+        !resultOpen &&
+        (failed || state.offline || state.phase === "resuming") && (
+          <div className={styles.blocker} data-testid="session-unavailable" />
+        )}
       <aside
         ref={bannerRef}
         className={styles.status}
@@ -112,34 +129,30 @@ export const ConnectionStatus = () => {
         aria-live="polite"
       >
         <Alert
-          showIcon
-          type={failed || state.offline || init.error ? "warning" : "info"}
+          type={failed || state.offline || resourceError ? "warning" : "info"}
           message={
             state.offline
-              ? "网络不可用，请检查网络连接"
-              : init.error
-              ? `资源初始化失败：${init.error}`
+              ? t("Match:NetworkUnavailable")
+              : resourceError
+              ? t("Match:ResourceInitFailed", { error: resourceError })
               : busy
-              ? labels[state.phase as keyof typeof labels]
+              ? t("Match:" + labels[state.phase as keyof typeof labels])
               : failed
               ? state.message
-              : "已返回对局，请查看当前操作提示和剩余时间"
+              : t("Match:BackInDuel")
           }
           action={
             <Space wrap>
+              {(failed || state.offline || resourceError) && diagnosticId && (
+                <CopyCase id={diagnosticId} />
+              )}
               {failed && !replayStore.isReplay && <SaveReplayButton />}
-              {init.error && (
+              {resourceError && (
                 <Button
                   loading={init.loading}
-                  onClick={() =>
-                    void initializeApp()
-                      .then(() => {
-                        if (!inSession) connectionStore.set("idle");
-                      })
-                      .catch(() => undefined)
-                  }
+                  onClick={() => void initializeApp().catch(() => undefined)}
                 >
-                  重新加载资源
+                  {t("Match:ReloadResources")}
                 </Button>
               )}
               {(busy || failed || (inSession && state.offline)) && (
@@ -147,20 +160,21 @@ export const ConnectionStatus = () => {
                   {training
                     ? t("TrainingReturnToEditor")
                     : busy
-                    ? "取消连接"
+                    ? t("Match:CancelConnection")
                     : inSession
-                    ? "返回大厅"
-                    : "返回重试"}
+                    ? t("WaitRoom:ReturnLobby")
+                    : t("Match:BackToRetry")}
                 </Button>
               )}
-              {!busy && !failed && !state.offline && !init.error && (
+              {(resourceError || (!busy && !failed && !state.offline)) && (
                 <Button
                   type="primary"
                   onClick={() => {
-                    connectionStore.returnedFromBackground = false;
+                    if (resourceError) initStore.errorDismissed = true;
+                    else connectionStore.returnedFromBackground = false;
                   }}
                 >
-                  知道了
+                  {t("Match:Dismiss")}
                 </Button>
               )}
             </Space>

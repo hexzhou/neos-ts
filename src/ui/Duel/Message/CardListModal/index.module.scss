@@ -1,43 +1,22 @@
-.drawer {
-  :global(.ant-drawer-content) {
-    border-top: 3px solid #dfea53;
-  }
-  :global(.ant-drawer-title) {
-    white-space: nowrap;
-  }
-  :global(.ant-drawer-body) {
-    padding: 16px;
-  }
-}
+@use "/src/styles/utils.scss";
 
-:global(html[data-duel-landscape]) .drawer {
-  max-height: calc(
-    var(--duel-toolbar-top, 100dvh) - var(--duel-offset-y) -
-      var(--duel-safe-top) - 8px
-  );
-}
-
-.cards {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  max-width: 100%;
-  margin-inline: auto;
+.drawer :global(.neos-drawer-content) {
+  border-top: 3px solid var(--gold);
 }
 
 .card {
   display: flex;
   flex-direction: column;
-  width: 100%;
+  width: 6.25rem;
   padding: 0;
-  color: #1b2b32;
+  color: var(--ink-light);
   background: transparent;
   border: 0;
   text-align: left;
   font: 12px/1.4 var(--theme-font);
   cursor: pointer;
   &:focus-visible {
-    outline: 2px solid #315f64;
+    outline: 2px solid var(--signal);
     outline-offset: 3px;
   }
 }
@@ -46,6 +25,64 @@
   overflow-wrap: anywhere;
 }
 .renamed {
-  color: #746016;
+  color: var(--gold);
   overflow-wrap: anywhere;
+}
+
+@include utils.portrait-duel-phone {
+  .drawer {
+    container: inspection-list / size;
+  }
+  @container inspection-list (max-height: 100px) {
+    .drawer :global(.neos-drawer-content) {
+      flex-direction: row;
+    }
+    .drawer :global(.neos-drawer-header) {
+      padding: 0 3px;
+    }
+    .drawer :global(.neos-drawer-header-title) {
+      flex-direction: column;
+    }
+    .drawer :global(.neos-drawer-title) {
+      font-size: 12px;
+      line-height: 14px;
+    }
+    .drawer :global(.neos-drawer-close) {
+      margin: 0;
+    }
+  }
+  @container inspection-list (max-height: 72px) {
+    .drawer :global(.neos-drawer-body) { padding-block: 2px; }
+    .drawer :global(.neos-drawer-header-title) { flex-direction: row; gap: 2px; }
+    .drawer :global(.neos-drawer-title) { width: 24px; }
+    .entries .card { width: calc((100cqh - 8px) * var(--card-ratio)); }
+  }
+  .entries {
+    flex-direction: row;
+    align-items: flex-start;
+  }
+  .card {
+    width: 48px;
+    align-items: center;
+    text-align: center;
+  }
+}
+
+:global(html:is([data-duel-portrait], [data-duel-landscape])) .drawer {
+  // Keep the button name available to assistive technology.
+  .name,
+  .renamed {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+
+:global(html[data-duel-landscape]) .drawer {
+  :global(.neos-drawer-body) { padding: 4px; }
+  .entries { flex-flow: row wrap; align-items: flex-start; justify-content: center; }
+  .card { width: 56px; }
 }

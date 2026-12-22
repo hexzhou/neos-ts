@@ -18,6 +18,8 @@ export interface MatState {
 
   chains: ygopro.CardLocation[]; // 连锁的卡片位置
 
+  // 宣言时的位置保留到本次攻击结束。箭头和 Agent 只使用当前有效的 UUID 绑定。
+  attackMessage: ygopro.StocGameMessage.MsgAttack | null;
   attackDeclaration: {
     attackerUuid: string;
     targetUuid?: string;
@@ -33,6 +35,7 @@ export interface MatState {
     resolving?: boolean;
     cardUuid?: string;
     targets?: string[];
+    targetLocations?: ygopro.CardLocation[]; // 选取时的位置，保留到连锁结束。
     negated?: "activation" | "effect";
   }[];
 
@@ -52,6 +55,7 @@ export interface MatState {
   stopClock: () => void;
   clearPhaseCommands: () => void;
 
+  waitingForPlayer: boolean;
   hint: HintState;
 
   currentPlayer: number; // 当前的操作方
@@ -121,7 +125,6 @@ export interface HintState {
   msg?: string;
   esHint?: string;
   esSelectHint?: string;
-  nextPlaceHint?: string;
   zones?: { controller: number; zone: ygopro.CardZone; sequence: number }[];
   zoneHintAt?: number;
 }

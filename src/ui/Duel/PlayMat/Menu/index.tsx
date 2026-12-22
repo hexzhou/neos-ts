@@ -11,25 +11,14 @@ import {
   StepForwardFilled,
   SwapOutlined,
 } from "@ant-design/icons";
-import {
-  App,
-  Button,
-  Divider,
-  Dropdown,
-  type DropdownProps,
-  type MenuProps,
-  Select,
-  Space,
-  theme,
-  Tooltip,
-} from "antd";
-import { cloneElement, type Ref, useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import { useSnapshot } from "valtio";
 
 import { sendSurrender, ygopro } from "@/api";
 import { getUIContainer } from "@/container/compat";
+import { agentStatus, stopAgent } from "@/service/duel/agent/bridge";
 import {
   ChainSetting,
   DEFAULT_REPLAY_ADVANCE_MASK,
@@ -38,19 +27,28 @@ import {
   roomStore,
   trainingStore,
 } from "@/stores";
+import {
+  Button,
+  Dropdown,
+  type DropdownProps,
+  type MenuProps,
+  Select,
+  Tooltip,
+  useFeedback,
+} from "@/ui/controls";
 import { disconnectSession } from "@/ui/Match/util";
 import { IconFont } from "@/ui/Shared";
+import { LiveCaseButton } from "@/ui/Shared/Diagnostics";
 import { openReplayDecks, ReplayDecks } from "@/ui/Shared/ReplayDecks";
 import { TrainingExitButton } from "@/ui/Training/ExitButton";
 import { startTraining } from "@/ui/Training/util";
 
 import { displayActionHistory } from "../../Message";
+import { AgentMascot } from "../AgentMascot";
 import { openChatBox } from "../ChatBox";
 import { allChain, availableChain, ignoreChain, smartChain } from "../labels";
 import { PhaseControl } from "../PhaseControl";
 import styles from "./index.module.scss";
-
-const { useToken } = theme;
 
 const REPLAY_ADVANCE_EVENT = "neos:replay-advance";
 
@@ -110,11 +108,45 @@ export const FieldControls = () => {
   );
 };
 
-export const Menu = ({ toolbarRef }: { toolbarRef: Ref<HTMLDivElement> }) => {
+export const Menu = () => {
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let frame = 0;
+    const rail = toolbarRef.current?.parentElement;
+    const update = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const top = toolbarRef.current?.getBoundingClientRect().top;
+        if (top === undefined) return;
+        const style = document.documentElement.style;
+        style.setProperty("--duel-toolbar-top", `${top}px`);
+        // In portrait the rail wraps both the toolbar and any field confirmation.
+        const bounds = rail?.getBoundingClientRect();
+        const controlsTop = `${bounds?.height ? bounds.top : top}px`;
+        style.setProperty("--duel-controls-top", controlsTop);
+      });
+    };
+    const observer = new ResizeObserver(update);
+    if (toolbarRef.current) observer.observe(toolbarRef.current);
+    if (rail) observer.observe(rail);
+    const root = document.getElementById("root");
+    if (root) observer.observe(root);
+    window.addEventListener("resize", update);
+    window.visualViewport?.addEventListener("resize", update);
+    update();
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      window.removeEventListener("resize", update);
+      window.visualViewport?.removeEventListener("resize", update);
+      document.documentElement.style.removeProperty("--duel-toolbar-top");
+      document.documentElement.style.removeProperty("--duel-controls-top");
+    };
+  }, []);
   const container = getUIContainer();
   const { t: i18n } = useTranslation("Menu");
   const { t: trainingText } = useTranslation("BuildDeck");
-  const { message } = App.useApp();
+  const { message } = useFeedback();
   const navigate = useNavigate();
   const { selfType } = useSnapshot(matStore);
   const room = useSnapshot(roomStore);
@@ -148,6 +180,8 @@ export const Menu = ({ toolbarRef }: { toolbarRef: Ref<HTMLDivElement> }) => {
       className={styles["menu-container"]}
     >
       <ReplayControl />
+      {!isReplay && !watching && room.requestedAI && <AgentControl />}
+      <LiveCaseButton className={styles.caseButton} />
       {isReplay && <ReplayDecks rightClickCancelable />}
       {training && (
         <>
@@ -174,7 +208,7 @@ export const Menu = ({ toolbarRef }: { toolbarRef: Ref<HTMLDivElement> }) => {
           <TrainingExitButton />
         </>
       )}
-      <Tooltip title={i18n("History")}>
+      <Tooltip title={i18n("History")} rootClassName={styles.readerTip}>
         <Button
           aria-label={i18n("History")}
           icon={<FileSearchOutlined />}
@@ -182,7 +216,7 @@ export const Menu = ({ toolbarRef }: { toolbarRef: Ref<HTMLDivElement> }) => {
           type="text"
         />
       </Tooltip>
-      <Tooltip title={i18n("ChatRoom")}>
+      <Tooltip title={i18n("ChatRoom")} rootClassName={styles.readerTip}>
         <Button
           aria-label={i18n("ChatRoom")}
           icon={<MessageFilled />}
@@ -198,15 +232,19 @@ export const Menu = ({ toolbarRef }: { toolbarRef: Ref<HTMLDivElement> }) => {
           icon={<CloseCircleFilled />}
           type="text"
         >
-          {isReplay ? "退出回放" : "退出观战"}
+          {isReplay ? i18n("LeaveReplay") : i18n("LeaveSpectating")}
         </Button>
       ) : (
         <DropdownWithTitle
+          placement="topRight"
+          align={{ offset: [0, -8] }}
+          overlayClassName={styles.surrenderMenu}
           title={i18n("DoYouSurrunder")}
           menu={{ items: surrenderMenuItems }}
         >
           <Button
             aria-label={i18n("DoYouSurrunder")}
+            className={styles.surrender}
             data-testid="duel-surrender"
             icon={<CloseCircleFilled />}
             type="text"
@@ -214,6 +252,26 @@ export const Menu = ({ toolbarRef }: { toolbarRef: Ref<HTMLDivElement> }) => {
         </DropdownWithTitle>
       )}
     </div>
+  );
+};
+
+const AgentControl = () => {
+  const { grantId, permission } = useSnapshot(agentStatus);
+  const { t } = useTranslation("Menu");
+  useEffect(() => () => stopAgent(), []);
+  if (!permission) return null;
+  return (
+    <>
+      <AgentMascot key={grantId} />
+      <Button
+        type="primary"
+        data-testid="agent-stop"
+        onClick={() => stopAgent()}
+      >
+        {t(permission === "play" ? "AgentPlaying" : "AgentReading")} ·{" "}
+        {t("AgentStop")}
+      </Button>
+    </>
   );
 };
 
@@ -343,40 +401,7 @@ const ReplayControl: React.FC = () => {
 const DropdownWithTitle: React.FC<DropdownProps & { title?: string }> = (
   props,
 ) => {
-  const { token } = useToken();
-  const contentStyle = {
-    backgroundColor: token.colorBgElevated,
-    color: token.colorText,
-    borderRadius: token.borderRadiusLG,
-    boxShadow: token.boxShadowSecondary,
-  };
-  const menuStyle = {
-    boxShadow: "none",
-  };
-  return (
-    <Dropdown
-      {...props}
-      dropdownRender={(menu) => (
-        <div style={contentStyle}>
-          {props.title && (
-            <>
-              <Space style={{ padding: "12px 16px", fontSize: 12 }}>
-                {props.title}
-              </Space>
-              <Divider style={{ margin: 0 }} />
-            </>
-          )}
-          {cloneElement(menu as React.ReactElement, {
-            style: menuStyle,
-          })}
-        </div>
-      )}
-      arrow
-      trigger={["click"]}
-    >
-      {props.children}
-    </Dropdown>
-  );
+  return <Dropdown {...props} trigger={["click"]} />;
 };
 
 const ChainIcon: React.FC<{ chainSetting: ChainSetting }> = ({

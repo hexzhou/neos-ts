@@ -135,7 +135,7 @@ test("minimized chain prompt stays reachable after resizing the window", async (
   const effect = [0, 0, ...u32(1000002), 1, 16, 0, 0, ...u32(0)];
   await send(page, [16, 0, 1, 1, ...u32(0), ...u32(0), ...effect]);
   const dialog = page.getByRole("dialog").filter({ hasText: "是否要进行连锁" });
-  const toggle = dialog.locator(".ant-modal-close");
+  const toggle = dialog.locator(".neos-modal-close");
   await expect(dialog).toBeVisible();
   await page.setViewportSize({ width: 640, height: 450 });
   await toggle.click();
@@ -194,7 +194,7 @@ for (const forced of [false, true]) {
       ]);
       const modal = page.getByTestId("duel-select-cards-modal");
       await expect(modal).toBeVisible();
-      await expect(page.locator(".ant-modal-title:visible")).toContainText(
+      await expect(page.locator(".neos-modal-title:visible")).toContainText(
         text,
         { timeout: 2000 },
       );
@@ -788,12 +788,13 @@ test("attack declaration survives the response window and damage-step start with
     0,
     ...u32(0),
   ]);
-  await expect(page.getByTestId("duel-select-cards-modal")).toBeVisible();
+  const prompt = page.getByTestId("field-selection");
+  await expect(prompt).toHaveAttribute("data-select-is-chain", "true");
   await expect(arrow).toHaveCount(1);
   expect(await attacker.evaluate((element) => element.style.transform)).toBe(
     before,
   );
-  await page.getByTestId("duel-select-card-cancel").click();
+  await prompt.getByTestId("field-selection-cancel").click();
   await send(page, [113]);
   await expect(page.getByTestId("duel-phase-step")).toHaveText("02");
   await expect(arrow).toHaveCount(1);
@@ -1112,6 +1113,43 @@ test("zero-damage battle animates and holds the following move until return", as
   await expect(source(page, "hand")).toHaveAttribute("data-card-zone", "GRAVE");
 });
 
+test("returning a target to the deck hides the arrow but retains the declared slot until damage-step end", async ({
+  page,
+}) => {
+  await setupBattle(page);
+  const arrow = page.getByTestId("duel-attack-declaration");
+  const readAttack = () =>
+    page.evaluate(async () => {
+      const { snapshot } = await import("/scripts/yrp-comparison/neos.mjs");
+      const { attack, observations } = snapshot();
+      return { attack, indicator: observations.attackIndicator };
+    });
+  const attack = {
+    attacker: { controller: 1, zone: "MZONE", slot: 0 },
+    target: { controller: 0, zone: "MZONE", slot: 1 },
+    direct: false,
+  };
+  await send(page, declaration());
+  await send(page, [113]);
+  await expect(arrow).toHaveCount(1);
+  expect(await readAttack()).toEqual({ attack, indicator: attack });
+
+  await send(page, [50, ...u32(1000002), 0, 4, 1, 1, 0, 1, 0, 2, ...u32(0)]);
+  await expect(arrow).toHaveCount(0);
+  expect(await readAttack()).toEqual({ attack, indicator: null });
+  await send(page, [114]);
+  expect(await readAttack()).toEqual({ attack: null, indicator: null });
+
+  await send(page, [110, 0, 4, 2, 1, 0, 0, 0, 0]);
+  await expect(arrow).toHaveAttribute("data-target", "direct");
+  const direct = {
+    attacker: { controller: 0, zone: "MZONE", slot: 2 },
+    target: null,
+    direct: true,
+  };
+  expect(await readAttack()).toEqual({ attack: direct, indicator: direct });
+});
+
 test("retargeting, phase changes and leaving cards clear declarations; missing defenders do not become direct attacks", async ({
   page,
 }, info) => {
@@ -1361,6 +1399,47 @@ test("chain cards survive animation, movement and resolution until the entire ch
   expect(await page.evaluate(() => window.__sent)).toEqual([]);
 });
 
+for (const animate of [true, false]) {
+  test(`hand shuffle keeps a drawn card facing up at the same depth (animation ${animate})`, async ({
+    page,
+  }) => {
+    await setup(page, true);
+    await send(page, [
+      4,
+      0,
+      ...u32(8000),
+      ...u32(8000),
+      10,
+      0,
+      0,
+      0,
+      3,
+      0,
+      0,
+      0,
+    ]);
+    const codes = [1000001, 1000002, 1000003, 1000004, 1000005, 1000006];
+    await send(page, [90, 0, 5, ...codes.slice(0, 5).flatMap(u32)]);
+    await send(page, [90, 0, 1, ...u32(codes[5])]);
+    // 第三张牌从牌库到手牌的 z 均为 7，不能等层级变化才更新朝向。
+    const third = page.locator(
+      '[data-card-zone="HAND"][data-card-sequence="2"]',
+    );
+    await expect(third).toHaveAttribute("data-card-code", "1000003");
+    await expectFace(third, true);
+    if (!animate)
+      await page.evaluate(async () => {
+        const { settingStore } = await import(
+          "/src/stores/settingStore/index.ts"
+        );
+        settingStore.animation.enabled = false;
+      });
+    await send(page, [33, 0, 6, ...codes.reverse().flatMap(u32)]);
+    await expect(third).toHaveAttribute("data-card-code", "1000004");
+    await expectFace(third, true);
+  });
+}
+
 test("revealed hands stay face up through layout changes and hide after a shuffle", async ({
   page,
 }) => {
@@ -1426,6 +1505,43 @@ test("hand activation reveals the card without changing unknown neighboring card
   await send(page, [74]);
   await expectFace(source(page, "hand"), true);
   await expect(markers).toHaveCount(0);
+});
+
+test("live set shuffle keeps the faces hidden when animations are switched off mid-cut", async ({
+  page,
+}) => {
+  await setup(page);
+  const slots = [1, 2].map((i) => [0, 8, i, 10]);
+  for (const slot of slots)
+    await send(page, [50, ...u32(1000001), 0, 0, 0, 0, ...slot, ...u32(0)]);
+  const cards = page.locator(
+    '[data-testid="duel-card"][data-card-zone="SZONE"]',
+  );
+  const positions = () =>
+    cards.evaluateAll((els) => els.map((el) => el.style.transform));
+  const initial = await positions();
+  expect(initial).toHaveLength(2);
+  const animate = (enabled: boolean) =>
+    page.evaluate(async (enabled) => {
+      const { settingStore } = await import(
+        "/src/stores/settingStore/index.ts"
+      );
+      settingStore.saveAnimationConfig({ enabled });
+    }, enabled);
+  const shuffle = () =>
+    send(page, [36, 8, 2, ...slots.flat(), ...Array(8).fill(0)]);
+  await animate(true);
+  const moving = shuffle();
+  await expect(cards.first()).toHaveAttribute("data-card-shuffling", "true");
+  await animate(false);
+  await moving;
+  await shuffle();
+  for (const card of await cards.all()) {
+    await expect(card).toHaveAttribute("data-card-shuffling", "false");
+    await expect(card).toHaveAttribute("data-card-code", "0");
+    await expectFace(card, false);
+  }
+  expect(await positions()).toEqual(initial);
 });
 
 test("chain numbers follow the actual card and do not label a different card covering it", async ({
@@ -1563,6 +1679,297 @@ test("long chains remain scrollable and readable in a short viewport", async ({
   await page.screenshot({ path: info.outputPath("chain-cards-mobile.png") });
 });
 
+test.describe("portrait touch card choices", () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test("switches tribute candidates without covering artwork or losing the chain", async ({
+    page,
+  }) => {
+    await setup(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await activate(page, 1000002, 16);
+    await page.evaluate(async () => {
+      const { matStore } = await import("/src/stores/index.ts");
+      matStore.hint.esSelectHint = "请选择要解放的卡";
+    });
+    await send(page, [
+      15,
+      0,
+      0,
+      1,
+      1,
+      2,
+      ...u32(1000001),
+      0,
+      1,
+      0,
+      0,
+      ...u32(1000002),
+      0,
+      1,
+      1,
+      0,
+    ]);
+    const candidates = page.getByTestId("duel-select-card-option");
+    const submit = page.getByTestId("duel-select-card-submit");
+    const progress = page.getByTestId("duel-select-card-progress");
+    await expect(progress).toContainText("0 / 1");
+    await expect(submit).toBeDisabled();
+    for (const index of [0, 1]) {
+      // A visible Safari URL bar leaves a shorter portrait viewport.
+      if (index === 1) await page.setViewportSize({ width: 402, height: 714 });
+      const card = candidates.nth(index);
+      await card.tap();
+      await expect(card).toHaveAttribute("aria-pressed", "true");
+      await expect(candidates.nth(1 - index)).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      );
+      await expect(progress).toContainText("1 / 1");
+      await expect(submit).toBeEnabled();
+      const detail = page.getByTestId("duel-card-detail");
+      await expect(detail).toHaveAttribute(
+        "data-card-code",
+        String(1000001 + index),
+      );
+      await expect(detail).toBeVisible();
+      await expect
+        .poll(() =>
+          detail.evaluate(
+            (el) => el.closest(".neos-drawer-body")!.clientHeight,
+          ),
+        )
+        .toBeGreaterThanOrEqual(32);
+      const chain = page.getByTestId("duel-chain-card");
+      await expect(chain).toHaveCount(1);
+      await expect(chain).toBeInViewport();
+      const art = await card.locator("img").first().boundingBox();
+      const mark = await page
+        .getByTestId("duel-select-card-mark")
+        .boundingBox();
+      expect(mark!.y).toBeGreaterThanOrEqual(art!.y + art!.height);
+      await expect(page.getByTestId("duel-select-card-mark")).toBeInViewport();
+    }
+    for (const [width, height] of [
+      [375, 667],
+      [320, 568],
+      [412, 735],
+      [874, 274],
+      [667, 375],
+      [844, 390],
+      [390, 844],
+    ]) {
+      await page.setViewportSize({ width, height });
+      await expect(page.getByTestId("duel-select-card-mark")).toBeInViewport({
+        ratio: 0.95,
+      });
+      await expect(page.getByTestId("duel-chain-card")).toBeInViewport();
+      await expect(submit).toBeInViewport();
+      if (width > height) {
+        const detail = page.getByTestId("duel-card-detail");
+        await page.locator(".duel-inspection-detail .neos-drawer-close").tap();
+        await expect(detail).toBeHidden();
+        await page.getByTestId("duel-chain-card").tap();
+        await expect(detail).toBeVisible();
+        await expect(detail).toHaveAttribute("data-card-code", "1000002");
+        await expect(candidates.last()).toHaveAttribute("aria-pressed", "true");
+        await submit.tap({ trial: true });
+      }
+      await expect
+        .poll(() =>
+          page
+            .getByTestId("duel-card-detail")
+            .evaluate((el) => el.closest(".neos-drawer-body")!.clientHeight),
+        )
+        .toBeGreaterThanOrEqual(32);
+    }
+    await submit.tap();
+    await expect(candidates).toHaveCount(0);
+    expect(
+      await page.evaluate(() => window.__sent.map((msg) => msg.slice(-2))),
+    ).toEqual([[1, 1]]);
+  });
+
+  test("keeps both hands clear and allows scrolling, inspection and submission", async ({
+    page,
+  }) => {
+    await setup(page);
+    await page.setViewportSize({ width: 390, height: 797 });
+    await send(page, [50, ...u32(1000001), 0, 0, 0, 0, 0, 2, 0, 1, ...u32(0)]);
+    const hand = (player: number) =>
+      page.locator(
+        `[data-testid="duel-card"][data-card-zone="HAND"][data-card-controller="${player}"]`,
+      );
+    const panel = page.getByTestId("duel-chain-cards");
+    const links = page.getByTestId("duel-chain-card");
+    const selection = page.getByTestId("duel-movable-selection");
+    const submit = page.getByTestId("duel-select-card-submit");
+    const options = page.getByTestId("duel-select-card-option");
+    const progress = page.getByTestId("duel-select-card-progress");
+    const choose = (count: number) =>
+      send(page, [
+        15,
+        0,
+        0,
+        1,
+        1,
+        count,
+        ...Array.from({ length: count }, (_, i) => [
+          ...u32(1000001 + (i % 4)),
+          0,
+          1,
+          i,
+          0,
+        ]).flat(),
+      ]);
+    const expectClear = async () => {
+      await expect
+        .poll(async () => {
+          const [top, bottom, opponent, own, toolbar, life] = await Promise.all(
+            [
+              selection,
+              panel,
+              hand(1),
+              hand(0),
+              page.getByTestId("duel-toolbar"),
+              page.locator(
+                '[data-testid="duel-player-life"][data-player="me"]',
+              ),
+            ].map(async (el) =>
+              (await el.isVisible()) ? el.boundingBox() : null,
+            ),
+          );
+          return !!(
+            own &&
+            opponent &&
+            toolbar &&
+            life &&
+            (!top ||
+              (top.y >= life.y + life.height &&
+                top.y + top.height <= opponent.y)) &&
+            (!bottom ||
+              (bottom.y >= own.y + own.height &&
+                bottom.y >= life.y + life.height &&
+                (bottom.y + bottom.height <= toolbar.y ||
+                  bottom.x + bottom.width <= toolbar.x)))
+          );
+        })
+        .toBe(true);
+    };
+
+    await activate(page, 1000002, 16);
+    await expect(links).toHaveCount(1);
+    await expectClear();
+    // An inspection opened before this request cannot cover its candidates.
+    await links.first().tap();
+    const inspection = page.locator(".duel-inspection-detail");
+    await expect(inspection).toBeVisible();
+    await choose(2);
+    await expect(options).toHaveCount(2);
+    // The earlier inspection remains below our hand, clear of the new choice.
+    await expect(inspection).toBeVisible();
+    await expect
+      .poll(async () => {
+        const own = await hand(0).boundingBox();
+        const detail = await inspection
+          .locator(".neos-drawer-content")
+          .boundingBox();
+        return !!(own && detail && detail.y >= own.y + own.height);
+      })
+      .toBe(true);
+    await expectClear();
+    // Link labels may wrap without moving the hand or the toolbar.
+    const originalHand = await hand(1).boundingBox();
+    const toolbar = page.getByTestId("duel-toolbar");
+    const originalToolbar = await toolbar.boundingBox();
+    await page.evaluate(async () => {
+      const { matStore } = await import("/src/stores/index.ts");
+      matStore.chainCards[0].code = 1000006;
+    });
+    await expect(links.first()).toContainText("黑龙之艾克莉西娅");
+    await expectClear();
+    expect(await hand(1).boundingBox()).toEqual(originalHand);
+    expect(await toolbar.boundingBox()).toEqual(originalToolbar);
+    await expect(options.first()).toBeInViewport({ ratio: 1 });
+    await expect(submit).toBeInViewport({ ratio: 1 });
+    await page.evaluate(async () => {
+      const { matStore } = await import("/src/stores/index.ts");
+      matStore.chainCards[0].code = 1000002;
+    });
+    // The dock keeps readers usable while shielding surrender until minimized or submitted.
+    const toolbarHit = () =>
+      page.getByTestId("duel-surrender").evaluate((button) => {
+        const { x, y, width, height } = button.getBoundingClientRect();
+        return button.contains(
+          document.elementFromPoint(x + width / 2, y + height / 2),
+        );
+      });
+    await expect.poll(toolbarHit).toBe(false);
+    await expect(progress).toContainText("0 / 1");
+    await options.first().tap();
+    await expect(progress).toContainText("1 / 1");
+    await links.first().tap();
+    await expect(page.getByTestId("duel-card-detail")).toHaveAttribute(
+      "data-card-code",
+      "1000002",
+    );
+    await page.locator(".duel-inspection-detail .neos-drawer-close").tap();
+    await expect(options.first()).toHaveAttribute("aria-pressed", "true");
+    await submit.tap();
+    await expect(selection).toBeHidden();
+    await expectClear();
+    await expect.poll(toolbarHit).toBe(true);
+    await links.first().tap();
+    // A chain inspection outside a choice must not outrank later prompts.
+    await expect
+      .poll(() =>
+        inspection.evaluate((node) => Number(getComputedStyle(node).zIndex)),
+      )
+      .toBeLessThan(1000);
+    await page.locator(".duel-inspection-detail .neos-drawer-close").tap();
+    for (let i = 0; i < 5; i++) await activate(page, 1000003, 32);
+    await send(page, [73, 6]);
+    await send(page, [72, 5]);
+    await expect(links.last()).toContainText("已处理");
+    await expect(links.nth(4)).toContainText("处理中");
+    await choose(12);
+    await expect(options).toHaveCount(12);
+    await page.setViewportSize({ width: 320, height: 568 });
+    await expectClear();
+    await links.last().tap();
+    await expect(page.getByTestId("duel-card-name")).toContainText(
+      "连锁卡片 3",
+    );
+    await page.locator(".duel-inspection-detail .neos-drawer-close").tap();
+    await options.last().tap();
+    await expect(submit).toBeInViewport({ ratio: 1 });
+    await page.setViewportSize({ width: 844, height: 390 });
+    await expect(page.locator("html")).toHaveAttribute(
+      "data-duel-landscape",
+      "",
+    );
+    await expect(options.last()).toHaveAttribute("aria-pressed", "true");
+    await submit.tap();
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__sent.map((msg) => msg.slice(-2))),
+      )
+      .toEqual([
+        [1, 0],
+        [1, 11],
+      ]);
+    await send(page, [74]);
+    await page.setViewportSize({ width: 375, height: 667 });
+    await choose(2);
+    await expect(options).toHaveCount(2);
+    await expect(panel).toBeHidden();
+    await expectClear();
+    await options.first().tap();
+    await submit.tap();
+    await expect(selection).toBeHidden();
+  });
+});
+
 test.describe("landscape touch chain typography", () => {
   test.use({ hasTouch: true, isMobile: true });
 
@@ -1578,7 +1985,7 @@ test.describe("landscape touch chain typography", () => {
     for (const [width, height] of [
       [568, 240],
       [844, 330],
-      [1080, 480],
+      [1080, 600],
     ]) {
       await page.setViewportSize({ width, height });
       await expect(page.locator("html")).toHaveAttribute(
@@ -1618,6 +2025,12 @@ test.describe("landscape touch chain typography", () => {
       }
     }
     expect(fontSizes[0]).toBeLessThan(fontSizes[2]);
+    await page.setViewportSize({ width: 1080, height: 810 });
+    await expect(page.locator("html")).not.toHaveAttribute(
+      "data-duel-landscape",
+      "",
+    );
+    await expect(entry).toBeInViewport({ ratio: 1 });
     await page.setViewportSize({ width: 568, height: 240 });
     await entry.tap();
     await expect(page.getByTestId("duel-card-name")).toContainText(

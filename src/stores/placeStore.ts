@@ -4,16 +4,20 @@ import { proxy } from "valtio";
 import { ygopro } from "@/api";
 import { Context } from "@/container";
 
-import { registerDuelDialogReset } from "./duelDialogs";
+import type { DuelActionInitiator } from "./duelAction";
 import type { Interactivity } from "./matStore/types";
 import { type NeosStore } from "./shared";
 
 export type PlaceInteractivity =
-  | Interactivity<{
+  | (Interactivity<{
       controller: number;
       zone: ygopro.CardZone;
       sequence: number;
-    }>
+    }> & {
+      available(): boolean;
+      local(): boolean;
+      pick(initiator?: DuelActionInitiator): boolean;
+    })
   | undefined;
 
 const { MZONE, SZONE, HAND, GRAVE, REMOVED, EXTRA } = ygopro.CardZone;
@@ -60,9 +64,7 @@ const initialState = {
 };
 
 export class PlaceStore implements NeosStore {
-  // null 表示没有选区请求；没有专用文案的请求显示通用选区说明。
-  selectionHint: string | null = null;
-  cancelPlacePlayer: number | null = null;
+  cancelPlacement?: (initiator?: DuelActionInitiator) => boolean;
   selectPlaceRequiredCount = 1;
   selectPlaceResponses: {
     controller: number;
@@ -88,11 +90,7 @@ export class PlaceStore implements NeosStore {
       context.matStore.isMe(location.controller) ? "me" : "op"
     ][location.sequence];
   }
-  endPlaceSelection() {
-    this.selectionHint = null;
-    this.cancelPlacePlayer = null;
-    this.selectPlaceRequiredCount = 1;
-    this.selectPlaceResponses = [];
+  clearAllInteractivity() {
     (["me", "op"] as const).forEach((who) => {
       ([MZONE, SZONE] as const).forEach((where) => {
         this.inner[where][who].forEach(
@@ -101,29 +99,10 @@ export class PlaceStore implements NeosStore {
       });
     });
   }
-  pushPlaceResponse(response: {
-    controller: number;
-    zone: ygopro.CardZone;
-    sequence: number;
-  }) {
-    const exists = this.selectPlaceResponses.some(
-      (item) =>
-        (item.controller === response.controller &&
-          item.zone === response.zone &&
-          item.sequence === response.sequence) ||
-        (item.zone === MZONE &&
-          response.zone === MZONE &&
-          item.controller !== response.controller &&
-          item.sequence >= 5 &&
-          response.sequence >= 5 &&
-          item.sequence + response.sequence === 11),
-    );
-    if (
-      !exists &&
-      this.selectPlaceResponses.length < this.selectPlaceRequiredCount
-    ) {
-      this.selectPlaceResponses.push(response);
-    }
+  startPlaceSelection(requiredCount: number) {
+    this.cancelPlacement = undefined;
+    this.selectPlaceRequiredCount = Math.max(requiredCount, 1);
+    this.selectPlaceResponses = [];
   }
   reset(): void {
     const resetObj = cloneDeep(initialState);
@@ -131,9 +110,8 @@ export class PlaceStore implements NeosStore {
       // @ts-ignore
       this.inner[key] = resetObj[key];
     });
-    this.endPlaceSelection();
+    this.startPlaceSelection(1);
   }
 }
 
 export const placeStore = proxy(new PlaceStore());
-registerDuelDialogReset(() => placeStore.endPlaceSelection());

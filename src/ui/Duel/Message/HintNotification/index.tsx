@@ -1,23 +1,19 @@
-import { InfoCircleFilled, MessageOutlined } from "@ant-design/icons";
-import { message, notification } from "antd";
-import React, { useEffect, useRef } from "react";
-import { useTranslation } from "react-i18next";
+import { LoadingOutlined, MessageOutlined } from "@ant-design/icons";
+import React, { useEffect } from "react";
 import { useSnapshot } from "valtio";
 
 import { fetchStrings, Region } from "@/api";
 import { useConfig } from "@/config";
-import { HandResult, matStore, placeStore } from "@/stores";
+import { HandResult, matStore } from "@/stores";
 import { registerDuelDialogReset } from "@/stores/duelDialogs";
+import { useNotices } from "@/ui/controls";
 import { useChat } from "@/ui/Shared";
 
 import styles from "./index.module.scss";
 
 const NeosConfig = useConfig();
 
-let globalMsgApi: ReturnType<typeof message.useMessage>[0] | undefined;
 export const HintNotification = () => {
-  const { selectionHint } = useSnapshot(placeStore);
-  const { t } = useTranslation("Menu");
   const matSnap = useSnapshot(matStore);
   const hintState = matSnap.hint;
   const toss = matSnap.tossResult;
@@ -25,25 +21,11 @@ export const HintNotification = () => {
   const error = matSnap.error;
 
   const { dialogs } = useChat(true);
-  const host = useRef<HTMLDivElement>(null);
-  const getContainer = () => host.current ?? document.body;
-  const [msgApi, msgContextHolder] = message.useMessage({
-    getContainer,
-    maxCount: NeosConfig.ui.hint.maxCount,
-  });
-  const [notiApi, notiContextHolder] = notification.useNotification({
-    stack: false,
-    getContainer,
-    maxCount: NeosConfig.ui.hint.maxCount,
-  });
-
-  globalMsgApi = msgApi;
+  const [msgApi, msgContextHolder] = useNotices(NeosConfig.ui.hint.maxCount);
+  const [notiApi, notiContextHolder] = useNotices(NeosConfig.ui.hint.maxCount);
   useEffect(
     () =>
       registerDuelDialogReset(() => {
-        clearTimeout(destoryTimer);
-        destoryTimer = undefined;
-        isWaiting = false;
         msgApi.destroy();
         notiApi.destroy();
       }),
@@ -98,54 +80,21 @@ export const HintNotification = () => {
 
   return (
     <>
-      <div className={styles.feedback}>
-        {selectionHint !== null && (
+      <div className={`duel-notices ${styles.notices}`}>
+        {matSnap.waitingForPlayer && (
           <div
-            className={styles.placeHint}
+            className={styles.waiting}
             role="status"
-            data-testid="duel-place-hint"
+            data-testid="duel-waiting"
           >
-            <InfoCircleFilled aria-hidden />
-            <span>
-              {selectionHint && selectionHint !== "?"
-                ? selectionHint
-                : t("SelectZone")}
-            </span>
+            <LoadingOutlined aria-hidden /> {fetchStrings(Region.System, 1390)}
           </div>
         )}
-        <div className={styles.notices} ref={host} />
+        {msgContextHolder}
+        {notiContextHolder}
       </div>
-      {msgContextHolder}
-      {notiContextHolder}
     </>
   );
-};
-
-// 防抖的waiting msg
-let isWaiting = false;
-let destoryTimer: NodeJS.Timeout | undefined;
-const waitingKey = "waiting";
-export const showWaiting = (open: boolean) => {
-  if (open) {
-    if (!isWaiting) {
-      globalMsgApi?.open({
-        type: "loading",
-        content: fetchStrings(Region.System, 1390),
-        key: waitingKey,
-        duration: 0,
-      });
-      clearTimeout(destoryTimer);
-      isWaiting = true;
-      destoryTimer = undefined;
-    }
-  } else {
-    if (!destoryTimer) {
-      destoryTimer = setTimeout(() => {
-        globalMsgApi?.destroy(waitingKey);
-        isWaiting = false;
-      }, 1000);
-    }
-  }
 };
 
 // TODO: I18n

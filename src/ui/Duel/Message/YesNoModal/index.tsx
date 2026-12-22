@@ -1,67 +1,45 @@
-import { Button } from "antd";
 import React from "react";
-import { proxy, useSnapshot } from "valtio";
+import { useSnapshot } from "valtio";
 
-import { sendSelectEffectYnResponse } from "@/api";
-import { getUIContainer } from "@/container/compat";
-import { matStore } from "@/stores";
-import { DuelChoice } from "@/stores/duelChoice";
+import { yesNoState } from "@/service/duel/decisions";
+import { Button } from "@/ui/controls";
 import { YgoCard } from "@/ui/Shared";
 
+import { useDecisionPriority } from "../../useDecisionPriority";
 import { NeosModal } from "../NeosModal";
 import styles from "./index.module.scss";
 
-interface YesNoModalProps {
-  isOpen: boolean;
-  msg: string;
-  code: number;
-  confirmOnly: boolean;
-  requestId: number;
-}
-const defaultProps = {
-  isOpen: false,
-  msg: "",
-  code: 0,
-  confirmOnly: false,
-  requestId: 0,
-};
-
-const localStore = proxy<YesNoModalProps>({ ...defaultProps });
-
 export const YesNoModal: React.FC = () => {
-  const { isOpen, msg, code, confirmOnly, requestId } = useSnapshot(localStore);
-  const hint = useSnapshot(matStore.hint);
-
-  const preHintMsg = hint?.esHint || "";
-  const submit = (yes: boolean) => {
-    // eslint-disable-next-line valtio/state-snapshot-rule -- 旧事件必须携带原请求编号。
-    choice.submit(yes, requestId);
-  };
-
+  const { request, msg, code, confirmOnly } = useSnapshot(yesNoState);
+  useDecisionPriority(request?.id);
+  const submit = request?.submit;
   return (
     <NeosModal
       movable
-      title={[preHintMsg, msg].filter(Boolean).join(" ")}
-      open={isOpen}
-      onRightClickCancel={confirmOnly ? undefined : () => submit(false)}
-      width="min(460px, calc(100vw - 24px))"
+      dock
+      showEmblem={false}
+      flush={code <= 0}
+      className={styles.question}
+      title={msg}
+      open={!!request}
+      onRightClickCancel={confirmOnly ? undefined : () => submit?.(false)}
+      width={"25rem"}
       afterClose={() => {
-        if (localStore.isOpen) return;
-        localStore.msg = "";
-        localStore.code = 0;
-        matStore.hint.esHint = undefined;
+        if (yesNoState.request) return;
+        yesNoState.msg = "";
+        yesNoState.code = 0;
       }}
       footer={
         <>
           {!confirmOnly && (
-            <Button data-testid="duel-yesno-no" onClick={() => submit(false)}>
+            <Button data-testid="duel-yesno-no" onClick={() => submit?.(false)}>
               取消
             </Button>
           )}
           <Button
             data-testid="duel-yesno-yes"
             type="primary"
-            onClick={() => submit(true)}
+            onClick={() => submit?.(true)}
           >
             确认
           </Button>
@@ -83,26 +61,4 @@ export const YesNoModal: React.FC = () => {
   );
 };
 
-const choice = new DuelChoice<boolean>(() => {
-  localStore.isOpen = false;
-  // 退出动画期间保留标题，动画结束后再清理消息。
-});
-
-export const displayYesNoModal = async (
-  msg: string,
-  confirmOnly = false,
-  code = 0,
-) => {
-  const conn = getUIContainer().conn;
-  const request = choice.open({
-    eligible: () => getUIContainer().conn === conn,
-    respond: (yes) => confirmOnly || sendSelectEffectYnResponse(conn, yes),
-  });
-  if (!request) return false;
-  localStore.msg = msg;
-  localStore.code = code;
-  localStore.confirmOnly = confirmOnly;
-  localStore.requestId = request.id;
-  localStore.isOpen = true;
-  return (await request.result) ?? false;
-};
+export { displayYesNoModal } from "@/service/duel/decisions";

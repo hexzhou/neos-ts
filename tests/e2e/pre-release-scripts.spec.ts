@@ -17,7 +17,11 @@ test.beforeAll(async () => {
   });
 });
 
-async function initialize(page: Page, version = () => "1791556715") {
+async function initialize(
+  page: Page,
+  version = () => "1791556715",
+  scripts = fixture.resources.scripts[0],
+) {
   const versionChecks: string[] = [];
   await page.route(versionPattern, (route) => {
     versionChecks.push(route.request().url());
@@ -44,10 +48,9 @@ async function initialize(page: Page, version = () => "1791556715") {
   await page.route("**/api/mdpro3/deck/list?*", (route) =>
     route.fulfill({ json: { code: 0, data: { total: 0, records: [] } } }),
   );
-  await page.route("**/script-zip/script.zip", (route) => {
-    expect(route.request().headers().range).toBe("bytes=0-4999999");
-    return route.fulfill({ body: Buffer.from(fixture.resources.scripts[0]) });
-  });
+  await page.route("**/script-zip/script.zip", (route) =>
+    route.fulfill({ body: Buffer.from(scripts) }),
+  );
   await page.goto("/match");
   await page.evaluate(async () => {
     await (await import("/src/ui/Layout/utils.ts")).initializeApp();
@@ -119,7 +122,27 @@ test("browsing, deck extraction and normal replays do not download prerelease Lu
   expect(versionChecks).toHaveLength(1); // 页面初始化检查卡库版本。
 });
 
-test("loads an override, a Lua dependency and a generated card on demand, then reuses IndexedDB", async ({
+test("uses the competitive bundle even when a card also appears in the prerelease database", async ({
+  page,
+}) => {
+  const downloads: string[] = [];
+  await page.route(scriptPattern, (route) => {
+    downloads.push(route.request().url());
+    return route.fulfill({ status: 404 });
+  });
+  const versionChecks = await initialize(
+    page,
+    undefined,
+    fixture.reference.scripts[0],
+  );
+  const result = await render(page);
+  expect(result.error).toBe("");
+  expect(result.lpUpdates).toContainEqual({ player: 1, lp: 7999 });
+  expect(downloads.filter((url) => url.includes("c10000000"))).toEqual([]);
+  expect(versionChecks).toHaveLength(1);
+});
+
+test("loads a missing script, a Lua dependency and a generated card on demand, then reuses IndexedDB", async ({
   page,
 }) => {
   const downloads: string[] = [];

@@ -1,19 +1,30 @@
 import type { Container } from "@/container";
+import { duelSelection, openCardSelection } from "@/stores/duelSelection";
+import { resetFieldPrompt } from "@/stores/fieldCards";
 import {
-  canSelectOnField,
   displayFieldSelection,
   type FieldSelectionOptions,
 } from "@/stores/fieldSelection";
-import { displaySelectActionsModal } from "@/ui/Duel/Message/SelectActionsModal";
-import { clearSelectInfo } from "@/ui/Duel/utils";
+
+import type { Offer } from "./agent/bridge";
+import { offerSelection } from "./agent/selection";
 
 export async function selectCards(
   container: Container,
   options: FieldSelectionOptions,
+  offer?: Offer,
 ) {
-  if (container.conn.cancelled || container.conn.isClosed()) return;
-  clearSelectInfo();
-  if (canSelectOnField(container, options))
-    await displayFieldSelection(container, options);
-  else await displaySelectActionsModal({ ...options, selecteds: [] });
+  if (
+    container.conn.cancelled ||
+    container.conn.isClosed() ||
+    (offer && !offer.current())
+  )
+    return;
+  resetFieldPrompt();
+  duelSelection.reset();
+  const result =
+    displayFieldSelection(container, options) ??
+    openCardSelection(container, options);
+  if (offer) offerSelection(container, offer, result);
+  await result;
 }

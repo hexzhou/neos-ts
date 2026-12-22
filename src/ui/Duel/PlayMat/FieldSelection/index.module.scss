@@ -1,3 +1,6 @@
+@use "/src/styles/glass";
+@use "/src/styles/utils.scss";
+
 .bar {
   position: fixed;
   z-index: 950;
@@ -12,25 +15,43 @@
   max-width: 85vw;
   width: max-content;
   padding: 10px 16px;
-  border: 1px solid #a5b4ae;
-  background: #f6f8f2;
-  color: #1b2b32;
-  box-shadow: inset 4px 0 #dfea53;
-  border-radius: 2px;
+  @include glass.pane(15px, 10px, var(--field-glass));
+  color: var(--ink-light);
+  border-inline-start: 3px solid var(--gold);
   > span:first-child {
     max-width: 45vw;
-    max-height: 24dvh;
-    overflow-y: auto;
-    overflow-wrap: anywhere;
   }
 }
 
 :global(html[data-duel-landscape]) {
+  // A keyboard can leave less height than the minimum rows combined.
+  // Keep the toolbar in view and let the player scroll to a lower link.
+  :global(.duel-right-rail):has(> .bar) {
+    overflow-y: auto;
+    scroll-padding-bottom: 48px;
+    > :global(.duel-chain-panel) {
+      min-height: 72px;
+    }
+    > :last-child {
+      position: sticky;
+      bottom: 0;
+      right: auto;
+    }
+  }
   .bar {
     position: static;
     transform: none;
     width: 100%;
     max-width: none;
+    // Leave a scrollable link and the toolbar reachable even with a long effect.
+    min-height: 64px;
+    max-height: calc(
+      var(--duel-surface-height) - 130px - var(--duel-notice-space)
+    );
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+    flex-shrink: 0;
+    align-content: flex-start;
     gap: 4px;
     padding: 6px;
     font-size: var(--duel-ui-text);
@@ -41,6 +62,86 @@
       overflow-y: auto;
       overflow-wrap: anywhere;
       overscroll-behavior: contain;
+    }
+  }
+}
+
+.choices {
+  display: flex;
+  gap: 6px;
+  max-width: min(100%, 55vw);
+  overflow: auto;
+  > button {
+    flex: 0 0 auto;
+    white-space: normal;
+    height: auto;
+    max-width: min(24rem, 100%);
+  }
+}
+
+@include utils.portrait-duel-phone {
+  // A field action and the toolbar can use the entire lower strip. Put
+  // incoming notices in the upper strip without displacing the submit button.
+  :global(body):has(.bar) {
+    :global(.duel-right-rail .duel-notices) {
+      position: fixed;
+      inset: auto 8px
+        calc(100dvh - var(--duel-hand-gap) - var(--duel-board-offset-y));
+      width: auto;
+    }
+    &:has(
+        :global(.duel-notices)
+          :is(
+            :global(.neos-notification-notice),
+            :global(.neos-message-notice),
+            [role="status"]
+          )
+      )
+      :global(.duel-inspection-detail) {
+      bottom: calc(50% - var(--duel-board-offset-y) + var(--hand-edge) + 38px);
+    }
+  }
+
+  .bar {
+    position: static;
+    transform: none;
+    width: 100%;
+    max-width: none;
+    // Keep progress and actions anchored while instructions scroll.
+    flex-wrap: nowrap;
+    height: clamp(
+      44px,
+      calc(var(--duel-lower-space) - var(--duel-tools-height) - 4px),
+      96px
+    );
+    min-height: 44px;
+    overflow-wrap: anywhere;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 3px 6px;
+    gap: 5px;
+    margin-bottom: 4px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    > button {
+      flex: none;
+    }
+    > span:first-child,
+    .effect,
+    .choices {
+      flex: 1 1 0;
+      min-width: 0;
+      max-width: none;
+      max-height: 100%;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+    > span:empty {
+      display: none;
+    }
+    .choices > button {
+      max-width: none;
+      white-space: nowrap;
     }
   }
 }

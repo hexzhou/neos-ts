@@ -336,6 +336,20 @@ test("preserves server hand values and unknown input", () => {
   }
 });
 
+test("uses all 20 UTF-16 code units of the join password field", () => {
+  const fullPassword = "房".repeat(18) + "🃏";
+  for (const passwd of [fullPassword, fullPassword + "尾"]) {
+    const frame = Buffer.from(
+      encodeCtos({
+        msg: "ctos_join_game",
+        ctos_join_game: { version: 0x1352, gameid: 17, passwd },
+      }),
+    );
+    assert.equal(frame.readUInt16LE(0), 49);
+    assert.deepEqual(frame.subarray(11), Buffer.from(fullPassword, "utf16le"));
+  }
+});
+
 test("preserves handshake and player response frames from d7eb250d", () => {
   const samples = [
     [
@@ -770,6 +784,37 @@ for (const family of ["CTOS", "STOC", "MSG"]) {
   );
 }
 
+test("same-slot deck moves keep the hidden code on the wire", () => {
+  const { move } = game(
+    Buffer.from("32000000000001140a0001140a40000000", "hex"),
+  );
+  assert.equal(move.code, 0);
+  assert.deepEqual(move.from, move.to);
+  assert.equal(move.to.zone, ygopro.CardZone.DECK);
+  assert.equal(move.to.sequence, 20);
+  assert.equal(move.to.position, ygopro.CardPosition.FACEDOWN);
+});
+
+test("a deck-top confirmation follows a known same-slot move", () => {
+  const frames = splitCoreMessages(
+    Buffer.from(
+      "321e606b020001190a0001190a400000001e00011e606b02000119",
+      "hex",
+    ),
+  );
+  assert.equal(frames.length, 2);
+  const { move } = game(frames[0]);
+  const { confirm_cards } = game(frames[1]);
+  assert.equal(move.code, 40591390);
+  assert.deepEqual(move.from, move.to);
+  assert.equal(move.to.zone, ygopro.CardZone.DECK);
+  assert.equal(move.to.position, ygopro.CardPosition.FACEDOWN);
+  assert.equal(move.to.sequence, 25);
+  assert.equal(confirm_cards.is_decktop, true);
+  assert.equal(confirm_cards.cards[0].code, move.code);
+  assert.equal(confirm_cards.cards[0].sequence, move.to.sequence);
+});
+
 test("reads optional places, debug messages, tag counts, chain links and both extra monster zones", () => {
   const decode = (hex: string) =>
     game(Buffer.from(hex.replaceAll(" ", ""), "hex"));
@@ -887,6 +932,17 @@ test("reads optional places, debug messages, tag counts, chain links and both ex
   );
   assert.equal(requiresCoreResponse(132), true);
   assert.equal(requiresCoreResponse(133), false);
+});
+
+test("distinguishes an explicit empty equip address from an omitted query field", () => {
+  const action = (hex: string) =>
+    game(Buffer.from(hex.replaceAll(" ", ""), "hex")).update_data.actions[0];
+  const empty = action("06 00 10 0c000000 00400000 00000000");
+  assert.equal(empty.queryFlags, wire.OcgcoreCommonConstants.QUERY_EQUIP_CARD);
+  assert.equal(empty.equip_card, undefined);
+  const partial = action("07 00 10 00 0c000000 01000000 2a000000");
+  assert.equal(partial.queryFlags, wire.OcgcoreCommonConstants.QUERY_CODE);
+  assert.equal(partial.equip_card, undefined);
 });
 
 test("encodes host-only CTOS messages, bounded chat, and unsigned room errors", () => {

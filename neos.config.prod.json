@@ -27,14 +27,9 @@
       "port": "1408"
     }
   ],
+  "diagnosticsUrl": "https://neos-diagnostics.moecube.com:444/v1/events",
   "assetsPath": "/neos-assets",
   "cdnProxyPath": "/cdn",
-  "localReplay": {
-    "scripts": [
-      "https://sapi.moecube.com:444/cdn/koishipro/script-zip/script.zip",
-      "https://cdntx.moecube.com/koishipro/script-zip/script.zip"
-    ]
-  },
   "releaseResource": {
     "img": "https://sapi.moecube.com:444/cdn/images/ygopro-images-zh-CN",
     "cdb": "https://sapi.moecube.com:444/cdn/ygopro-database/zh-CN/cards.cdb",
@@ -58,7 +53,7 @@
   "athleticWatchUrl": "wss://tiramisu.moecube.com:8923",
   "entertainWatchUrl": "wss://tiramisu.moecube.com:7923",
   "userApi": "https://sapi.moecube.com:444/accounts/users/{username}.json",
-  "mdproServer": "https://zgai.tech:38443",
+  "mdproServer": "https://rarnu.xyz:38443",
   "startDelay": 1000,
   "ui": {
     "hint": {

@@ -1,9 +1,15 @@
 import { get, set, update } from "idb-keyval";
+import { v4 as uuid } from "uuid";
 
 import { fetchCdnResource, headCdnResource } from "./cdnProxy";
-import { identityContentLength, ResourceHttpError } from "./pfetch";
+import {
+  identityContentLength,
+  ResourceHttpError,
+  ResourceVersionError,
+} from "./pfetch";
 
 interface ResourceMetadata {
+  url?: string;
   version?: string;
   etag?: string;
   lastModified?: string;
@@ -25,12 +31,27 @@ const pendingDownloads = new Map<string, PendingDownload>();
 /** 校验依赖未就绪，不能据此判断文件损坏。 */
 export class ValidationDeferredError extends Error {}
 
+export type CardDatabase = "release" | "prerelease";
+
+export class DatabaseVersionError extends ResourceVersionError {
+  readonly kind: `cdb_${CardDatabase}_${ResourceVersionError["field"]}`;
+
+  constructor(database: CardDatabase, mismatch: ResourceVersionError) {
+    super(mismatch.field);
+    this.name = "DatabaseVersionError";
+    this.kind = `cdb_${database}_${mismatch.field}`;
+  }
+}
+
 interface CachedBinaryOptions {
+  /** 所有构建共用一个脚本缓存位，只能用相同 URL 的内容。 */
+  cacheSlot?: "replay-scripts";
   signal?: AbortSignal;
+  database?: CardDatabase;
   progress?: (progress: number) => void;
   validate?: (
     bytes: ArrayBuffer,
-    source: "cache" | "download",
+    source: "cache" | "download" | "recovery",
   ) => void | Promise<void>;
   chunkSize?: number;
   staleWhileRevalidate?: boolean;
@@ -90,6 +111,7 @@ async function renew(
     if (
       !current?.bytes ||
       current.savedAt !== stale.savedAt ||
+      current.url !== stale.url ||
       current.version !== stale.version ||
       current.etag !== stale.etag ||
       current.lastModified !== stale.lastModified
@@ -147,10 +169,15 @@ export async function cachedBinary(
   url: string,
   options: CachedBinaryOptions = {},
 ): Promise<ArrayBuffer | null> {
-  const { signal, version, chunkSize, validate, progress } = options;
+  const { signal, version, chunkSize, validate, progress, database } = options;
   assertNotAborted(signal);
-  const key = "neos-replay-resource-v1:" + url;
-  const downloadKey = JSON.stringify([key, version]);
+  const key = `neos-replay-resource-v1:${options.cacheSlot ?? url}`;
+  const downloadKey = JSON.stringify([
+    key,
+    options.cacheSlot ? url : "",
+    version,
+  ]);
+  const slotMeta = options.cacheSlot ? { url } : {};
   if (pendingDownloads.has(downloadKey)) {
     const bytes = await retryPendingDownload(key, downloadKey, options);
     if (bytes) {
@@ -162,6 +189,7 @@ export async function cachedBinary(
   let cached: CachedResource | undefined;
   try {
     cached = await get<CachedResource>(key);
+    if (options.cacheSlot && cached?.url !== url) cached = undefined;
     if (cached?.bytes === null && !options.allowNotFound) cached = undefined;
     if (cached?.bytes) await validate?.(cached.bytes, "cache");
   } catch (error) {
@@ -186,7 +214,7 @@ export async function cachedBinary(
   ) => {
     let requestUrl = url;
     if (version !== undefined) {
-      const versioned = new URL(url, globalThis.location.href);
+      const versioned = new URL(url, globalThis.location?.href);
       versioned.searchParams.set("v", version);
       requestUrl = versioned.href;
     }
@@ -200,21 +228,75 @@ export async function cachedBinary(
         return stale.bytes;
       }
     }
-    const response = await fetchCdnResource(requestUrl, {
-      chunkSize,
-      init: {
-        signal: requestSignal,
-        cache: stale || version !== undefined ? "no-cache" : undefined,
-      },
-      progressCallback: report,
-    });
+    const cacheMode: RequestCache | undefined = database
+      ? "no-store"
+      : stale || version !== undefined
+      ? "no-cache"
+      : undefined;
+    const init: RequestInit = {
+      signal: requestSignal,
+      // WebKit 可分别缓存版本不一致的 206 响应。卡库只复用 IndexedDB 中的完整文件。
+      cache: cacheMode,
+    };
+    let response: Response;
+    let source: "download" | "recovery" = "download";
+    try {
+      response = await fetchCdnResource(requestUrl, {
+        chunkSize,
+        init,
+        progressCallback: report,
+      });
+    } catch (error) {
+      if (
+        database !== "release" ||
+        !validate ||
+        !(error instanceof ResourceVersionError) ||
+        requestSignal?.aborted
+      )
+        throw error;
+
+      // 原地址可能持续返回冲突的分段。只尝试一次新地址整包，不复用分段，不改变缓存键。
+      const fresh = new URL(requestUrl, globalThis.location?.href);
+      fresh.searchParams.append("retry", uuid());
+      try {
+        const full = await fetchCdnResource(fresh.href, { init });
+        if (full.status !== 200 || full.headers.has("content-range"))
+          throw new Error("卡片数据库下载不完整，请重试");
+        const recovered = await full.arrayBuffer();
+        if (!recovered.byteLength)
+          throw new Error("卡片数据库内容为空，请重试");
+        const download = {
+          ...slotMeta,
+          bytes: recovered,
+          version,
+          ...validators(full.headers),
+        };
+        await validate(recovered, "recovery");
+        assertNotAborted(requestSignal);
+        await save(key, { ...download, savedAt: Date.now() });
+        report?.(1);
+        return recovered;
+      } catch (failure) {
+        if (requestSignal?.aborted) {
+          assertNotAborted(requestSignal);
+        }
+        if (failure instanceof ValidationDeferredError) throw failure;
+        // 保留最初冲突的字段，供初始化失败诊断使用。
+        throw error;
+      }
+    }
     // 正常分段已经合并为 200，代理即使配置了分段大小也只应返回完整文件。
     if (response.status === 206 || response.headers.has("content-range"))
       throw new Error("资源响应不完整，请重试");
     const bytes = await response.arrayBuffer();
-    const download = { bytes, version, ...validators(response.headers) };
+    const download = {
+      ...slotMeta,
+      bytes,
+      version,
+      ...validators(response.headers),
+    };
     try {
-      await validate?.(bytes, "download");
+      await validate?.(bytes, source);
     } catch (error) {
       assertNotAborted(requestSignal);
       if (error instanceof ValidationDeferredError)
@@ -252,10 +334,17 @@ export async function cachedBinary(
       error.status === 404
     ) {
       if (cached?.bytes) return cached.bytes;
-      await save(key, { bytes: null, savedAt: Date.now(), version });
+      await save(key, {
+        ...slotMeta,
+        bytes: null,
+        savedAt: Date.now(),
+        version,
+      });
       return null;
     }
     if (cached) return cached.bytes;
+    if (database && error instanceof ResourceVersionError)
+      throw new DatabaseVersionError(database, error);
     throw error;
   }
 }

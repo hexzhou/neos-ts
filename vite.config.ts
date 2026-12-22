@@ -1,4 +1,5 @@
-import { defineConfig } from "vite";
+import { randomUUID } from "node:crypto";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import svgr from "vite-plugin-svgr";
 import ydkLoader from "vite-ydk-loader";
@@ -6,16 +7,86 @@ import tsconfigPaths from "vite-tsconfig-paths";
 import sassDts from "vite-plugin-sass-dts";
 import path from "path";
 import arraybuffer from "vite-plugin-arraybuffer";
+import { latestScripts } from "./scripts/mycard-replay-scripts.mjs";
+
+// Register the emitted manifest before distributing this exact browser build.
+const release = "neos-" + randomUUID();
+function replayScripts(): Plugin {
+  let bundle: Awaited<ReturnType<typeof latestScripts>> | undefined;
+  let fileName: string;
+  return {
+    name: "mycard-replay-scripts",
+    async config(_, { command }) {
+      if (command === "build") bundle = await latestScripts();
+      fileName =
+        "assets/" + (bundle?.hash ?? release) + "/script-zip/script.zip";
+      return {
+        define: {
+          "import.meta.env.NEOS_REPLAY_SCRIPT": JSON.stringify(fileName),
+        },
+      };
+    },
+    generateBundle() {
+      if (bundle)
+        this.emitFile({ type: "asset", fileName, source: bundle.source });
+    },
+    configureServer(server) {
+      // Keep server startup and diagnostic runs independent of remote resources.
+      let pending: ReturnType<typeof latestScripts> | undefined;
+      server.middlewares.use(
+        server.config.base + fileName,
+        async (_req, res, next) => {
+          try {
+            pending ??= latestScripts();
+            const { source } = await pending;
+            res.setHeader("Content-Type", "application/zip");
+            res.setHeader("Content-Length", source.length);
+            res.end(source);
+          } catch (error) {
+            pending = undefined;
+            next(error);
+          }
+        },
+      );
+    },
+  };
+}
 
 // https://vitejs.dev/config/
 export default defineConfig({
   // 开发服务器和构建使用同一份子模块资源，保持场地图 URL 与现有部署兼容。
+  define: {
+    "import.meta.env.NEOS_DIAGNOSTICS_RELEASE": JSON.stringify(release),
+  },
   publicDir: path.resolve(__dirname, "./neos-filed/artwork/public"),
   // 录像演算也通过资源代理加载脚本，需要解析共享模块中的 @/config。
   worker: { format: "es", plugins: [tsconfigPaths()] },
-  // Worker 按需加载内核，提前预打包可避免首次播放时触发整页刷新。
-  optimizeDeps: { include: ["koishipro-core.js"] },
+  // 只从主入口扫描预打包依赖，避免误扫本地忽略目录下的旧 HTML 预览页导致开发服重载。
+  optimizeDeps: { entries: ["index.html"], include: ["koishipro-core.js"] },
   plugins: [
+    replayScripts(),
+    {
+      name: "home-screen-manifest",
+      // The manifest's start URL and scope resolve against the player origin, even in CDN builds.
+      transformIndexHtml() {
+        return [
+          {
+            tag: "link",
+            attrs: { rel: "manifest", href: "/neos-assets/manifest.json" },
+          },
+        ];
+      },
+    },
+    {
+      name: "diagnostics-release",
+      generateBundle() {
+        this.emitFile({
+          type: "asset",
+          fileName: "diagnostics-release.json",
+          source: JSON.stringify({ release }),
+        });
+      },
+    },
     react(),
     svgr(),
     ydkLoader(),

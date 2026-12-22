@@ -1,10 +1,20 @@
+@use "/src/styles/utils.scss";
+
 .desc {
   line-height: 1.6;
-  font-size: var(--duel-ui-text, 14px);
-  overflow-wrap: anywhere;
+  font-size: 0.875rem;
 
   .maro-item {
     display: flex;
-    gap: 8px;
+    gap: 0.5rem;
   }
+}
+
+@include utils.portrait-duel-phone {
+  .desc { font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+}
+
+:global(html[data-duel-landscape]) .desc {
+  font-size: max(12px, var(--duel-ui-text));
+  line-height: 1.5;
 }

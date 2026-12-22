@@ -3,8 +3,11 @@ import { Container } from "@/container";
 import { AudioActionType, playEffect } from "@/infra/audio";
 import { type CardType, replayStore } from "@/stores";
 import { registerDuelDialogReset } from "@/stores/duelDialogs";
-import { displayConfirmCardsModal } from "@/ui/Duel/Message/ConfirmCardsModal";
 import { callCardConfirm } from "@/ui/Duel/PlayMat/Card";
+
+import { offerFor } from "./agent/bridge";
+import { displayConfirmCardsModal } from "./decisions";
+import { retireRequest } from "./request";
 
 export default async (
   container: Container,
@@ -43,8 +46,10 @@ export default async (
       continue;
     }
     if (card.code !== 0) {
+      if (target.location.zone === ygopro.CardZone.HAND)
+        target.handCode = card.code;
       target.code = card.code;
-      target.meta = fetchCard(card.code);
+      if (target.meta.id !== card.code) target.meta = fetchCard(card.code);
     }
     targets.push(target);
     context.historyStore.putConfirmed(context, target.meta.id, target.location);
@@ -69,7 +74,12 @@ export default async (
     ) {
       playEffect(AudioActionType.SOUND_REVEAL);
       // 只等待本地确认，不向服务器发送选卡响应。
-      await displayConfirmCardsModal(targets);
+      retireRequest(container);
+      await displayConfirmCardsModal(
+        targets,
+        offerFor(container),
+        confirmCards.cards.map((card) => card.code),
+      );
     } else {
       // 同一牌堆的卡片逐张展示，上一张收回后再展示下一张，避免重叠遮挡。
       for (const target of targets) {

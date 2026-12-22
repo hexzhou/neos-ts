@@ -5,6 +5,8 @@ import {
   LoadingOutlined,
   UserOutlined,
 } from "@ant-design/icons";
+
+import { LiveCaseButton } from "@/ui/Shared/Diagnostics";
 import HandType = ygopro.HandType;
 import {
   sendHandResult,
@@ -19,9 +21,8 @@ import {
 } from "@/api";
 import PlayerState = ygopro.StocHsPlayerChange.State;
 import SelfType = ygopro.StocTypeChange.SelfType;
-import { App, Avatar, Button, Skeleton, Space, Typography } from "antd";
 import classNames from "classnames";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { LoaderFunction, useNavigate } from "react-router-dom";
 import { useSnapshot } from "valtio";
@@ -39,6 +40,8 @@ import {
   trainingStore,
 } from "@/stores";
 import { deckLibraryStore } from "@/stores/deckLibraryStore";
+import { bindRoomControls } from "@/ui/Agent/room";
+import { Avatar, Button, Space, useFeedback } from "@/ui/controls";
 import { matchStore } from "@/ui/Match/MatchModal";
 import { disconnectSession } from "@/ui/Match/util";
 import { IconFont } from "@/ui/Shared";
@@ -47,6 +50,7 @@ import { DeckLibraryPicker } from "@/ui/Shared/DeckLibraryPicker";
 import { Chat } from "./Chat";
 import styles from "./index.module.scss";
 import { Mora, MoraPopover, Tp, TpPopover } from "./Popover";
+import { useDeckImagePreload } from "./useDeckImagePreload";
 
 const NeosConfig = useConfig();
 
@@ -94,13 +98,13 @@ const ActiveRoom: React.FC = () => {
   const container = getUIContainer();
   const { t: i18n } = useTranslation("WaitRoom");
   const { t: trainingText } = useTranslation("BuildDeck");
-  const { message } = App.useApp();
+  const { message } = useFeedback();
   const { user } = useSnapshot(accountStore);
   const [collapsed, setCollapsed] = useState(false);
   const { selectedDeck, selectingId } = useSnapshot(deckLibraryStore);
-  const deck = selectedDeck as IDeck | undefined;
   const room = useSnapshot(roomStore);
-  const { session: training } = useSnapshot(trainingStore);
+  const { session: training, manualSetup } = useSnapshot(trainingStore);
+  const deck = (training?.deck ?? selectedDeck) as IDeck | undefined;
   const { errorMsg } = room;
   const players = room.players;
   const seat = room.localSeat;
@@ -119,6 +123,9 @@ const ActiveRoom: React.FC = () => {
       ["房间列表", "随机对战", "人机对战", "更多"].every(
         (name, index) => players[index]?.name === name,
       ));
+  const tag = room.mode === 2 && !menu;
+  const modes = ["SingleMatchMode", "TournamentMode", "TagMode"];
+  const confirmedMode = !menu && room.mode !== null && modes[room.mode];
   const expectedSeats = menu
     ? 2
     : Math.max(
@@ -137,12 +144,25 @@ const ActiveRoom: React.FC = () => {
     seats.every((index) => players[index]?.state === PlayerState.READY);
   const navigate = useNavigate();
 
+  useDeckImagePreload(
+    room.joined &&
+      me &&
+      !menu &&
+      !training &&
+      !selectingId &&
+      room.stage !== RoomStage.DUEL_START
+      ? deck
+      : undefined,
+    seat,
+  );
+
   const uploaded = useRef<{ deck: IDeck; seat: number | undefined }>();
   const updateDeck = (deck: IDeck) => {
+    if (!sendUpdateDeck(container.conn, deck)) return false;
     uploaded.current = { deck, seat };
-    sendUpdateDeck(container.conn, deck);
     // 设置side里面的卡组
     sideStore.setSideDeck(deck);
+    return true;
   };
 
   const onDeckSelected = () => {
@@ -153,6 +173,15 @@ const ActiveRoom: React.FC = () => {
       sendHsNotReady(container.conn);
   };
 
+  const ready = () => {
+    if (!deck) {
+      message.error(i18n("SelectDeck"));
+      return false;
+    }
+    if (!updateDeck(deck)) return false;
+    // The room may already have accepted the deck as an implicit Ready.
+    return sendHsReady(container.conn) || "partial";
+  };
   const onReady = () => {
     if (
       deckLibraryStore.selectingId ||
@@ -160,22 +189,35 @@ const ActiveRoom: React.FC = () => {
       roomStore.stage !== RoomStage.WAITING
     )
       return;
-    if (me.state === PlayerState.NO_READY) {
-      if (deck) {
-        updateDeck(deck);
-        sendHsReady(container.conn);
-      } else {
-        message.error(i18n("SelectDeck"));
-      }
-    } else {
-      sendHsNotReady(container.conn);
-    }
+    if (me.state === PlayerState.NO_READY) ready();
+    else sendHsNotReady(container.conn);
+  };
+  const start = () => sendHsStart(container.conn);
+  const chooseHand = (mora: "rock" | "paper" | "scissors") => {
+    if (
+      roomStore.stage !== RoomStage.HAND_SELECTING ||
+      !sendHandResult(container.conn, mora)
+    )
+      return false;
+    roomStore.stage = RoomStage.HAND_SELECTED;
+    return true;
+  };
+  const chooseTurn = (first: boolean) => {
+    if (
+      roomStore.stage !== RoomStage.TP_SELECTING ||
+      !sendTpResult(container.conn, first)
+    )
+      return false;
+    roomStore.stage = RoomStage.TP_SELECTED;
+    return true;
   };
 
   useEffect(() => {
     if (seat === undefined) uploaded.current = undefined;
     if (
       training ||
+      // Deck upload alone can start a game, even after a takeover.
+      room.deferDeckUpload ||
       !deck ||
       seat === undefined ||
       room.stage !== RoomStage.WAITING ||
@@ -186,9 +228,19 @@ const ActiveRoom: React.FC = () => {
       return;
     // Some servers implicitly ready the seat on UPDATE_DECK. A passive library
     // sync must leave it unready, including after an explicit cancellation.
-    updateDeck(deck);
-    sendHsNotReady(container.conn);
-  }, [deck, seat, room.stage, me?.state, training]);
+    if (updateDeck(deck)) sendHsNotReady(container.conn);
+  }, [deck, seat, room.stage, room.deferDeckUpload, me?.state, training]);
+  useEffect(() =>
+    bindRoomControls({
+      container,
+      deck,
+      canStart: confirmedReady,
+      ready,
+      start,
+      chooseHand,
+      chooseTurn,
+    }),
+  );
   useEffect(() => {
     if (room.stage === RoomStage.DUEL_START) {
       // 决斗开始，跳转决斗页面
@@ -216,7 +268,11 @@ const ActiveRoom: React.FC = () => {
       </div>
       <div className={classNames(styles.layout, collapsed && styles.collapsed)}>
         <section className={styles.board}>
-          <h2>{i18n("Duelists")}</h2>
+          <h2>
+            {i18n("Duelists")}
+            {confirmedMode &&
+              ` · ${i18n("CustomRoomContent:" + confirmedMode)}`}
+          </h2>
           <div className={styles.roster} aria-live="polite">
             {seats.map((index) => {
               const own = menu ? index === 0 : index === seat;
@@ -225,6 +281,26 @@ const ActiveRoom: React.FC = () => {
                 player?.name ||
                 (own ? room.localPlayerName || user?.username : "");
               const ready = player?.state === PlayerState.READY;
+              let label = own
+                ? i18n("Self")
+                : i18n("Seat", { number: index + 1 });
+              if (tag) {
+                label = i18n("TeamSeat", {
+                  team: index < 2 ? "A" : "B",
+                  number: (index % 2) + 1,
+                });
+                if (seat !== undefined) {
+                  const teammate = Math.floor(index / 2) === room.localTeam;
+                  label +=
+                    " · " +
+                    i18n(own ? "Self" : teammate ? "Teammate" : "Opponent");
+                }
+              } else if (
+                !own &&
+                ((seat !== undefined && seats.length === 2) || menu)
+              ) {
+                label = i18n("Opponent");
+              }
               return (
                 <PlayerZone
                   key={index}
@@ -232,13 +308,7 @@ const ActiveRoom: React.FC = () => {
                   name={name}
                   ready={ready}
                   avatar={own ? user?.avatar_url : undefined}
-                  label={
-                    own
-                      ? i18n("Self")
-                      : (seat !== undefined && seats.length === 2) || menu
-                      ? i18n("Opponent")
-                      : i18n("Seat", { number: index + 1 })
-                  }
+                  label={label}
                   state={
                     name && !menu
                       ? i18n(ready ? "Ready" : "NotReady")
@@ -249,7 +319,7 @@ const ActiveRoom: React.FC = () => {
                   {own &&
                     player &&
                     room.stage === RoomStage.WAITING &&
-                    (training ? (
+                    (training && !manualSetup ? (
                       <LoadingOutlined />
                     ) : (
                       <Button
@@ -261,11 +331,13 @@ const ActiveRoom: React.FC = () => {
                         {i18n(ready ? "CancelReady" : "DuelReady")}
                       </Button>
                     ))}
-                  {player && room.stage !== RoomStage.WAITING && (
-                    <MoraAvatar
-                      mora={moraByHand[player.moraResult ?? HandType.UNKNOWN]}
-                    />
-                  )}
+                  {player &&
+                    (!tag || index % 2 === 0) &&
+                    room.stage !== RoomStage.WAITING && (
+                      <MoraAvatar
+                        mora={moraByHand[player.moraResult ?? HandType.UNKNOWN]}
+                      />
+                    )}
                 </PlayerZone>
               );
             })}
@@ -287,15 +359,15 @@ const ActiveRoom: React.FC = () => {
               </div>
             ) : (
               <>
-                {/* 训练自动准备和选择先后攻，这里只显示规则摘要与返回编辑器入口。 */}
+                {/* 保留训练摘要与返回编辑器入口，接管后显示手动准备和选择按钮。 */}
                 {training ? (
                   <Space
                     direction="vertical"
                     align="center"
                     data-testid="training-waitroom"
                   >
-                    <Typography.Text>{training.deck.deckName}</Typography.Text>
-                    <Typography.Text type="secondary">
+                    <span>{training.deck.deckName}</span>
+                    <span className="neos-secondary">
                       {trainingText(
                         training.first ? "TrainingFirst" : "TrainingSecond",
                       )}
@@ -304,7 +376,7 @@ const ActiveRoom: React.FC = () => {
                       })}`}
                       {training.noShuffle &&
                         ` · ${trainingText("TrainingNoShuffle")}`}
-                    </Typography.Text>
+                    </span>
                   </Space>
                 ) : (
                   <Controller onDeckChange={onDeckSelected} />
@@ -315,9 +387,11 @@ const ActiveRoom: React.FC = () => {
                     align="center"
                     className={styles.actions}
                   >
-                    <Typography.Text data-testid="training-auto-start">
-                      <LoadingOutlined /> {trainingText("TrainingAutoStart")}
-                    </Typography.Text>
+                    {!manualSetup && (
+                      <span data-testid="training-auto-start">
+                        <LoadingOutlined /> {trainingText("TrainingAutoStart")}
+                      </span>
+                    )}
                     <Button
                       data-testid="training-return-editor"
                       onClick={() => {
@@ -329,17 +403,14 @@ const ActiveRoom: React.FC = () => {
                       {trainingText("TrainingReturnToEditor")}
                     </Button>
                   </Space>
-                ) : (
+                ) : null}
+                {(!training ||
+                  (manualSetup && room.confirmedSingleSeat !== undefined)) && (
                   <ActionButton
                     ready={confirmedReady}
-                    onMoraSelect={(mora) => {
-                      sendHandResult(container.conn, mora);
-                      roomStore.stage = RoomStage.HAND_SELECTED;
-                    }}
-                    onTpSelect={(tp) => {
-                      sendTpResult(container.conn, tp === Tp.First);
-                      roomStore.stage = RoomStage.TP_SELECTED;
-                    }}
+                    onStart={start}
+                    onMoraSelect={chooseHand}
+                    onTpSelect={(tp) => chooseTurn(tp === Tp.First)}
                   />
                 )}
               </>
@@ -428,7 +499,7 @@ const MoraAvatar: React.FC<{ mora?: Mora }> = ({ mora }) => (
         icon={<IconFont type={`icon-hand-${mora}`} />}
       />
     ) : (
-      <Skeleton.Avatar active size={48} />
+      <Avatar size={48} />
     )}
   </div>
 );
@@ -486,6 +557,7 @@ const SideButtons: React.FC<{
   const { t: i18n } = useTranslation("WaitRoom");
   return (
     <div className={styles.utilities}>
+      <LiveCaseButton />
       <Button
         icon={<CommentOutlined />}
         aria-expanded={!collapsed}
@@ -510,18 +582,28 @@ const SideButtons: React.FC<{
 
 const ActionButton: React.FC<{
   ready: boolean;
+  onStart: () => void;
   onMoraSelect: (mora: Mora) => void;
   onTpSelect: (tp: Tp) => void;
-}> = ({ ready, onMoraSelect, onTpSelect }) => {
-  const container = getUIContainer();
+}> = ({ ready, onStart, onMoraSelect, onTpSelect }) => {
   const room = useSnapshot(roomStore);
   const { stage, isHost } = room;
   const { t: i18n } = useTranslation("WaitRoom");
+  const anchor = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    // Ready controls become taller hand icons. A guest may also be reading chat.
+    if (
+      stage === RoomStage.HAND_SELECTING ||
+      stage === RoomStage.TP_SELECTING
+    ) {
+      anchor.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [stage]);
   const startDisabled = stage !== RoomStage.WAITING || !isHost || !ready;
   return (
     <MoraPopover onSelect={onMoraSelect}>
       <TpPopover onSelect={onTpSelect}>
-        <span className={styles.startAnchor}>
+        <span ref={anchor} className={styles.startAnchor}>
           <Button
             type="primary"
             data-testid="waitroom-start"
@@ -530,9 +612,7 @@ const ActionButton: React.FC<{
             aria-disabled={startDisabled}
             className={styles.actions}
             disabled={startDisabled}
-            onClick={() => {
-              sendHsStart(container.conn);
-            }}
+            onClick={onStart}
           >
             {stage === RoomStage.WAITING ? (
               <>

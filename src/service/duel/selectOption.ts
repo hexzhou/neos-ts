@@ -7,7 +7,9 @@ import {
   type ygopro,
 } from "@/api";
 import { Container } from "@/container";
-import { displayOptionModal } from "@/ui/Duel/Message";
+
+import { offerFor } from "./agent/bridge";
+import { displayOptionModal } from "./decisions";
 
 export default async (
   _container: Container,
@@ -26,5 +28,6 @@ export default async (
         }))
       : [{ info: fetchStrings(Region.System, 556), response: 0 }],
     1,
+    offerFor(_container, selectOption.player),
   );
 };

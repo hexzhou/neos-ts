@@ -1,6 +1,7 @@
 import {
   createDuelFromYrp,
   createOcgcoreWrapper,
+  type OcgcoreDuel,
   OcgcoreMessageType,
   type ScriptReaderFn,
   SqljsCardReader,
@@ -8,7 +9,21 @@ import {
 } from "koishipro-core.js";
 import ocgcoreWasmUrl from "koishipro-core-assets/libocgcore.wasm?url";
 import initSqlJs, { type SqlJsStatic } from "sql.js";
-import { YGOProMsgStart, YGOProMsgUpdateData } from "ygopro-msg-encode";
+import {
+  OcgcoreCommonConstants,
+  YGOProMsgChainEnd,
+  YGOProMsgChainNegated,
+  YGOProMsgChainSolved,
+  YGOProMsgMove,
+  type YGOProMsgReloadField,
+  YGOProMsgRetry,
+  YGOProMsgShuffleDeck,
+  YGOProMsgShuffleExtra,
+  YGOProMsgShuffleHand,
+  YGOProMsgShuffleSetCard,
+  YGOProMsgStart,
+  YGOProMsgUpdateData,
+} from "ygopro-msg-encode";
 import { ReplayHeader, YGOProYrp } from "ygopro-yrp-encode";
 import {
   writeYrp3dPackets,
@@ -22,6 +37,7 @@ import {
 } from "../releasedCardCodeMap";
 import { CardSources } from "./cardSources";
 import { requiresCoreResponse, splitCoreMessages } from "./coreMessages";
+import { normalizeShuffleSetCard } from "./ocgAdapter/shuffleSetCard";
 import { createPreReleaseScriptReader } from "./preReleaseScripts";
 import type { ReplayDeck } from "./replayDecks";
 import { encodeReplayNames } from "./replayNames";
@@ -36,13 +52,41 @@ import { yrp1DuelSeed } from "./replaySeed";
 import type { ReplayResources } from "./replayWorker";
 import { yrpDecks } from "./yrp";
 
+interface LocalReplayPacket extends YGOProYrp3dRawPacket {
+  chainSources?: YGOProMsgReloadField["chains"];
+  shuffleUpdates?: Uint8Array[];
+}
+
+export function encodeLocalReplay(records: LocalReplayPacket[]) {
+  const chainSources = new Map<number, YGOProMsgReloadField["chains"]>();
+  const shuffleUpdates = new Map<number, Uint8Array[]>();
+  records.forEach((record, index) => {
+    if (record.shuffleUpdates) shuffleUpdates.set(index, record.shuffleUpdates);
+    if (record.chainSources) chainSources.set(index, record.chainSources);
+  });
+  return {
+    replay: writeYrp3dPackets(records).slice().buffer as ArrayBuffer,
+    chainSources,
+    shuffleUpdates,
+  };
+}
+
 export interface RenderYrpOptions {
+  /** Diagnostic sampling happens after all refresh records for this batch. */
+  observeBatch?: (sample: {
+    duel: OcgcoreDuel;
+    batch: number;
+    response: number;
+    record: number;
+    messages: Uint8Array[];
+    status: number;
+    appended: LocalReplayPacket[];
+  }) => Promise<void>;
   game?: number;
   loadReleasedCardCodes?: () => Promise<ReleasedCardCodeMap>;
 }
 
-export interface RenderedYrp {
-  replay: ArrayBuffer;
+export interface RenderedYrp extends ReturnType<typeof encodeLocalReplay> {
   decks: ReplayDeck[];
 }
 
@@ -130,8 +174,9 @@ export async function renderYrp(
           reader.assertReady,
           resolveCode,
           resolveAnnounceResponse,
+          options.observeBatch,
         );
-        return { replay, decks };
+        return { ...replay, decks };
       } catch (error) {
         if (!(await reader.loadMissing())) throw error;
       }
@@ -151,7 +196,8 @@ async function renderWithScripts(
   assertScriptsReady: () => void,
   resolveCode: (code: number) => number,
   resolveAnnounceResponse: (response: Uint8Array) => Promise<Uint8Array>,
-): Promise<ArrayBuffer> {
+  observeBatch?: RenderYrpOptions["observeBatch"],
+) {
   const wrapper = await createOcgcoreWrapper({
     locateFile: () => ocgcoreWasmUrl,
   });
@@ -194,14 +240,21 @@ async function renderWithScripts(
     const { duel } = createDuelFromYrp(wrapper, replay);
     try {
       assertScriptsReady();
-      const records: YGOProYrp3dRawPacket[] = [];
+      const records: LocalReplayPacket[] = [];
+      let attachedUpdateCount = 0;
       let outputSize = 0;
-      const append = (raw: Uint8Array) => {
+      const append = (raw: Uint8Array, shuffle?: LocalReplayPacket) => {
         if (!raw.length) return;
         outputSize += raw.length + 4;
-        if (records.length >= 200_000 || outputSize > 128 * 1024 * 1024)
+        if (
+          records.length + attachedUpdateCount >= 200_000 ||
+          outputSize > 128 * 1024 * 1024
+        )
           throw new Error("录像消息过多，无法在浏览器中加载");
-        records.push({ type: raw[0], payload: raw.slice(1) });
+        if (shuffle) {
+          (shuffle.shuffleUpdates ??= []).push(raw);
+          attachedUpdateCount++;
+        } else records.push({ type: raw[0], payload: raw.slice(1) });
       };
       const start = new YGOProMsgStart();
       start.playerType = 0;
@@ -225,7 +278,7 @@ async function renderWithScripts(
       const activeTag = [false, true];
       records.push({ type: 235, payload: encodeReplayNames(teams, activeTag) });
       const snapshots = new Map<string, Uint8Array>();
-      const refresh = () => {
+      const refresh = (shuffle?: LocalReplayPacket) => {
         for (const player of [0, 1])
           for (const location of [1, 2, 4, 8, 16, 32, 64]) {
             const { cards } = duel.queryFieldCard({
@@ -238,9 +291,13 @@ async function renderWithScripts(
             update.player = player;
             update.location = location;
             update.cards = cards;
-            // 原生四字节空位转换成显式清除，定位重建时也能清理旧卡。
-            for (const card of cards)
+            for (const card of cards) {
+              // 原生四字节空位转换成显式清除，定位重建时也能清理旧卡。
               if (card.queryLength === 4) card.queryLength = 8;
+              // 全量查询在未装备时省略该位。补回后编码为空地址，避免被当作局部更新。
+              else if (card.flags)
+                card.flags |= OcgcoreCommonConstants.QUERY_EQUIP_CARD;
+            }
             const raw = update.toPayload();
             const key = `${player}:${location}`;
             const previous = snapshots.get(key);
@@ -249,23 +306,76 @@ async function renderWithScripts(
               raw.length !== previous.length ||
               raw.some((byte, i) => byte !== previous[i])
             ) {
-              append(raw);
+              append(raw, shuffle);
               snapshots.set(key, raw);
             }
           }
       };
       refresh();
+      await observeBatch?.({
+        duel,
+        batch: -1,
+        response: 0,
+        record: records.length - 1,
+        messages: [],
+        status: 0,
+        appended: records.slice(),
+      });
+      const { LOCATION_DECK, LOCATION_HAND, LOCATION_EXTRA } =
+        OcgcoreCommonConstants;
+      const shuffleLocations = new Map<number, number>([
+        [YGOProMsgShuffleDeck.identifier, LOCATION_DECK],
+        [YGOProMsgShuffleHand.identifier, LOCATION_HAND],
+        [YGOProMsgShuffleExtra.identifier, LOCATION_EXTRA],
+      ]);
+      const negatedActivations = new Set<number>();
       let response = 0;
       let complete = false;
       playback: for (let batch = 0; batch < 100_000; batch++) {
+        const previousCount = records.length;
         const result = duel.process({ noParse: true });
         assertScriptsReady();
         const messages = splitCoreMessages(result.raw);
+        let observeSources = false;
         for (const message of messages) {
-          if (message[0] === 1)
+          if (message[0] === YGOProMsgRetry.identifier)
             throw new Error("录像操作与当前内核或脚本不匹配，无法重演");
           append(message);
+          const id = message[0];
+          if (id === YGOProMsgChainNegated.identifier)
+            negatedActivations.add(message[1]);
+          if (id === YGOProMsgChainSolved.identifier)
+            negatedActivations.delete(message[1]);
+          if (id === YGOProMsgChainEnd.identifier) negatedActivations.clear();
+
+          // Shuffling resets card data even when the order repeats.
+          const shuffled = shuffleLocations.get(id);
+          if (shuffled !== undefined) {
+            snapshots.delete(`${message[1]}:${shuffled}`);
+            observeSources = true;
+          }
+          if (id === YGOProMsgShuffleSetCard.identifier) {
+            // Destinations are omitted for hosts without materials.
+            const { cards } = new YGOProMsgShuffleSetCard().fromPayload(
+              normalizeShuffleSetCard(message),
+            );
+            for (const { oldLocation } of cards)
+              snapshots.delete(
+                `${oldLocation.controller}:${oldLocation.location}`,
+              );
+            observeSources = true;
+          }
+          if (id === YGOProMsgMove.identifier) {
+            const { code, current } = new YGOProMsgMove().fromPayload(message);
+            // Sorting in place clears hidden card data even if the deck query is unchanged.
+            if (code === 0 && current.location === LOCATION_DECK)
+              snapshots.delete(`${current.controller}:${LOCATION_DECK}`);
+            // Materials include their host's zone alongside LOCATION_OVERLAY.
+            if (current.location & (LOCATION_DECK | LOCATION_EXTRA))
+              observeSources = true;
+          }
         }
+        const lastMessage = records.length - 1;
         if (scriptError)
           throw new Error(`录像脚本执行失败：${scriptError.slice(0, 240)}`);
         if (messages.some((message) => message[0] === 161)) {
@@ -279,7 +389,39 @@ async function renderWithScripts(
           });
           snapshots.clear();
         }
-        refresh();
+        // Only a final shuffle can show the batch query before the player steps again.
+        const tail =
+          records.length > previousCount ? records.at(-1) : undefined;
+        refresh(
+          tail?.type === YGOProMsgShuffleSetCard.identifier ? tail : undefined,
+        );
+        if (
+          records.length !== previousCount &&
+          (observeSources || negatedActivations.size)
+        ) {
+          // A negated activation can leave the stack without MSG_CHAIN_SOLVED.
+          // Keep the empty query too, but only once the batch has produced a frame.
+          const { chains } = duel.queryFieldInfo().field;
+          for (const index of negatedActivations) {
+            if (index <= chains.length) continue;
+            negatedActivations.delete(index);
+            observeSources = true;
+          }
+          if (observeSources) {
+            const frame = messages.length ? lastMessage : records.length - 1;
+            records[frame].chainSources = chains;
+          }
+        }
+        if (records.length !== previousCount || result.status === 2)
+          await observeBatch?.({
+            duel,
+            batch,
+            response,
+            record: records.length - 1,
+            messages,
+            status: result.status,
+            appended: records.slice(previousCount),
+          });
         if (
           result.status === 2 ||
           messages.some((message) => message[0] === 5)
@@ -314,7 +456,7 @@ async function renderWithScripts(
       if (!complete) throw new Error("录像演算未正常结束");
       assertScriptsReady();
       records.push({ type: 231, payload: new Uint8Array(original) });
-      return writeYrp3dPackets(records).slice().buffer as ArrayBuffer;
+      return encodeLocalReplay(records);
     } finally {
       duel.endDuel();
     }

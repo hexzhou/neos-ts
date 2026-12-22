@@ -5,6 +5,7 @@ import path from "node:path";
 import JSZip from "jszip";
 import initSqlJs from "sql.js";
 
+import { requiresCoreResponse } from "../../src/api/ocgcore/coreMessages.ts";
 import { yrp1DuelSeed } from "../../src/api/ocgcore/replaySeed.ts";
 import { replayFixture } from "./codecFixtures.ts";
 
@@ -16,7 +17,7 @@ const {
   SqljsCardReader,
   ZipScriptReader,
 } = require("koishipro-core.js") as typeof import("koishipro-core.js");
-const { YGOProMsgResponseBase, YGOProMsgSelectChain, YGOProMsgSelectIdleCmd } =
+const { YGOProMsgSelectChain, YGOProMsgSelectIdleCmd } =
   require("ygopro-msg-encode") as typeof import("ygopro-msg-encode");
 const { ReplayHeader, YGOProYrp } =
   require("ygopro-yrp-encode") as typeof import("ygopro-yrp-encode");
@@ -118,8 +119,6 @@ end
     "c100000004.lua": "error('unused card must not load')",
   };
   const zip = await JSZip.loadAsync(resources.scripts[0]);
-  zip.file("script/c100000001.lua", "error('stale release script')");
-  resources.scripts[0] = await zip.generateAsync({ type: "arraybuffer" });
   for (const [filename, script] of Object.entries(scriptFiles))
     zip.file(`script/${filename}`, script);
   const reference = {
@@ -172,11 +171,12 @@ export async function finishedReplayFixture(
       )
         return yrp.toYrp().slice().buffer as ArrayBuffer;
       for (const message of result.messages ?? []) {
-        if (!(message instanceof YGOProMsgResponseBase)) continue;
+        // The core and app use different message constructors.
+        if (!requiresCoreResponse(message.identifier)) continue;
         const response =
-          message instanceof YGOProMsgSelectChain
+          message.identifier === YGOProMsgSelectChain.identifier
             ? -1
-            : message instanceof YGOProMsgSelectIdleCmd
+            : message.identifier === YGOProMsgSelectIdleCmd.identifier
             ? 7
             : undefined;
         if (response === undefined)

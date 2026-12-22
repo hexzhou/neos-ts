@@ -6,14 +6,20 @@ import { adaptStoc } from "@/api/ocgcore/ocgAdapter/adapter";
 import { duelMessageName } from "@/api/ocgcore/ocgAdapter/duelEvent";
 import { YgoProPacket } from "@/api/ocgcore/ocgAdapter/packet";
 import { STOC_REPLAY } from "@/api/ocgcore/ocgAdapter/protoDecl";
+import { ygopro } from "@/api/ocgcore/protocol";
 import { resolveGameMessageCardCodes } from "@/api/ocgcore/replayReleasedCards";
 import { resolveReleasedCardCode } from "@/api/releasedCardCode";
 import { Container } from "@/container";
-import { replayStore } from "@/stores";
-import { replayPlayback } from "@/stores/replayStore";
+import { ReplayGameEvent } from "@/infra/localReplayStream";
+import { resultHandled } from "@/middleware/socket";
+import { connectionStore } from "@/stores/connectionStore";
+import { replayPlayback, replayStore } from "@/stores/replayStore";
+import { advanceSpectatorResult } from "@/ui/Duel/Message/EndModal";
 
+import { finishNegatedLinks } from "./duel/chainSolved";
 import handleGameMsg from "./duel/gameMsg";
 import handleTimeLimit from "./duel/timeLimit";
+import { LiveFrame } from "./duelResume";
 import handleDeckCount from "./mora/deckCount";
 import handleSelectHand from "./mora/selectHand";
 import handleSelectTp from "./mora/selectTp";
@@ -54,35 +60,84 @@ export default async function handleSocketMessage(
 // FIXME: 下面的所有`handler`中访问`Store`的时候都应该通过`Container`进行访问
 async function _handle(container: Container, e: MessageEvent) {
   if (container.conn.cancelled) return;
-  const packets = YgoProPacket.deserialize(e.data);
+  if (e instanceof ReplayGameEvent) {
+    await dispatchReplayGame(container, e.data, e);
+    return;
+  }
+  const packets =
+    e instanceof LiveFrame ? e.data : YgoProPacket.deserialize(e.data);
 
   for (const packet of packets) {
     if (container.conn.cancelled) return;
     // 原始录像已在接收时保存，不经过演出队列。
     if (packet.proto === STOC_REPLAY) continue;
-    const raw = adaptStoc(packet);
-    const message =
-      replayStore.isReplay && raw.msg === "stoc_game_msg"
-        ? {
-            ...raw,
-            stoc_game_msg: resolveGameMessageCardCodes(
-              raw.stoc_game_msg,
-              resolveReleasedCardCode,
-            ),
-          }
-        : raw;
-    const dispatch = () => handlePacket(container, packet, message);
+    const message = adaptStoc(packet);
+    if (e instanceof LiveFrame && message.msg === "stoc_chat")
+      e.chatDelivered(packet);
     if (replayStore.isReplay && message.msg === "stoc_game_msg") {
-      const advanced = await replayPlayback.handleMessage(
-        duelMessageName(message.stoc_game_msg),
-        dispatch,
-        () => container.conn.cancelled,
+      const game = resolveGameMessageCardCodes(
+        message.stoc_game_msg,
+        resolveReleasedCardCode,
       );
-      if (!advanced) return;
-    } else {
-      await dispatch();
-    }
+      if (!(await dispatchReplayGame(container, game))) return;
+    } else if (
+      e instanceof LiveFrame &&
+      e.history &&
+      message.msg === "stoc_game_msg"
+    ) {
+      const observing =
+        container.context.roomStore.selfType ===
+        ygopro.StocTypeChange.SelfType.OBSERVER;
+      connectionStore.setCatchingUp(
+        observing && e.history.before(packet, advanceSpectatorResult),
+      );
+      await handlePacket(container, packet, message);
+      if (!container.conn.cancelled)
+        connectionStore.setCatchingUp(observing && e.history.after(packet));
+    } else await handlePacket(container, packet, message);
+    if (
+      e instanceof LiveFrame &&
+      !container.conn.cancelled &&
+      message.msg === "stoc_game_msg" &&
+      message.stoc_game_msg.gameMsg === "reload_field"
+    )
+      e.onRestored?.();
   }
+}
+
+function dispatchReplayGame(
+  container: Container,
+  message: ygopro.StocGameMessage,
+  frame?: ReplayGameEvent,
+) {
+  return replayPlayback.handleMessage(
+    duelMessageName(message),
+    async () => {
+      await handleGameMsg(container, {
+        msg: "stoc_game_msg",
+        stoc_game_msg: message,
+      });
+      // Finish the local query before acknowledging a single step or seek.
+      for (const update of frame?.shuffleUpdates ?? []) {
+        if (container.conn.cancelled) return;
+        await handleGameMsg(container, {
+          msg: "stoc_game_msg",
+          stoc_game_msg: update,
+        });
+      }
+      const sources = frame?.chainSources;
+      if (sources && !container.conn.cancelled) {
+        finishNegatedLinks(container, sources.length);
+        const { matStore, cardStore } = container.context;
+        sources.forEach((location, index) => {
+          const entry = matStore.chainCards[index];
+          if (entry && !entry.cardUuid)
+            entry.cardUuid = cardStore.find(location)?.uuid;
+        });
+      }
+    },
+    () => container.conn.cancelled,
+  );
 }
 
 async function handlePacket(
@@ -151,6 +206,8 @@ async function handlePacket(
     }
     case "stoc_game_msg": {
       await handleGameMsg(container, message);
+      if (message.stoc_game_msg.gameMsg === "win")
+        resultHandled(container.conn, packet);
 
       break;
     }

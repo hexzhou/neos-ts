@@ -19,6 +19,7 @@ export interface SpringApiProps {
   focusOpacity: number;
   // <<< focus
 
+  deckCut: number;
   subZ: number; // 0 -> 100，这是为了让卡片移动过程中，稍微上浮一些，避免一些奇怪的遮挡问题
 }
 
@@ -31,6 +32,7 @@ type OptionsToFunc<Options> = (props: {
 }) => Promise<void>;
 
 export interface MoveOptions {
+  immediate?: boolean;
   fromZone?: ygopro.CardZone;
   destruction?: { position: ygopro.CardPosition };
   overlayAnimation?: "prepare" | "attach" | "summon";
