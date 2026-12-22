@@ -15,6 +15,7 @@ export async function renderLocalReplay(
   const url = import.meta.env.BASE_URL + import.meta.env.NEOS_REPLAY_SCRIPT;
   const scripts = await cachedBinary(url, {
     cacheSlot: "replay-scripts",
+    chunkSize: 5_000_000,
     signal: options.signal,
     progress: (progress) =>
       options.onProgress?.(`正在加载录像脚本：${Math.round(progress * 100)}%`),

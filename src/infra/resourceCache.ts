@@ -1,9 +1,10 @@
-import { get, set, update } from "idb-keyval";
+import { get, update } from "idb-keyval";
 import { v4 as uuid } from "uuid";
 
 import { fetchCdnResource, headCdnResource } from "./cdnProxy";
 import {
   identityContentLength,
+  pfetch,
   ResourceHttpError,
   ResourceVersionError,
 } from "./pfetch";
@@ -20,8 +21,13 @@ interface CachedResource extends ResourceMetadata {
   savedAt: number;
 }
 
+const UNREAD_RECORD = Symbol("unread");
+type PersistedSnapshot = CachedResource | undefined | typeof UNREAD_RECORD;
+
 interface PendingDownload extends ResourceMetadata {
   bytes: ArrayBuffer;
+  source: "download" | "recovery";
+  persisted: PersistedSnapshot;
 }
 
 const MAX_AGE = 24 * 60 * 60 * 1000;
@@ -101,6 +107,22 @@ async function checkUnchanged(
   }
 }
 
+function samePersistedRecord(
+  current: CachedResource | undefined,
+  expected: CachedResource | undefined,
+) {
+  if (!expected) return current === undefined;
+  return (
+    current !== undefined &&
+    current.savedAt === expected.savedAt &&
+    current.url === expected.url &&
+    current.version === expected.version &&
+    current.etag === expected.etag &&
+    current.lastModified === expected.lastModified &&
+    (current.bytes === null) === (expected.bytes === null)
+  );
+}
+
 /** HEAD 返回前，其他页面可能已经写入了新版本。只续期本次检查的记录。 */
 async function renew(
   key: string,
@@ -108,15 +130,7 @@ async function renew(
   remote: ResourceMetadata,
 ) {
   await update<CachedResource | undefined>(key, (current) => {
-    if (
-      !current?.bytes ||
-      current.savedAt !== stale.savedAt ||
-      current.url !== stale.url ||
-      current.version !== stale.version ||
-      current.etag !== stale.etag ||
-      current.lastModified !== stale.lastModified
-    )
-      return current;
+    if (!current?.bytes || !samePersistedRecord(current, stale)) return current;
     return {
       ...current,
       savedAt: Date.now(),
@@ -126,9 +140,18 @@ async function renew(
   });
 }
 
-async function save(key: string, resource: CachedResource) {
+/** 仅当存储记录尚未被更新的并发加载替换时写入，避免迟到下载覆盖新缓存。 */
+async function save(
+  key: string,
+  resource: CachedResource,
+  expected: PersistedSnapshot,
+) {
   try {
-    await set(key, resource);
+    await update<CachedResource | undefined>(key, (current) => {
+      if (expected !== UNREAD_RECORD && !samePersistedRecord(current, expected))
+        return current;
+      return resource;
+    });
   } catch {
     // 存储不可用时，前台仍可使用通过校验的资源。
   }
@@ -142,7 +165,7 @@ async function retryPendingDownload(
   const pending = pendingDownloads.get(downloadKey);
   if (!pending || !validate) return;
   try {
-    await validate(pending.bytes, "download");
+    await validate(pending.bytes, pending.source);
   } catch (error) {
     assertNotAborted(signal);
     if (error instanceof ValidationDeferredError) throw error;
@@ -151,8 +174,10 @@ async function retryPendingDownload(
     return;
   }
   assertNotAborted(signal);
-  await save(key, { ...pending, savedAt: Date.now() });
+  const { source: _source, persisted, ...record } = pending;
+  await save(key, { ...record, savedAt: Date.now() }, persisted);
   pendingDownloads.delete(downloadKey);
+  assertNotAborted(signal);
   return pending.bytes;
 }
 
@@ -186,9 +211,11 @@ export async function cachedBinary(
     }
   }
 
+  let persisted: PersistedSnapshot = UNREAD_RECORD;
   let cached: CachedResource | undefined;
   try {
     cached = await get<CachedResource>(key);
+    persisted = cached;
     if (options.cacheSlot && cached?.url !== url) cached = undefined;
     if (cached?.bytes === null && !options.allowNotFound) cached = undefined;
     if (cached?.bytes) await validate?.(cached.bytes, "cache");
@@ -255,11 +282,11 @@ export async function cachedBinary(
       )
         throw error;
 
-      // 原地址可能持续返回冲突的分段。只尝试一次新地址整包，不复用分段，不改变缓存键。
+      // 原地址可能持续返回冲突的分段。只尝试一次直连新地址整包，不经过代理剥离 retry 参数。
       const fresh = new URL(requestUrl, globalThis.location?.href);
       fresh.searchParams.append("retry", uuid());
       try {
-        const full = await fetchCdnResource(fresh.href, { init });
+        const full = await pfetch(fresh.href, { init });
         if (full.status !== 200 || full.headers.has("content-range"))
           throw new Error("卡片数据库下载不完整，请重试");
         const recovered = await full.arrayBuffer();
@@ -271,9 +298,21 @@ export async function cachedBinary(
           version,
           ...validators(full.headers),
         };
-        await validate(recovered, "recovery");
+        try {
+          await validate(recovered, "recovery");
+        } catch (validationError) {
+          assertNotAborted(requestSignal);
+          if (validationError instanceof ValidationDeferredError)
+            pendingDownloads.set(downloadKey, {
+              ...download,
+              source: "recovery",
+              persisted,
+            });
+          throw validationError;
+        }
         assertNotAborted(requestSignal);
-        await save(key, { ...download, savedAt: Date.now() });
+        await save(key, { ...download, savedAt: Date.now() }, persisted);
+        assertNotAborted(requestSignal);
         report?.(1);
         return recovered;
       } catch (failure) {
@@ -300,11 +339,16 @@ export async function cachedBinary(
     } catch (error) {
       assertNotAborted(requestSignal);
       if (error instanceof ValidationDeferredError)
-        pendingDownloads.set(downloadKey, download);
+        pendingDownloads.set(downloadKey, {
+          ...download,
+          source,
+          persisted,
+        });
       throw error;
     }
     assertNotAborted(requestSignal);
-    await save(key, { ...download, savedAt: Date.now() });
+    await save(key, { ...download, savedAt: Date.now() }, persisted);
+    assertNotAborted(requestSignal);
     return bytes;
   };
 
@@ -334,12 +378,17 @@ export async function cachedBinary(
       error.status === 404
     ) {
       if (cached?.bytes) return cached.bytes;
-      await save(key, {
-        ...slotMeta,
-        bytes: null,
-        savedAt: Date.now(),
-        version,
-      });
+      await save(
+        key,
+        {
+          ...slotMeta,
+          bytes: null,
+          savedAt: Date.now(),
+          version,
+        },
+        persisted,
+      );
+      assertNotAborted(signal);
       return null;
     }
     if (cached) return cached.bytes;

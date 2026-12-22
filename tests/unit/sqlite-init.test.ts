@@ -57,6 +57,14 @@ function setup(records = new Map<string, CacheEntry>()) {
         get: async (key: string) => structuredClone(records.get(key)),
         set: async (key: string, value: CacheEntry) =>
           records.set(key, structuredClone(value)),
+        update: async (
+          key: string,
+          change: (current?: CacheEntry) => CacheEntry | undefined,
+        ) => {
+          const next = change(structuredClone(records.get(key)));
+          if (next === undefined) records.delete(key);
+          else records.set(key, structuredClone(next));
+        },
       },
     ],
   ]);
@@ -69,10 +77,17 @@ function setup(records = new Map<string, CacheEntry>()) {
     { getItem: () => null },
   );
   const { default: sqlite, sqliteCmd, getReplaySqlResources } = module.exports;
-  const init = (preReleaseDbVersion?: Promise<undefined>) =>
+  const init = (
+    preReleaseDbVersion?: string | Promise<string | undefined>,
+    overrides?: { preReleaseDbUrl?: string },
+  ) =>
     sqlite({
       cmd: sqliteCmd.INIT,
-      initInfo: { releaseDbUrl, preReleaseDbUrl, preReleaseDbVersion },
+      initInfo: {
+        releaseDbUrl,
+        preReleaseDbUrl: overrides?.preReleaseDbUrl ?? preReleaseDbUrl,
+        preReleaseDbVersion,
+      },
     });
   return {
     records,
@@ -181,4 +196,43 @@ test("only a newer valid INIT supersedes a pending database initialization", asy
   await init();
   version.resolve(undefined);
   await assert.rejects(superseded, /资源初始化已被新请求替代/);
+});
+
+test("a late superseded prerelease download never overwrites the newer cached version", async (t) => {
+  const { init, records } = setup();
+  const versionedPreUrl = "https://example.test/test-release.cdb";
+  const slowV1 = Promise.withResolvers<Response>();
+  const v1Started = Promise.withResolvers<void>();
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url === versionedPreUrl + "?v=1") {
+      v1Started.resolve();
+      return slowV1.promise;
+    }
+    if (url === versionedPreUrl + "?v=2")
+      return new Response(databases.preRelease);
+    return resource(url);
+  });
+  const first = init("1", { preReleaseDbUrl: versionedPreUrl });
+  await v1Started.promise;
+  await init("2", { preReleaseDbUrl: versionedPreUrl });
+  const preKey = "neos-replay-resource-v1:" + versionedPreUrl;
+  assert.equal((records.get(preKey) as { version?: string })?.version, "2");
+  slowV1.resolve(new Response(databases.release));
+  await assert.rejects(first, /资源初始化已被新请求替代/);
+  assert.equal((records.get(preKey) as { version?: string })?.version, "2");
+  assert.deepEqual(records.get(preKey)?.bytes, databases.preRelease);
+});
+
+test("a truncated sql-wasm 200 response is rejected before sql.js caches a failed init", async (t) => {
+  const { init, getReplaySqlResources } = setup();
+  let broken = true;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url === wasmUrl && broken)
+      return new Response(new Uint8Array([0, 97, 115]), { status: 200 });
+    return resource(url);
+  });
+  await assert.rejects(init(), /不完整/);
+  broken = false;
+  await init();
+  assert.deepEqual(getReplaySqlResources().databases, databases);
 });

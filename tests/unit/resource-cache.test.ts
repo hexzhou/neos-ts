@@ -44,7 +44,12 @@ interface RecordData {
   lastModified?: string;
 }
 
-function setup(initial: RecordData | null = old) {
+function setup(
+  initial: RecordData | null = old,
+  hooks?: {
+    onUpdate?: () => Promise<void> | void;
+  },
+) {
   let record = initial ?? undefined;
   const keys: string[] = [];
   const module = {
@@ -66,6 +71,7 @@ function setup(initial: RecordData | null = old) {
         key: string,
         change: (current?: RecordData) => RecordData | undefined,
       ) => {
+        await hooks?.onUpdate?.();
         keys.push(key);
         record = structuredClone(change(structuredClone(record)));
       },
@@ -728,4 +734,116 @@ test("keeps the version error when a release caller cannot validate a replacemen
     },
   );
   assert.deepEqual(requests, ["bytes=0-4999999", "bytes=4-7"]);
+});
+
+test("release conflict recovery after proxy 503 bypasses proxy normalization and keeps retry query", async (t) => {
+  const { cachedBinary, stored } = setup(null);
+  const raw = upstream + cardsPath;
+  const calls: string[] = [];
+  t.mock.method(globalThis, "fetch", async (target: string, init: RequestInit) => {
+    calls.push(target);
+    if (target === cardsPath) return new Response(null, { status: 503 });
+    const range = new Headers(init.headers).get("Range");
+    if (range) return conflictingRanges(range);
+    const parsed = new URL(target);
+    assert.equal(parsed.origin, upstream);
+    assert.equal(parsed.pathname, cardsPath);
+    assert.ok(parsed.searchParams.get("retry"));
+    return new Response("recovered");
+  });
+  const data = await cachedBinary(raw, {
+    database: "release",
+    chunkSize: 5_000_000,
+    validate: async (_bytes, source) => {
+      assert.equal(source, "recovery");
+    },
+  });
+  assert.equal(new TextDecoder().decode(data), "recovered");
+  assert.equal(calls.length, 4);
+  assert.equal(calls[0], cardsPath);
+  assert.equal(calls[1], raw);
+  assert.equal(calls[2], raw);
+  assert.match(calls[3], /\?retry=/);
+  assert.equal(new TextDecoder().decode(stored()?.bytes), "recovered");
+});
+
+test("a late download or background refresh never overwrites a newer cached version", async (t) => {
+  const { cachedBinary, stored } = setup(null);
+  const v1 = Promise.withResolvers<Response>();
+  const v1Started = Promise.withResolvers<void>();
+  t.mock.method(globalThis, "fetch", async (target: string) => {
+    if (target.includes("v=1")) {
+      v1Started.resolve();
+      return v1.promise;
+    }
+    return new Response("v2-body", { headers: { etag: '"v2"' } });
+  });
+  const first = cachedBinary(url, { version: "1" });
+  await v1Started.promise;
+  await cachedBinary(url, { version: "2" });
+  assert.equal(stored()?.version, "2");
+  v1.resolve(new Response("v1-body", { headers: { etag: '"v1"' } }));
+  assert.equal(new TextDecoder().decode(await first), "v1-body");
+  assert.equal(stored()?.version, "2");
+  assert.equal(new TextDecoder().decode(stored()?.bytes), "v2-body");
+});
+
+test("a recovered release database deferred by missing SQL is staged and revalidated as recovery", async (t) => {
+  const { cachedBinary, stored, ValidationDeferredError } = setup(null);
+  let fetchCount = 0;
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    fetchCount++;
+    const range = new Headers(init.headers).get("Range");
+    if (range) return conflictingRanges(range);
+    return new Response("recovered-sql", { headers: { etag: '"r1"' } });
+  });
+  let ready = false;
+  const sources: string[] = [];
+  const options = {
+    database: "release" as const,
+    chunkSize: 5_000_000,
+    validate(_bytes: ArrayBuffer, source: "cache" | "download" | "recovery") {
+      sources.push(source);
+      if (!ready) throw new ValidationDeferredError("SQL 未就绪");
+    },
+  };
+  await assert.rejects(cachedBinary(releaseUrl, options), ValidationDeferredError);
+  assert.equal(stored(), undefined);
+  assert.equal(fetchCount, 3);
+  ready = true;
+  const result = await cachedBinary(releaseUrl, options);
+  assert.equal(new TextDecoder().decode(result), "recovered-sql");
+  assert.equal(fetchCount, 3);
+  assert.deepEqual(sources, ["recovery", "recovery"]);
+  assert.equal(stored()?.etag, '"r1"');
+});
+
+test("aborting while saving to IndexedDB rejects without reporting completion", async (t) => {
+  const saveGate = Promise.withResolvers<void>();
+  const saveStarted = Promise.withResolvers<void>();
+  const { cachedBinary } = setup(null, {
+    onUpdate: async () => {
+      saveStarted.resolve();
+      await saveGate.promise;
+    },
+  });
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    const range = new Headers(init.headers).get("Range");
+    if (range) return conflictingRanges(range);
+    return new Response("recovered-abort");
+  });
+  const controller = new AbortController();
+  const progress: number[] = [];
+  const loading = cachedBinary(releaseUrl, {
+    database: "release",
+    chunkSize: 5_000_000,
+    signal: controller.signal,
+    progress: (value) => progress.push(value),
+    validate: () => {},
+  });
+  await saveStarted.promise;
+  controller.abort();
+  saveGate.resolve();
+  await assert.rejects(loading, /资源加载已取消/);
+  assert.ok(!progress.includes(1));
 });

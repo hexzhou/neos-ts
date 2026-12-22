@@ -97,6 +97,12 @@ test("only matching upstream URLs resolve to same-origin paths with canonical qu
     assert.equal(resolveCdnProxyUrl(url), undefined);
   location.protocol = "file:";
   assert.equal(resolveCdnProxyUrl(raw), undefined);
+  location.protocol = "blob:";
+  assert.equal(resolveCdnProxyUrl(raw), undefined);
+  module.exports.setCdnProxyOrigin("https://example.test");
+  assert.equal(resolveCdnProxyUrl(raw), "https://example.test" + path);
+  module.exports.setCdnProxyOrigin("javascript:alert(1)");
+  assert.equal(resolveCdnProxyUrl(raw), undefined);
 });
 
 test("progress uses decoded lengths and never divides by the compressed length", async (t) => {
@@ -351,6 +357,189 @@ test(
     await assert.rejects(run(), /版本检查失败/);
     await run();
     assert.deepEqual(calls, [version, origin + version, origin + version]);
+  },
+);
+
+test(
+  "cross-origin blob replay worker uses the page origin to reach the same-origin CDN proxy",
+  { timeout: 3000 },
+  async (t) => {
+    const { outputFiles } = await build({
+      entryPoints: [
+        "src/api/ocgcore/replayWorker.ts",
+        "src/api/ocgcore/replayYrp.worker.ts",
+      ],
+      bundle: true,
+      platform: "node",
+      format: "cjs",
+      outdir: "out",
+      write: false,
+      define: {
+        "import.meta.env": '{"DEV":false}',
+        "globalThis.location": "location",
+      },
+      external: ["../releasedCardCode", "./replayYrp.worker.ts?worker&url"],
+      plugins: [
+        {
+          name: "replay-lua-fetch",
+          setup(builder) {
+            builder.onLoad({ filter: /\/localReplayEngine\.ts$/ }, () => ({
+              contents: `
+            import { fetchCdnResource } from "@/infra/cdnProxy";
+            export async function renderYrp(_yrp, data, resources) {
+              const res = await fetchCdnResource(resources.preReleaseScriptsUrl + "/c1000001.lua?v=9");
+              if ((await res.text()) !== "lua-ok") throw new Error("脚本加载失败");
+              return { decks: [], replay: data };
+            }`,
+            }));
+          },
+        },
+      ],
+    });
+    const pageLocation = new URL("https://neos.example.test/duel");
+    const blobLocation = {
+      protocol: "blob:",
+      href: "blob:https://neos.example.test/worker-id",
+      origin: "null",
+    };
+    const loadWorker = compileFunction(
+      outputFiles.find((file) => file.path.endsWith("/replayYrp.worker.js"))!
+        .text,
+      ["self", "location"],
+    );
+    class BlobReplayWorker {
+      onmessage!: (event: { data: unknown }) => void;
+      constructor(url: unknown) {
+        assert.match(String(url), /^blob:/);
+      }
+      postMessage(data: unknown) {
+        const scope = {
+          onmessage: (_event: { data: unknown }) => {},
+          postMessage: (response: unknown) =>
+            this.onmessage({ data: response }),
+        };
+        loadWorker(scope, blobLocation);
+        scope.onmessage({ data });
+      }
+      terminate() {}
+    }
+    const entry = {
+      exports: {} as typeof import("../../src/api/ocgcore/replayWorker.ts"),
+    };
+    compileFunction(
+      outputFiles.find((file) => file.path.endsWith("/replayWorker.js"))!.text,
+      ["module", "require", "Worker", "location"],
+    )(
+      entry,
+      (name: string) =>
+        name.endsWith("?worker&url")
+          ? "https://assets.example.test/worker.js"
+          : {},
+      BlobReplayWorker,
+      pageLocation,
+    );
+    const calls: string[] = [];
+    const expectedProxy =
+      "https://neos.example.test/cdn/ygopro-super-pre/data/script/c1000001.lua?v=9";
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      calls.push(url);
+      if (url === expectedProxy)
+        return new Response("lua-ok", { headers: marked });
+      return new Response(null, { status: 503 });
+    });
+    const data = replayFixture();
+    await entry.exports.runReplayWorker(data, {
+      resources: {
+        preReleaseScriptsUrl: origin + pre + "script",
+        scripts: [],
+        sqlWasm: data,
+        databases: { release: data, preRelease: data },
+      },
+    });
+    assert.deepEqual(calls, [expectedProxy]);
+  },
+);
+
+test(
+  "renderLocalReplay fetches script.zip in 5MB segments and retries only the failed segment",
+  { timeout: 3000 },
+  async (t) => {
+    const { outputFiles } = await build({
+      entryPoints: ["src/api/ocgcore/localReplay.ts"],
+      bundle: true,
+      platform: "node",
+      format: "cjs",
+      write: false,
+      external: ["idb-keyval", "crypto", "./replayWorker", "@/middleware/sqlite"],
+      define: {
+        "import.meta.env":
+          '{"DEV":false,"BASE_URL":"https://example.test/","NEOS_REPLAY_SCRIPT":"script.zip"}',
+        "globalThis.location":
+          '{"protocol":"https:","href":"https://example.test/"}',
+      },
+    });
+    let receivedScripts: ArrayBuffer[] = [];
+    const mod = {
+      exports: {} as typeof import("../../src/api/ocgcore/localReplay.ts"),
+    };
+    compileFunction(outputFiles[0].text, ["module", "require"])(
+      mod,
+      (id: string) => {
+        if (id === "idb-keyval")
+          return {
+            get: async () => undefined,
+            update: async () => {},
+          };
+        if (id === "./replayWorker")
+          return {
+            runReplayWorker: async (
+              _data: ArrayBuffer,
+              opts: { resources: { scripts: ArrayBuffer[] } },
+            ) => {
+              receivedScripts = opts.resources.scripts;
+              return { decks: [] };
+            },
+          };
+        if (id === "@/middleware/sqlite")
+          return {
+            getReplaySqlResources: () => ({
+              sqlWasm: new ArrayBuffer(0),
+              databases: {
+                release: new ArrayBuffer(0),
+                preRelease: new ArrayBuffer(0),
+              },
+            }),
+          };
+        return {};
+      },
+    );
+    const ranges: (string | null)[] = [];
+    let secondSegmentAttempts = 0;
+    const part1 = new Uint8Array([0x50, 0x4b, 0x03, 0x04]);
+    const part2 = new Uint8Array([0x05, 0x06, 0x07, 0x08]);
+    t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+      const range = new Headers(init.headers).get("range");
+      ranges.push(range);
+      if (range === "bytes=0-4999999") {
+        return new Response(part1, {
+          status: 206,
+          headers: { "content-range": "bytes 0-3/8" },
+        });
+      }
+      secondSegmentAttempts++;
+      if (secondSegmentAttempts === 1) return new Response(null, { status: 503 });
+      return new Response(part2, {
+        status: 206,
+        headers: { "content-range": "bytes 4-7/8" },
+      });
+    });
+    await mod.exports.renderLocalReplay(new ArrayBuffer(0));
+    assert.deepEqual(ranges, ["bytes=0-4999999", "bytes=4-7", "bytes=4-7"]);
+    assert.equal(receivedScripts.length, 1);
+    assert.deepEqual(
+      new Uint8Array(receivedScripts[0]),
+      new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]),
+    );
   },
 );
 

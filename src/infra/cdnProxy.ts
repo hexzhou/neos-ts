@@ -6,6 +6,7 @@ import { type FetchOptions, pfetch, ResourceHttpError } from "./pfetch";
 export { CDN_PROXY_HEADER };
 
 let proxyUnavailable = false;
+let proxyOrigin = "";
 
 export function isCdnProxyUnavailable() {
   return proxyUnavailable;
@@ -15,8 +16,26 @@ export function setCdnProxyUnavailable(value: boolean) {
   proxyUnavailable = value;
 }
 
+export function setCdnProxyOrigin(origin?: string) {
+  if (!origin) {
+    proxyOrigin = "";
+    return;
+  }
+  try {
+    const parsed = new URL(origin);
+    proxyOrigin =
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      parsed.origin === origin
+        ? parsed.origin
+        : "";
+  } catch {
+    proxyOrigin = "";
+  }
+}
+
 export function resetCdnProxyState() {
   setCdnProxyUnavailable(false);
+  setCdnProxyOrigin();
 }
 
 export function resolveCdnProxyUrl(
@@ -25,14 +44,16 @@ export function resolveCdnProxyUrl(
 ) {
   const prefix = proxyPath.replace(/\/+$/, "");
   const protocol = globalThis.location?.protocol;
-  if (
-    !/^\/(?!\/)[^\\?#]+$/.test(prefix) ||
-    (protocol !== "http:" && protocol !== "https:")
-  )
+  const sameOrigin = protocol === "http:" || protocol === "https:";
+  if (!/^\/(?!\/)[^\\?#]+$/.test(prefix) || (!sameOrigin && !proxyOrigin))
     return;
   const resource = matchCdnResource(rawUrl);
   if (resource?.origin === CDN_ORIGIN)
-    return prefix + resource.path.slice("/cdn".length);
+    return (
+      (sameOrigin ? "" : proxyOrigin) +
+      prefix +
+      resource.path.slice("/cdn".length)
+    );
 }
 
 function isProxyResponse(response: Response) {

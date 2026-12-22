@@ -1,5 +1,6 @@
 import {
   isCdnProxyUnavailable,
+  setCdnProxyOrigin,
   setCdnProxyUnavailable,
 } from "@/infra/cdnProxy";
 
@@ -12,6 +13,7 @@ interface ReplayWorkerRequest {
   game: number;
   resources?: ReplayResources;
   cdnProxyUnavailable: boolean;
+  cdnProxyOrigin?: string;
 }
 
 interface ReleasedCodesReply {
@@ -36,6 +38,7 @@ self.onmessage = async ({
     resolve?.(message.releasedCardCodes);
     return;
   }
+  setCdnProxyOrigin(message.cdnProxyOrigin);
   setCdnProxyUnavailable(message.cdnProxyUnavailable);
   try {
     const yrp = parseYrp(message.data, !message.resources);

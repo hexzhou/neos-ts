@@ -62,6 +62,7 @@ let sqlFailure: ValidationDeferredError | undefined;
 let sqlProgress = 0;
 const sqlListeners = new Set<(value: number) => void>();
 let initGeneration = 0;
+let activeInitAbort: AbortController | undefined;
 let cardSources: CardSources | undefined;
 
 export function isCardDatabaseReady(): boolean {
@@ -95,6 +96,11 @@ function loadSql(onProgress?: (progress: number) => void) {
     })
       .then((response) => response.arrayBuffer())
       .then(async (wasmBinary) => {
+        if (
+          typeof WebAssembly?.validate === "function" &&
+          !WebAssembly.validate(wasmBinary)
+        )
+          throw new Error("数据库引擎文件不完整，请重试");
         const SQL = await initSqlJs({ wasmBinary });
         sqlWasm = wasmBinary;
         reportSqlProgress(1);
@@ -158,6 +164,9 @@ async function validate(
 }
 
 async function initializeDatabases(info: InitInfo, generation: number) {
+  activeInitAbort?.abort();
+  const controller = new AbortController();
+  activeInitAbort = controller;
   const locale = getCardResourceLocale();
   const releaseDbUrl = info.releaseDbUrl.replace("zh-CN", locale);
   const preReleaseDbUrl = info.preReleaseDbUrl.replace("zh-CN", locale);
@@ -172,17 +181,22 @@ async function initializeDatabases(info: InitInfo, generation: number) {
     database: "release" satisfies CardDatabase,
     chunkSize: 5_000_000,
     staleWhileRevalidate: true,
+    signal: controller.signal,
     progress: (value) => progress("release", value),
     validate,
   });
   const preReleasePromise = Promise.resolve(info.preReleaseDbVersion).then(
-    (version) =>
-      cachedBinary(preReleaseDbUrl, {
+    (version) => {
+      if (controller.signal.aborted || generation !== initGeneration)
+        throw new Error("资源初始化已被新请求替代");
+      return cachedBinary(preReleaseDbUrl, {
         database: "prerelease" satisfies CardDatabase,
         version,
+        signal: controller.signal,
         progress: (value) => progress("preRelease", value),
         validate,
-      }),
+      });
+    },
   );
   const inputs = [sql, releasePromise, preReleasePromise] as const;
 
@@ -196,9 +210,12 @@ async function initializeDatabases(info: InitInfo, generation: number) {
   } catch (error) {
     // 等待其余下载停止写入进度和缓存，再允许下一轮初始化。
     await Promise.allSettled(inputs);
+    if (generation !== initGeneration)
+      throw new Error("资源初始化已被新请求替代");
     throw error;
   } finally {
     loading = false;
+    if (activeInitAbort === controller) activeInitAbort = undefined;
   }
 }
 

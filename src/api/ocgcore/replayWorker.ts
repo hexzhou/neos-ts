@@ -93,11 +93,16 @@ export function runReplayWorker(
         else finish(undefined, response.result);
       };
       // 保留原文件，提取卡组与重新播放都可能再次使用。
+      const cdnProxyOrigin =
+        location.protocol === "http:" || location.protocol === "https:"
+          ? location.origin
+          : undefined;
       worker.postMessage({
         data,
         game: options.game ?? 1,
         resources: options.resources,
         cdnProxyUnavailable: isCdnProxyUnavailable(),
+        cdnProxyOrigin,
       });
     } catch (error) {
       finish(error instanceof Error ? error : new Error(String(error)));
