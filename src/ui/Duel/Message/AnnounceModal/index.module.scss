@@ -1,22 +1,59 @@
 .container {
   display: flex;
   flex-direction: column;
+  min-height: 0;
+
+  > * {
+    flex: none;
+  }
+
+  .results {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
+}
+
+// 分页和长卡名可能占满正文，矮屏让搜索、结果与分页一起滚动。
+@mixin scroll-all {
+  .container {
+    overflow-y: auto;
+    .results {
+      flex: none;
+      overflow: visible;
+    }
+  }
+}
+
+.search {
+  display: flex;
+  gap: 8px;
+  align-items: center;
 
   .input {
-    display: flex;
+    min-width: 0;
+    flex: 1;
+  }
+
+  @media (max-width: 480px) {
+    flex-direction: column;
+    align-items: stretch;
+    .input {
+      flex: none;
+    }
   }
 }
 
 .card {
-  width: 6.25rem;
+  width: 88px;
   flex-shrink: 0;
 }
 
 .summary {
   display: flex;
   flex-direction: column;
-  gap: 0.25rem;
-  margin: 0.75rem 0;
+  gap: 4px;
+  margin: 8px 0;
   overflow-wrap: anywhere;
 }
 
@@ -28,12 +65,12 @@
   display: flex;
   align-items: center;
   width: 100%;
-  padding: 0.75rem 0.25rem;
+  padding: 8px 4px;
 
   > span:last-child {
     display: flex;
     align-items: center;
-    gap: 0.75rem;
+    gap: 8px;
     min-width: 0;
   }
 
@@ -46,10 +83,37 @@
 .description {
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: 8px;
   overflow-wrap: anywhere;
 }
 
 .pagination {
-  margin-top: 0.75rem;
+  margin-top: 8px;
+}
+
+@mixin compact {
+  .announce:global(.neos-modal) :global(.neos-modal-body) {
+    padding-block: 4px !important;
+  }
+  .summary {
+    flex-flow: row wrap;
+    gap: 0 12px;
+    margin: 4px 0;
+  }
+  .card {
+    width: 56px;
+  }
+}
+
+@media (max-height: 480px) {
+  @include compact;
+}
+
+@media (max-height: 360px), (max-width: 480px) and (max-height: 480px) {
+  @include scroll-all;
+}
+
+:global(html[data-duel-short-viewport]) {
+  @include compact;
+  @include scroll-all;
 }

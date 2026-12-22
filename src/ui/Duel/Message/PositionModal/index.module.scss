@@ -1,24 +1,28 @@
 .container {
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: 10.5rem;
+  grid-auto-columns: 124px;
   align-items: center;
   justify-content: safe center;
-  gap: clamp(0.5rem, 2vw, 1rem);
-  padding: 1rem 0.125rem;
+  gap: 12px;
+  padding: 8px 2px;
   overflow-x: auto;
 
-  button {
+  @media (max-width: 602px) {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(auto-fit, 124px);
+  }
+
+  button:global(.neos-btn) {
     display: flex;
     align-items: center;
     justify-content: center;
     width: 100%;
     min-width: 0;
-    height: auto;
-    aspect-ratio: 1;
-    padding: 0.5rem;
+    height: 124px;
+    padding: 0;
     background: transparent;
-    border-color: #899e96;
+    border-color: var(--edge);
 
     &:hover,
     &:focus-visible {
@@ -28,7 +32,7 @@
   }
 
   img {
-    width: 6.25rem;
+    width: 84px;
     flex-shrink: 0;
     aspect-ratio: 59 / 86;
     object-fit: contain;
@@ -41,8 +45,14 @@
 }
 
 :global(html:is([data-duel-portrait], [data-duel-landscape])) .container {
+  grid-auto-flow: column;
+  grid-template-columns: none;
   grid-auto-columns: minmax(72px, 94px);
   gap: 5px;
   padding-block: 4px;
+  button:global(.neos-btn) {
+    height: auto;
+    aspect-ratio: 1;
+  }
   img { width: 63%; }
 }

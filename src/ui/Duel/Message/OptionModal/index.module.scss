@@ -1,5 +1,15 @@
+.options {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+
+  > :global([data-overlayscrollbars]) {
+    min-height: 0;
+  }
+}
+
 .hint {
-  margin: 0 0 0.75rem;
+  margin: 0 0 12px;
   line-height: 1.6;
 }
 
@@ -11,11 +21,16 @@
 .source {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
-  margin-bottom: 0.75rem;
+  gap: 12px;
+  margin-bottom: 12px;
 
   > div:first-child {
     flex-shrink: 0;
+  }
+
+  > div:last-child {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   span,
@@ -24,8 +39,8 @@
   }
 
   span {
-    margin-bottom: 0.25rem;
-    font-size: 0.75rem;
+    margin-bottom: 4px;
+    font-size: 12px;
     opacity: 0.7;
   }
 }

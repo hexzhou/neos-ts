@@ -4,6 +4,7 @@ import { optionState } from "@/service/duel/decisions";
 import { matStore } from "@/stores";
 import { Button } from "@/ui/controls";
 import { ScrollableArea, YgoCard } from "@/ui/Shared";
+import dialogStyles from "@/ui/Shared/LobbyDialog/index.module.scss";
 
 import { NeosModal } from "../NeosModal";
 import styles from "./index.module.scss";
@@ -16,6 +17,7 @@ export const OptionModal = () => {
   return (
     <NeosModal
       movable
+      className={dialogStyles.listDialog}
       title={title}
       open={!!list}
       footer={
@@ -29,9 +31,13 @@ export const OptionModal = () => {
         </Button>
       }
     >
-      <div data-testid="duel-option-modal" data-option-min={min}>
-        {hint.esHint && <p className={styles.hint}>{hint.esHint}</p>}
-        <ScrollableArea maxHeight="50vh" className={styles.container}>
+      <div
+        className={styles.options}
+        data-testid="duel-option-modal"
+        data-option-min={min}
+      >
+        <ScrollableArea className={styles.container}>
+          {hint.esHint && <p className={styles.hint}>{hint.esHint}</p>}
           <div className={styles["check-card-group"]}>
             {options.map((option) => (
               <button
@@ -52,7 +58,7 @@ export const OptionModal = () => {
                       data-testid="duel-option-card"
                       data-card-code={option.card.id}
                     >
-                      <YgoCard code={option.card.id} width="3.5rem" />
+                      <YgoCard code={option.card.id} width="56px" />
                       <div>
                         <span>效果来源</span>
                         <strong>

@@ -41,8 +41,7 @@
     sans-serif;
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  padding-right: 1.5rem;
+  gap: 6px;
   cursor: grab;
   user-select: none;
 
@@ -57,7 +56,8 @@
 
 .prompt {
   min-width: 0;
-  max-height: 26dvh;
+  max-height: calc(1.4em * 4);
+  max-height: 4lh;
   overflow-y: auto;
   overscroll-behavior: contain;
   touch-action: pan-y;
@@ -66,8 +66,8 @@
 .grip {
   display: grid;
   place-items: center;
-  min-width: 24px;
-  min-height: 32px;
+  min-width: 18px;
+  min-height: 24px;
   touch-action: none;
   color: var(--gold);
   flex-shrink: 0;
@@ -133,5 +133,33 @@
   font-size: 13px;
   .grip {
     min-width: 24px;
+  }
+}
+
+@include utils.short-duel-window {
+  .prompt {
+    max-height: min(calc(1.4em * 2), 24dvh);
+    max-height: min(2lh, 24dvh);
+  }
+}
+
+@supports (height: round(down, 2lh, 1lh)) {
+  :global(html[data-duel-landscape]) {
+    // 横屏标题上限为场地高度的 31%，扣除横幅内边距和底边框。
+    .prompt {
+      max-height: clamp(
+        1lh,
+        round(down, var(--duel-surface-height) * 0.31 - 10px, 1lh),
+        4lh
+      );
+    }
+  }
+  :global(html:is([data-duel-portrait], [data-duel-landscape])) {
+    :global(.duel-docked) .modal .prompt {
+      max-height: max(
+        1lh,
+        round(down, min(84px, var(--duel-dock-limit) * 0.32), 1lh)
+      );
+    }
   }
 }

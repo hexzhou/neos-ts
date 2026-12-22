@@ -3,7 +3,7 @@ import { useSnapshot } from "valtio";
 
 import { revealState } from "@/service/duel/decisions";
 import { Button } from "@/ui/controls";
-import { ScrollableArea, YgoCard } from "@/ui/Shared";
+import { YgoCard } from "@/ui/Shared";
 
 import { showCardModal } from "../CardModal";
 import { NeosModal } from "../NeosModal";
@@ -16,9 +16,10 @@ export const ConfirmCardsModal = () => {
   return (
     <NeosModal
       movable
+      rootClassName="duel-card-confirm"
       title={`确认卡片：${cards.length} 张`}
       open={!!request}
-      width="38.25rem"
+      width="min(612px, calc(100vw - 24px))"
       closable={false}
       keyboard={false}
       footer={
@@ -31,23 +32,21 @@ export const ConfirmCardsModal = () => {
         </Button>
       }
     >
-      <ScrollableArea maxHeight="50vh">
-        <div className={styles.cards} data-testid="duel-confirm-cards-modal">
-          {cards.map((card) => (
-            <button
-              type="button"
-              key={card.uuid}
-              className={styles.card}
-              data-testid="duel-confirm-card"
-              data-card-code={card.meta.id}
-              aria-label={card.meta.text.name || `卡片 ${card.meta.id}`}
-              onClick={() => showCardModal(card)}
-            >
-              <YgoCard code={card.meta.id} />
-            </button>
-          ))}
-        </div>
-      </ScrollableArea>
+      <div className={styles.cards} data-testid="duel-confirm-cards-modal">
+        {cards.map((card) => (
+          <button
+            type="button"
+            key={card.uuid}
+            className={styles.card}
+            data-testid="duel-confirm-card"
+            data-card-code={card.meta.id}
+            aria-label={card.meta.text.name || `卡片 ${card.meta.id}`}
+            onClick={() => showCardModal(card)}
+          >
+            <YgoCard code={card.meta.id} />
+          </button>
+        ))}
+      </div>
     </NeosModal>
   );
 };

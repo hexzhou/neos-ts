@@ -5,7 +5,7 @@ import { getCardDisplayName, ygopro } from "@/api";
 import { isGraveInspectionBlocked } from "@/api/duelHints";
 import { cardStore, CardType, matStore } from "@/stores";
 import { registerDuelDialogReset } from "@/stores/duelDialogs";
-import { Drawer, Space } from "@/ui/controls";
+import { Drawer } from "@/ui/controls";
 import { YgoCard } from "@/ui/Shared";
 
 import { cancelOnRightClick } from "../../cancelOnRightClick";
@@ -14,7 +14,7 @@ import { CardHints } from "../CardHints";
 import { showCardModal } from "../CardModal";
 import styles from "./index.module.scss";
 
-const DRAWER_WIDTH = "10rem";
+const DRAWER_WIDTH = "168px";
 
 const defaultStore = {
   zone: ygopro.CardZone.HAND,
@@ -85,7 +85,7 @@ export const CardListModal = () => {
       {graveBlocked ? (
         <p data-testid="grave-inspection-blocked">暂不能查看自己的墓地</p>
       ) : (
-        <Space direction="vertical" className={styles.entries}>
+        <div className={styles.entries}>
           {cardList.map((card) => {
             const { name, renamed } = getCardDisplayName(
               card.meta,
@@ -117,7 +117,7 @@ export const CardListModal = () => {
               </button>
             );
           })}
-        </Space>
+        </div>
       )}
     </Drawer>
   );

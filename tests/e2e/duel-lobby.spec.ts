@@ -26,6 +26,7 @@ import {
 
 import { CTOS_JOIN_GAME } from "../../src/api/ocgcore/ocgAdapter/protoDecl";
 import { localReplayResources } from "../helpers/localReplayResources";
+import { expectDialogScroll } from "./helpers/dialog-geometry";
 import { serverReplayPayload } from "./helpers/serverReplay";
 
 async function mockLobbyResources(page: Page) {
@@ -628,6 +629,50 @@ test("replay deck extraction takes focus and keeps the field sharp", async ({
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   await expect(trigger).toBeFocused();
+});
+
+test("appearance and deck filter keep a single scroll area and visible actions on tablets and short screens", async ({
+  page,
+}) => {
+  await mockLobbyResources(page);
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.goto("/match", { waitUntil: "domcontentloaded" });
+  await page.getByTestId("match-mode-appearance").click();
+  const appearance = page.getByRole("dialog").filter({
+    has: page.getByTestId("sleeve-slot-meMain"),
+  });
+  const last = appearance.getByTestId("sleeve-option").last();
+  for (const [width, height] of [
+    [1024, 768],
+    [844, 530],
+    [844, 390],
+    [390, 844],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await expectDialogScroll(
+      appearance,
+      height >= 530 ? "list" : "body",
+      height >= 530 ? appearance.getByRole("group") : undefined,
+    );
+    if (height >= 530)
+      await expect(
+        appearance.getByTestId("sleeve-slot-opExtra"),
+      ).toBeInViewport({ ratio: 0.99 });
+    await expect(last).toBeInViewport({ ratio: 0.95 });
+  }
+  await appearance.locator(".neos-modal-footer button").click();
+
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.goto("/build", { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: /筛选/ }).first().click();
+  const filter = page.getByRole("dialog", { name: "卡片筛选" });
+  await expectDialogScroll(filter, "none");
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expectDialogScroll(filter, "body");
+  const max = filter.getByRole("spinbutton").last();
+  await expect(max).toBeInViewport({ ratio: 0.99 });
+  await filter.getByRole("button", { name: "确定" }).click();
+  await expect(filter).toBeHidden();
 });
 
 test("the deck filter keeps keyboard selection until cleared and restores focus", async ({

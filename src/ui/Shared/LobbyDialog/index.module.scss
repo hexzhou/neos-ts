@@ -11,8 +11,9 @@
   }
 }
 .banner {
+  --banner-inset: 20px;
   min-height: 68px;
-  padding: 12px 66px 12px 20px;
+  padding: 12px var(--banner-end, 66px) 12px var(--banner-inset);
   position: relative;
   display: flex;
   gap: 14px;
@@ -27,6 +28,9 @@
   font:
     800 23px/1.2 system-ui,
     sans-serif;
+  &.noClose {
+    --banner-end: var(--banner-inset);
+  }
   > div {
     min-width: 0;
     overflow-wrap: anywhere;
@@ -51,7 +55,7 @@
   }
   .banner {
     min-height: 58px;
-    padding-left: 12px;
+    --banner-inset: 12px;
     font-size: 20px;
     img {
       width: 32px;
@@ -70,6 +74,15 @@
 .padded :global(.neos-modal-body) {
   padding: 18px 20px;
 }
+
+// 列表占用剩余高度时，只在列表内滚动。
+.listDialog :global(.neos-modal-body) {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+}
+
 @media (max-width: 575px) {
   .padded :global(.neos-modal-body) {
     padding: 12px;
@@ -79,6 +92,26 @@
   }
   .dialog :global(.neos-modal-footer) {
     padding: 10px 12px;
+  }
+}
+
+@include utils.short-duel-window {
+  .dialog {
+    .banner {
+      min-height: 42px;
+      padding-block: 4px;
+      img {
+        width: 30px;
+        height: 30px;
+      }
+    }
+    :global(.neos-modal-close) {
+      top: 4px;
+    }
+    &.padded :global(.neos-modal-body),
+    :global(.neos-modal-footer) {
+      padding-block: 4px;
+    }
   }
 }
 
@@ -164,8 +197,9 @@ $dialog-ease: cubic-bezier(0.16, 0.84, 0.24, 1);
 // Preserve the shared frame, but give the question the entire heading on phones.
 :global(html:is([data-duel-portrait], [data-duel-landscape])) .dialog {
   .banner {
+    --banner-inset: 8px;
     min-height: 42px;
-    padding: 4px 44px 5px 8px;
+    padding: 4px var(--banner-end, 44px) 5px var(--banner-inset);
     font-size: 15px;
     line-height: 1.35;
     background: linear-gradient(110deg, #73e1ff25, transparent);
@@ -203,8 +237,9 @@ $dialog-ease: cubic-bezier(0.16, 0.84, 0.24, 1);
 
 :global(html[data-duel-portrait]) .dialog {
   .banner {
+    --banner-inset: 5px;
     min-height: 36px;
-    padding: 1px 40px 1px 5px;
+    padding: 1px var(--banner-end, 40px) 1px var(--banner-inset);
     font-size: 14px;
   }
   :global(.neos-modal-close) {

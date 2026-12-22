@@ -142,7 +142,7 @@ export const CardModal = () => {
             {/* TODO: 展示星级/LINK数 */}
           </div>
         </div>
-        <Divider style={{ margin: "0.625rem 0" }}></Divider>
+        <Divider style={{ margin: "10px 0" }} />
         <div className={styles.effects}>
           {liveCard && <CardHints card={liveCard as CardType} />}
           {summonIncomplete && (
@@ -163,7 +163,7 @@ export const CardModal = () => {
             effect ? (
               <React.Fragment key={index}>
                 {index > 0 && desc[0] && (
-                  <Divider style={{ margin: "0.625rem 0" }} />
+                  <Divider style={{ margin: "10px 0" }} />
                 )}
                 {desc.length > 1 && (
                   <p className={styles.effectHeading}>

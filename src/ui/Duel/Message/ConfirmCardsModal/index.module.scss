@@ -1,12 +1,12 @@
 .cards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(6.25rem, 1fr));
-  gap: 1rem;
-  padding: 0.5rem;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: 12px;
+  padding: 8px;
 }
 
 .card {
-  width: 6.25rem;
+  width: 96px;
   justify-self: center;
   padding: 0;
   border: 0;

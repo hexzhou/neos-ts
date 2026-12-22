@@ -1,5 +1,6 @@
 import { SearchOutlined } from "@ant-design/icons";
-import React, { useEffect, useRef, useState } from "react";
+import classNames from "classnames";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSnapshot } from "valtio";
 
@@ -7,7 +8,8 @@ import type { CardMeta } from "@/api";
 import { quoteCardName } from "@/api/cardText";
 import { declarationState } from "@/service/duel/decisions";
 import { Button, Checkbox, Input, Pagination } from "@/ui/controls";
-import { ScrollableArea, YgoCard } from "@/ui/Shared";
+import { YgoCard } from "@/ui/Shared";
+import dialogStyles from "@/ui/Shared/LobbyDialog/index.module.scss";
 
 import { NeosModal } from "../NeosModal";
 import styles from "./index.module.scss";
@@ -26,10 +28,15 @@ export const AnnounceModal: React.FC = () => {
   const { t } = useTranslation("BuildDeck");
   const [cardList, setCardList] = useState<CardMeta[]>([]);
   const [page, setPage] = useState(1);
+  const containerRef = useRef<HTMLDivElement>(null);
   const composing = useRef(false);
   const pageStart = (page - 1) * PAGE_SIZE;
   const visibleCards = cardList.slice(pageStart, pageStart + PAGE_SIZE);
   const selectionOnPage = visibleCards.some((card) => card.id === selected?.id);
+
+  useLayoutEffect(() => {
+    containerRef.current?.scrollTo({ top: 0 });
+  }, [page]);
 
   const handleSearch = () => {
     if (!search) return;
@@ -52,6 +59,7 @@ export const AnnounceModal: React.FC = () => {
   return (
     <NeosModal
       movable
+      className={classNames(dialogStyles.listDialog, styles.announce)}
       title="请输入关键字并选择宣言的卡"
       open={!!request}
       footer={
@@ -65,46 +73,52 @@ export const AnnounceModal: React.FC = () => {
         </Button>
       }
     >
-      <div className={styles.container} data-testid="duel-announce-modal">
-        <Input
-          className={styles.input}
-          data-testid="duel-announce-search"
-          aria-label="宣言卡片搜索"
-          placeholder="请输入宣言卡名(或关键字)"
-          variant="borderless"
-          value={searchWord}
-          onChange={(e) => setSearchWord(e.target.value)}
-          suffix={
-            <Button
-              data-testid="duel-announce-search-submit"
-              aria-label="搜索宣言卡片"
-              type="text"
-              icon={<SearchOutlined />}
-              onClick={() => handleSearch()}
-            />
-          }
-          onCompositionStart={() => (composing.current = true)}
-          onCompositionEnd={() => (composing.current = false)}
-          onKeyDown={(event) => {
-            if (
-              event.key === "Enter" &&
-              !composing.current &&
-              !event.nativeEvent.isComposing &&
-              event.nativeEvent.keyCode !== 229
-            ) {
-              event.preventDefault();
-              handleSearch();
+      <div
+        ref={containerRef}
+        className={styles.container}
+        data-testid="duel-announce-modal"
+      >
+        <div className={styles.search}>
+          <Input
+            className={styles.input}
+            data-testid="duel-announce-search"
+            aria-label="宣言卡片搜索"
+            placeholder="请输入宣言卡名(或关键字)"
+            variant="borderless"
+            value={searchWord}
+            onChange={(e) => setSearchWord(e.target.value)}
+            suffix={
+              <Button
+                data-testid="duel-announce-search-submit"
+                aria-label="搜索宣言卡片"
+                type="text"
+                icon={<SearchOutlined />}
+                onClick={() => handleSearch()}
+              />
             }
-          }}
-          allowClear
-        />
-        <Checkbox
-          data-testid="duel-announce-name-only"
-          checked={namesOnly}
-          onChange={(event) => setNamesOnly(event.target.checked)}
-        >
-          {t("SearchNameOnly")}
-        </Checkbox>
+            onCompositionStart={() => (composing.current = true)}
+            onCompositionEnd={() => (composing.current = false)}
+            onKeyDown={(event) => {
+              if (
+                event.key === "Enter" &&
+                !composing.current &&
+                !event.nativeEvent.isComposing &&
+                event.nativeEvent.keyCode !== 229
+              ) {
+                event.preventDefault();
+                handleSearch();
+              }
+            }}
+            allowClear
+          />
+          <Checkbox
+            data-testid="duel-announce-name-only"
+            checked={namesOnly}
+            onChange={(event) => setNamesOnly(event.target.checked)}
+          >
+            {t("SearchNameOnly")}
+          </Checkbox>
+        </div>
         <div className={styles.summary} role="status" aria-live="polite">
           <span data-testid="duel-announce-results-count">
             共 {cardList.length} 张
@@ -119,7 +133,11 @@ export const AnnounceModal: React.FC = () => {
               : "尚未选择卡片"}
           </span>
         </div>
-        <ScrollableArea key={page} maxHeight="50vh">
+        <div
+          key={page}
+          className={styles.results}
+          data-testid="duel-announce-results"
+        >
           <ul className="neos-list">
             {visibleCards.map((item) => (
               <li
@@ -152,7 +170,7 @@ export const AnnounceModal: React.FC = () => {
               </li>
             ))}
           </ul>
-        </ScrollableArea>
+        </div>
         {cardList.length > PAGE_SIZE && (
           <Pagination
             className={styles.pagination}

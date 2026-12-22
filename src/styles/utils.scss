@@ -39,3 +39,15 @@
     @content;
   }
 }
+
+// 软键盘可能只改变可视视口，停靠面板仍使用手机布局。
+@mixin short-duel-window {
+  @media (max-height: 360px) {
+    :global(html:not([data-duel-portrait], [data-duel-landscape])) {
+      @content;
+    }
+  }
+  :global(html[data-duel-short-viewport]:not([data-duel-portrait], [data-duel-landscape])) {
+    @content;
+  }
+}

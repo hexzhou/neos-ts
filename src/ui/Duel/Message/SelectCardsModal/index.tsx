@@ -9,10 +9,11 @@ import { matStore } from "@/stores";
 import type { CardSelectionProcess } from "@/stores/cardSelectionProcess";
 import type { CardSelectionOption as Option } from "@/stores/cardSelectionTypes";
 import { tributeContribution } from "@/stores/selectionRules";
-import { Button, Space, Tooltip } from "@/ui/controls";
+import { Button, Tooltip } from "@/ui/controls";
 
 export type { CardSelectionOption as Option } from "@/stores/cardSelectionTypes";
 import { ScrollableArea, YgoCard } from "@/ui/Shared";
+import dialogStyles from "@/ui/Shared/LobbyDialog/index.module.scss";
 
 import { useDecisionPriority } from "../../useDecisionPriority";
 import { groupBy } from "../../utils";
@@ -65,7 +66,7 @@ export const SelectCardsModal: React.FC<SelectCardsModalProps> = ({
       movable
       dock
       rootClassName="duel-card-choice"
-      className={styles.choice}
+      className={classnames(styles.choice, dialogStyles.listDialog)}
       transitionName=""
       maskTransitionName=""
       title={
@@ -81,7 +82,7 @@ export const SelectCardsModal: React.FC<SelectCardsModalProps> = ({
           )}
         </>
       }
-      width={"38.25rem"}
+      width="min(612px, calc(100vw - 24px))"
       okButtonProps={{
         disabled: !state.valid,
       }}
@@ -117,7 +118,7 @@ export const SelectCardsModal: React.FC<SelectCardsModalProps> = ({
         </>
       }
     >
-      <Space
+      <div
         className={styles.picker}
         data-testid="duel-select-cards-modal"
         data-select-min={min}
@@ -126,8 +127,6 @@ export const SelectCardsModal: React.FC<SelectCardsModalProps> = ({
         data-select-is-chain={isChain}
         data-select-cancelable={cancelable}
         data-select-finishable={finishable}
-        direction="vertical"
-        style={{ width: "100%", overflow: "hidden" }}
       >
         <p
           className={styles.progress}
@@ -143,7 +142,7 @@ export const SelectCardsModal: React.FC<SelectCardsModalProps> = ({
             </span>
           )}
         </p>
-        <ScrollableArea maxHeight="50vh" className={styles.groups}>
+        <div className={styles.groups} data-testid="duel-select-card-groups">
           {mustSelects.length > 0 && (
             <section
               className={styles.container}
@@ -266,49 +265,49 @@ export const SelectCardsModal: React.FC<SelectCardsModalProps> = ({
               </div>
             </CardZoneGroup>
           ))}
-        </ScrollableArea>
-        {selecteds.length > 0 && (
-          <section>
-            <h3 className={styles["group-title"]}>
-              {fetchStrings(Region.System, 212)}
-            </h3>
-            <div className={styles["check-group"]}>
-              {selecteds.map((card, i) => (
-                <Tooltip
-                  title={card.effectDesc}
-                  placement="bottom"
-                  key={grouped.length + i}
-                >
-                  <button
-                    type="button"
-                    className={styles.option}
-                    data-testid="duel-select-card-selected-option"
-                    data-card-code={card.meta.id}
-                    data-card-response={card.response}
-                    aria-label={`${
-                      card.meta.text.name || "未知卡片"
-                    }，已选择，查看详情`}
-                    onClick={() => showCardModal(card)}
+          {selecteds.length > 0 && (
+            <section className={styles.container}>
+              <h3 className={styles["group-title"]}>
+                {fetchStrings(Region.System, 212)}
+              </h3>
+              <div className={styles["check-group"]}>
+                {selecteds.map((card, i) => (
+                  <Tooltip
+                    title={card.effectDesc}
+                    placement="bottom"
+                    key={grouped.length + i}
                   >
-                    <span
-                      className={classnames(
-                        styles["check-card"],
-                        styles.selected,
-                      )}
+                    <button
+                      type="button"
+                      className={styles.option}
+                      data-testid="duel-select-card-selected-option"
+                      data-card-code={card.meta.id}
+                      data-card-response={card.response}
+                      aria-label={`${
+                        card.meta.text.name || "未知卡片"
+                      }，已选择，查看详情`}
+                      onClick={() => showCardModal(card)}
                     >
-                      <YgoCard
-                        code={card.meta.id}
-                        targeted={card.targeted}
-                        className={styles.card}
-                      />
-                    </span>
-                  </button>
-                </Tooltip>
-              ))}
-            </div>
-          </section>
-        )}
-      </Space>
+                      <span
+                        className={classnames(
+                          styles["check-card"],
+                          styles.selected,
+                        )}
+                      >
+                        <YgoCard
+                          code={card.meta.id}
+                          targeted={card.targeted}
+                          className={styles.card}
+                        />
+                      </span>
+                    </button>
+                  </Tooltip>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+      </div>
     </NeosModal>
   );
 };

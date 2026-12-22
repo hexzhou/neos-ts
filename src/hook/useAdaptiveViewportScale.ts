@@ -33,11 +33,10 @@ const setViewportScale = ({
   root.toggleAttribute("data-duel-landscape", landscapeDuel);
   root.toggleAttribute("data-duel-portrait", layout === "portraitDuel");
   const visual = window.visualViewport;
+  const visibleHeight = visual?.height ?? window.innerHeight;
+  root.toggleAttribute("data-duel-short-viewport", visibleHeight <= 360);
   if (landscapeDuel) {
-    root.style.setProperty(
-      "--duel-visible-height",
-      `${visual?.height ?? window.innerHeight}px`,
-    );
+    root.style.setProperty("--duel-visible-height", `${visibleHeight}px`);
     root.style.setProperty(
       "--duel-visible-width",
       `${visual?.width ?? window.innerWidth}px`,
@@ -153,6 +152,7 @@ export const useAdaptiveViewportScale = (
       document.documentElement.removeAttribute("data-duel-reader");
       document.documentElement.removeAttribute("data-duel-landscape");
       document.documentElement.removeAttribute("data-duel-portrait");
+      document.documentElement.removeAttribute("data-duel-short-viewport");
       document.documentElement.removeAttribute("data-duel-compact-tools");
       window.visualViewport?.removeEventListener("scroll", scheduleUpdate);
       window.removeEventListener("resize", scheduleUpdate);

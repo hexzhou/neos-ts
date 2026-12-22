@@ -38,6 +38,7 @@ export const Appearance = ({
   );
   return (
     <LobbyDialog
+      className={styles.appearance}
       title={t("SleeveTitle")}
       open={open}
       onCancel={onClose}

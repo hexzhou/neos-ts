@@ -2,6 +2,7 @@ import { expect, type Page, test } from "@playwright/test";
 import initSqlJs from "sql.js";
 
 import { expectReadableInspector } from "./helpers/card-geometry";
+import { expectDialogScroll } from "./helpers/dialog-geometry";
 import { clickCardAction } from "./helpers/live";
 
 test.use({ viewport: { width: 1280, height: 1000 } });
@@ -28,6 +29,21 @@ test.beforeAll(async () => {
   }
   db.run("INSERT INTO datas (id, type) VALUES (1000020, 16385)");
   db.run("INSERT INTO texts VALUES (1000020, '候选衍生物', '')");
+  db.run("INSERT INTO datas (id, type) VALUES (27204311, 33)");
+  db.run("INSERT INTO texts VALUES (27204311, '原始生命态 尼比鲁', ?)", [
+    "对方把怪兽召唤或特殊召唤合计五只以上的回合，自己或对方的主要阶段才能发动。把双方场上的表侧表示怪兽尽可能解放，这张卡从手卡特殊召唤。".repeat(10),
+  ]);
+  for (let code = 1000201; code <= 1000261; code++) {
+    db.run("INSERT INTO datas (id, type) VALUES (?, 33)", [code]);
+    db.run("INSERT INTO texts VALUES (?, ?, '')", [code, "跨页卡" + code]);
+  }
+  for (let code = 1000101; code <= 1000131; code++) {
+    db.run("INSERT INTO datas (id, type) VALUES (?, 33)", [code]);
+    db.run("INSERT INTO texts VALUES (?, ?, '')", [
+      code,
+      "分页宣言测试使用的长卡名".repeat(4) + code,
+    ]);
+  }
   db.run("ALTER TABLE texts ADD COLUMN str1 TEXT");
   db.run("ALTER TABLE texts ADD COLUMN str2 TEXT");
   // 两张卡的可发动效果都使用 Stringid(cardId, 1)，描述来源由完整编号区分。
@@ -237,9 +253,328 @@ test("chain choices describe granted effects while retaining the activating card
   ]);
 });
 
+test.describe("tablet landscape dialogs", () => {
+  test.use({
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 1024, height: 768 },
+  });
+
+  for (const [kind, item, imageWidth, scroll] of [
+    ["select", "duel-select-card-option", 92, "list"],
+    ["option", "duel-option-card", 56, "list"],
+    ["announce", "duel-announce-card-option", 88, "list"],
+    ["confirm", "duel-confirm-card", 96, "body"],
+    ["sort", "duel-sort-card-option", 86, "none"],
+  ] as const) {
+    test(`${kind} keeps card size, footer and last entry accessible`, async ({
+      page,
+    }) => {
+      await setup(page);
+      await expect(page.locator("html")).toHaveCSS("font-size", "10px");
+      await page.evaluate(async (kind) => {
+        const { fetchCard, ygopro } = await import("/src/api/index.ts");
+        const dialogs = await import("/src/ui/Duel/Message/index.ts");
+        const cards = Array.from({ length: 30 }, (_, response) => ({
+          meta: fetchCard(1000001 + (response % 12)),
+          response,
+          location: new ygopro.CardLocation({
+            controller: 0,
+            zone: ygopro.CardZone.GRAVE,
+            sequence: response,
+          }),
+        }));
+        if (kind === "select") {
+          void dialogs.displaySelectActionsModal({
+            selectables: cards.slice(0, 24),
+            selecteds: cards.slice(24),
+            min: 1,
+            max: 2,
+            cancelable: true,
+          });
+        } else if (kind === "option") {
+          void dialogs.displayOptionModal(
+            "请选择效果",
+            cards.map(({ meta, response }) => ({
+              card: meta,
+              response,
+              info: "效果 " + response,
+            })),
+            1,
+          );
+        } else if (kind === "announce") {
+          void dialogs.displayAnnounceModal([1]);
+        } else if (kind === "confirm") {
+          void dialogs.displayConfirmCardsModal(
+            cards.map((card) => ({
+              ...card,
+              uuid: String(card.response),
+              code: card.meta.id,
+            })),
+          );
+        } else {
+          void dialogs.displaySortCardModal(cards);
+        }
+      }, kind);
+      if (kind === "announce") {
+        await page.getByTestId("duel-announce-search").fill("候选");
+        await page.getByTestId("duel-announce-search-submit").click();
+      }
+      const entries = page.getByTestId(item);
+      const dialog = page.getByRole("dialog").filter({ has: entries });
+      await expect(entries.first()).toBeVisible();
+      expect((await dialog.boundingBox())!.width).toBeGreaterThanOrEqual(500);
+      await expect(entries.first().locator("img")).toHaveCSS(
+        "width",
+        imageWidth + "px",
+      );
+      const scroller = {
+        select: page.getByTestId("duel-select-card-groups"),
+        option: dialog.locator("[data-overlayscrollbars-viewport]"),
+        announce: page.getByTestId("duel-announce-results"),
+        confirm: undefined,
+        sort: undefined,
+      }[kind];
+      await expectDialogScroll(dialog, scroll, scroller);
+      if (kind === "confirm") {
+        const banner = dialog.locator(".neos-modal-title > div");
+        const padding = await banner.evaluate((node) => {
+          const { paddingLeft, paddingRight } = getComputedStyle(node);
+          return [paddingLeft, paddingRight];
+        });
+        expect(padding[1]).toBe(padding[0]);
+      }
+      const last =
+        kind === "select"
+          ? page.getByTestId("duel-select-card-selected-option").last()
+          : entries.last();
+      if (kind === "sort") await last.scrollIntoViewIfNeeded();
+      await expect(last).toBeInViewport({ ratio: 0.95 });
+      if (kind === "select") {
+        for (const [width, height] of [
+          [375, 667],
+          [844, 295],
+        ]) {
+          await page.setViewportSize({ width, height });
+          await expect(dialog).toHaveAttribute("aria-modal", "false");
+          await expectDialogScroll(dialog, "list", scroller);
+          await last.tap({ trial: true });
+          await entries.last().tap({ trial: true });
+          await expect(
+            page.getByTestId("duel-select-card-progress"),
+          ).toBeInViewport();
+        }
+      }
+    });
+  }
+
+  for (const kind of ["select", "confirm"] as const) {
+    for (const [width, height] of [
+      [1024, 768],
+      [1080, 720],
+    ]) {
+      test(`${kind} lets players scroll and close a live card inspector at ${width}×${height}`, async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width, height });
+        await setup(page);
+        await page.evaluate(async (kind) => {
+          const { fetchCard, ygopro } = await import("/src/api/index.ts");
+          const { cardStore } = await import("/src/stores/index.ts");
+          const { getUIContainer } = await import("/src/container/compat.ts");
+          const { default: selectCard } = await import(
+            "/src/service/duel/selectCard.ts"
+          );
+          const { default: confirmCards } = await import(
+            "/src/service/duel/confirmCards.ts"
+          );
+          cardStore.inner = [27204311, 1000001, 1000002, 1000003].map(
+            (code, sequence) => ({
+              uuid: "inspect-" + sequence,
+              code,
+              meta: fetchCard(code),
+              location: new ygopro.CardLocation({
+                controller: 0,
+                zone: ygopro.CardZone.DECK,
+                sequence,
+                position: ygopro.CardPosition.FACEDOWN_DEFENSE,
+              }),
+              counters: {},
+              idleInteractivities: [],
+              status: 0,
+              selectInfo: { selectable: false, selected: false },
+              isToken: false,
+              targeted: false,
+            }),
+          );
+          if (kind === "select") {
+            void selectCard(getUIContainer(), {
+              cancelable: true,
+              min: 1,
+              max: 2,
+              cards: cardStore.inner.map(({ code, location }, response) => ({
+                code,
+                location,
+                response,
+              })),
+            });
+          } else {
+            void confirmCards(getUIContainer(), {
+              player: 0,
+              cards: cardStore.inner.map(({ code, location }) => ({
+                code,
+                controller: location.controller,
+                location: location.zone,
+                sequence: location.sequence,
+              })),
+            });
+          }
+        }, kind);
+        const first = page
+          .getByTestId(
+            kind === "select" ? "duel-select-card-option" : "duel-confirm-card",
+          )
+          .first();
+        const dialog = page.getByRole("dialog").filter({ has: first });
+        const inspector = page.locator(".duel-inspection-detail");
+        const reader = inspector.locator(".neos-drawer-body");
+        await first.tap();
+        await expect(inspector.getByTestId("duel-card-detail")).toHaveAttribute(
+          "data-card-code",
+          "27204311",
+        );
+        if (kind === "select")
+          await expect(first).toHaveAttribute("aria-pressed", "true");
+        const drawer = await inspector
+          .locator(".neos-drawer-content")
+          .boundingBox();
+        expect(drawer!.x + drawer!.width).toBeLessThanOrEqual(
+          (await dialog.boundingBox())!.x,
+        );
+        await reader.hover();
+        const before = await reader.evaluate((node) => node.scrollTop);
+        await page.mouse.wheel(0, 300);
+        await expect
+          .poll(() => reader.evaluate((node) => node.scrollTop))
+          .toBeGreaterThan(before);
+        await inspector.locator(".neos-drawer-close").tap();
+        await expect(reader).toBeHidden();
+        await expect(dialog).toBeVisible();
+        if (kind === "select")
+          await expect(first).toHaveAttribute("aria-pressed", "true");
+        await page
+          .getByTestId(
+            kind === "select"
+              ? "duel-select-card-submit"
+              : "duel-confirm-cards-finish",
+          )
+          .tap();
+        await expect(dialog).toBeHidden();
+      });
+    }
+  }
+});
+
+test("incremental selection keeps one scrollable list on tablet and short wide windows", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1080, height: 720 });
+  await setup(page);
+  await page.evaluate(async () => {
+    const { ygopro } = await import("/src/api/index.ts");
+    const { getUIContainer } = await import("/src/container/compat.ts");
+    const { default: selectUnselectCard } = await import(
+      "/src/service/duel/selectUnselectCard.ts"
+    );
+    const cards = Array.from({ length: 30 }, (_, response) => ({
+      code: 1000001 + (response % 12),
+      response,
+      location: new ygopro.CardLocation({
+        zone: ygopro.CardZone.GRAVE,
+        controller: 0,
+        sequence: response,
+      }),
+    }));
+    void selectUnselectCard(getUIContainer(), {
+      min: 1,
+      max: 4,
+      finishable: true,
+      cancelable: true,
+      selectable_cards: cards.slice(0, 28),
+      selected_cards: cards.slice(28),
+    });
+  });
+  const groups = page.getByTestId("duel-select-card-groups");
+  const dialog = page.getByRole("dialog").filter({ has: groups });
+  const options = groups.getByTestId("duel-select-card-option");
+  await expect(options).toHaveCount(30);
+  for (const [width, height] of [
+    [1080, 720],
+    [1024, 480],
+    [1280, 520],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await groups.evaluate((node) => node.scrollTo(0, 0));
+    await expectDialogScroll(dialog, "list", groups);
+    await expect(options.last()).toBeInViewport({ ratio: 0.95 });
+    await expect(options.last()).toHaveAccessibleName(/已选，可撤销/);
+    await expect(options.last()).toHaveCSS("width", "96px");
+  }
+  await options.last().click();
+  await page.getByTestId("duel-select-card-submit").click();
+  expect(await page.evaluate(() => window.__sent.at(-1).slice(3))).toEqual([
+    1, 29,
+  ]);
+});
+
+test("a long card prompt leaves clickable candidates in a short mouse window", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 568, height: 240 });
+  await setup(page);
+  await page.evaluate(async () => {
+    const { fetchCard } = await import("/src/api/index.ts");
+    const { matStore } = await import("/src/stores/index.ts");
+    const { displaySelectActionsModal } = await import(
+      "/src/ui/Duel/Message/index.ts"
+    );
+    matStore.hint.esSelectHint = "请选择要加入手卡的卡片。".repeat(14);
+    void displaySelectActionsModal({
+      min: 1,
+      max: 1,
+      cancelable: true,
+      selectables: Array.from({ length: 12 }, (_, response) => ({
+        response,
+        meta: fetchCard(1000001 + response),
+      })),
+    });
+  });
+  const picker = page.getByTestId("duel-select-cards-modal");
+  const dialog = page.getByRole("dialog").filter({ has: picker });
+  await expect(dialog).toHaveAttribute("aria-modal", "true");
+  const prompt = dialog.getByTestId("duel-selection-prompt");
+  expect(
+    await prompt.evaluate(
+      (node) =>
+        node.clientHeight / parseFloat(getComputedStyle(node).lineHeight),
+    ),
+  ).toBeLessThanOrEqual(2.05);
+  const cards = picker.getByTestId("duel-select-card-option");
+  await expect(cards.first()).toBeInViewport({ ratio: 0.4 });
+  await expectDialogScroll(dialog, "list", picker);
+  await expect(cards.last()).toBeInViewport({ ratio: 0.6 });
+  await cards.last().click();
+  await expect(cards.last()).toHaveAttribute("aria-pressed", "true");
+  await page.getByTestId("duel-select-card-submit").click();
+  expect(await page.evaluate(() => window.__sent.at(-1).slice(3))).toEqual([
+    1, 11,
+  ]);
+});
+
 test("all effect options remain accessible and reopening with fewer options resets selection", async ({
   page,
 }) => {
+  await page.setViewportSize({ width: 1280, height: 640 });
   await setup(page);
   async function openOptions(count: number) {
     await page.evaluate(async (count) => {
@@ -268,7 +603,11 @@ test("all effect options remain accessible and reopening with fewer options rese
     .poll(() =>
       surface
         .locator("[data-overlayscrollbars-viewport]")
-        .evaluate((node) => node.scrollHeight > node.clientHeight),
+        .evaluate(
+          (node) =>
+            node.scrollHeight > node.clientHeight &&
+            node.clientHeight > innerHeight / 2,
+        ),
     )
     .toBe(true);
   await options.last().dblclick();
@@ -1540,6 +1879,114 @@ test.describe("landscape touch dialogs", () => {
     viewport: { width: 844, height: 295 },
   });
 
+  for (const keyboard of [false, true]) {
+    test(`declaration scrolls to the first result after paging ${
+      keyboard ? "with the keyboard open" : "at 568×240"
+    }`, async ({ page }) => {
+      await page.setViewportSize(
+        keyboard ? { width: 844, height: 390 } : { width: 568, height: 240 },
+      );
+      await setup(page);
+      await page.evaluate(async () => {
+        const { displayAnnounceModal } = await import(
+          "/src/ui/Duel/Message/index.ts"
+        );
+        void displayAnnounceModal([1]);
+      });
+      const container = page.getByTestId("duel-announce-modal");
+      const dialog = page.getByRole("dialog").filter({ has: container });
+      const search = container.getByTestId("duel-announce-search");
+      await search.fill("跨页卡");
+      if (keyboard) {
+        await page.evaluate(() => {
+          Object.defineProperty(window.visualViewport, "height", {
+            configurable: true,
+            value: 200,
+          });
+          window.visualViewport!.dispatchEvent(new Event("resize"));
+        });
+        await expect(page.locator("html")).toHaveAttribute(
+          "data-duel-short-viewport",
+          "",
+        );
+        expect(
+          await page.evaluate(() => [innerHeight, visualViewport!.height]),
+        ).toEqual([390, 200]);
+      }
+      await container.getByTestId("duel-announce-search-submit").tap();
+      const entries = container.getByTestId("duel-announce-card-option");
+      await expect(entries).toHaveCount(30);
+      await expect(
+        container.getByTestId("duel-announce-results-count"),
+      ).toContainText("共 61 张");
+      const chosen = entries.first().getByRole("checkbox");
+      await chosen.check();
+      await expect(chosen).toBeInViewport({ ratio: 0.95 });
+      const selection = container.getByTestId("duel-announce-selected");
+      const label = await selection.innerText();
+      await expectDialogScroll(dialog, "list", container);
+      const next = container.locator(".neos-pagination-next");
+      await expect(next).toBeInViewport({ ratio: 0.99 });
+      await next.tap();
+      await expect(
+        container.getByTestId("duel-announce-results-count"),
+      ).toContainText("31–60");
+      await expect(container).toHaveJSProperty("scrollTop", 0);
+      await expect(selection).toContainText(label + "（不在当前页）");
+      if (!keyboard) await expect(entries.first()).toBeInViewport();
+      await expect(page.getByTestId("duel-announce-submit")).toBeEnabled();
+      if (keyboard) {
+        await page.evaluate(() => {
+          Reflect.deleteProperty(window.visualViewport!, "height");
+          window.visualViewport!.dispatchEvent(new Event("resize"));
+        });
+        await expect(page.locator("html")).not.toHaveAttribute(
+          "data-duel-short-viewport",
+          "",
+        );
+        await expectDialogScroll(
+          dialog,
+          "list",
+          container.getByTestId("duel-announce-results"),
+        );
+      }
+      await page.getByTestId("duel-announce-submit").tap();
+      await expect(dialog).toBeHidden();
+    });
+  }
+
+  test("a paginated declaration keeps results reachable after selecting a long name", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 568, height: 240 });
+    await setup(page);
+    await page.evaluate(async () => {
+      const { displayAnnounceModal } = await import(
+        "/src/ui/Duel/Message/index.ts"
+      );
+      void displayAnnounceModal([1]);
+    });
+    await page.getByTestId("duel-announce-search").fill("分页宣言");
+    await page.getByTestId("duel-announce-search-submit").tap();
+    const dialog = page
+      .getByRole("dialog")
+      .filter({ has: page.getByTestId("duel-announce-modal") });
+    const entries = dialog.getByTestId("duel-announce-card-option");
+    await expect(entries).toHaveCount(30);
+    await entries.first().getByRole("checkbox").check();
+    await expectDialogScroll(
+      dialog,
+      "list",
+      page.getByTestId("duel-announce-modal"),
+    );
+    await entries.last().getByRole("checkbox").check();
+    await dialog.locator(".neos-pagination-next").tap();
+    await expect(entries).toHaveCount(1);
+    await entries.first().getByRole("checkbox").check();
+    await page.getByTestId("duel-announce-submit").tap();
+    await expect(dialog).toBeHidden();
+  });
+
   test("reads the last effect, submits a sort and dismisses a long yes/no prompt", async ({
     page,
     browserName,
@@ -1637,6 +2084,17 @@ test.describe("landscape touch dialogs", () => {
         );
         void displayYesNoModal("是否发动效果？".repeat(50), false, 1000001);
       });
+      const prompt = page
+        .getByRole("dialog")
+        .filter({ has: page.getByTestId("duel-yesno-modal") })
+        .getByTestId("duel-selection-prompt");
+      await expect(prompt).toBeVisible();
+      const lines = await prompt.evaluate(
+        (node) =>
+          node.getBoundingClientRect().height /
+          parseFloat(getComputedStyle(node).lineHeight),
+      );
+      expect(lines).toBeCloseTo(Math.round(lines), 2);
       await page.getByTestId(`duel-yesno-${answer}`).tap();
       await expect(page.getByTestId("duel-yesno-modal")).not.toBeVisible();
       expect(await page.evaluate(() => window.__sent.at(-1).slice(3))).toEqual([
@@ -1824,6 +2282,56 @@ test.describe("touch duel decisions", () => {
     hasTouch: true,
     isMobile: true,
     viewport: { width: 390, height: 797 },
+  });
+
+  test("long portrait questions show complete lines and scroll to the final line", async ({
+    page,
+  }) => {
+    await setup(page);
+    await page.evaluate(async () => {
+      const { displayYesNoModal } = await import(
+        "/src/ui/Duel/Message/index.ts"
+      );
+      void displayYesNoModal(
+        "是否发动这张卡的效果？".repeat(35),
+        false,
+        1000001,
+      );
+    });
+    const prompt = page.getByTestId("duel-selection-prompt");
+    for (const [width, height] of [
+      [360, 640],
+      [390, 844],
+    ]) {
+      await page.setViewportSize({ width, height });
+      await expect(page.locator("html")).toHaveAttribute(
+        "data-duel-portrait",
+        "",
+      );
+      await expect(prompt).toBeInViewport({ ratio: 0.99 });
+      await expect
+        .poll(() =>
+          prompt.evaluate((node) => {
+            const lines =
+              node.getBoundingClientRect().height /
+              parseFloat(getComputedStyle(node).lineHeight);
+            node.scrollTop = node.scrollHeight;
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            const end = Array.from(range.getClientRects()).at(-1)!;
+            const panel = node.getBoundingClientRect();
+            return (
+              node.scrollTop > 0 &&
+              Math.abs(lines - Math.round(lines)) < 0.01 &&
+              end.top >= panel.top - 1 &&
+              end.bottom <= panel.bottom + 1
+            );
+          }),
+        )
+        .toBe(true);
+    }
+    await page.getByTestId("duel-yesno-no").tap();
+    await expect(prompt).toBeHidden();
   });
 
   test("keeps the full effect question and both answers clear of the inspector", async ({

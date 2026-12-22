@@ -54,7 +54,7 @@ export const PositionModal = () => {
       movable
       title={translations[language].Title}
       open={!!request}
-      width="min(38.25rem, calc(100vw - 2rem))"
+      width="min(612px, calc(100vw - 24px))"
       centered
       footer={null}
     >

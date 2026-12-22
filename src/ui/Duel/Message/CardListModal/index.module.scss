@@ -4,10 +4,22 @@
   border-top: 3px solid var(--gold);
 }
 
+.drawer :global(.neos-drawer-title) {
+  white-space: nowrap;
+}
+
+.entries {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
 .card {
   display: flex;
   flex-direction: column;
-  width: 6.25rem;
+  flex: none;
+  width: min(100px, 100%);
   padding: 0;
   color: var(--ink-light);
   background: transparent;
@@ -44,6 +56,7 @@
       flex-direction: column;
     }
     .drawer :global(.neos-drawer-title) {
+      white-space: normal;
       font-size: 12px;
       line-height: 14px;
     }
@@ -60,6 +73,7 @@
   .entries {
     flex-direction: row;
     align-items: flex-start;
+    gap: 8px;
   }
   .card {
     width: 48px;
@@ -83,6 +97,6 @@
 
 :global(html[data-duel-landscape]) .drawer {
   :global(.neos-drawer-body) { padding: 4px; }
-  .entries { flex-flow: row wrap; align-items: flex-start; justify-content: center; }
+  .entries { flex-flow: row wrap; align-items: flex-start; justify-content: center; gap: 8px; }
   .card { width: 56px; }
 }

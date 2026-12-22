@@ -514,6 +514,19 @@ html[data-duel-landscape] {
   }
 }
 
+// 选卡和确认卡片时，允许操作居中弹窗左侧的详情抽屉。
+@media (min-width: 960px) {
+  html:not([data-duel-portrait], [data-duel-landscape])
+    body:has(:is(.duel-card-choice, .duel-card-confirm) .neos-modal-mask)
+    .duel-inspection-detail {
+    z-index: 1101;
+    @media (max-width: 1199px) {
+      // 抽屉左侧留 12px，右侧与弹窗间隔至少 4px。
+      --duel-detail-max-width: calc((100vw - 612px) / 2 - 16px);
+    }
+  }
+}
+
 // Desktop choices keep the board shielded. Only the two inspection targets
 // outside the centered prompt should receive pointer events.
 @media (min-width: 1200px) {

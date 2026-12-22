@@ -369,7 +369,8 @@ async function expectList(page: Page, codes: number[]) {
   await expect
     .poll(() =>
       drawer(page)
-        .locator(".neos-space-item img")
+        .getByTestId("duel-card-list-entry")
+        .locator("img")
         .evaluateAll((images) =>
           images.map((img) =>
             Number((img as HTMLImageElement).src.match(/\/(\d+)\.webp/)?.[1]),
@@ -412,11 +413,7 @@ for (const controller of [0, 1]) {
       return window.__graveMove(`grave-${controller}-0`, 16, 2);
     }, controller);
     await expectList(page, [base, base + 2, base + 1]);
-    await drawer(page)
-      .locator(".neos-space-item img")
-      .first()
-      .locator("..")
-      .click();
+    await drawer(page).getByTestId("duel-card-list-entry").first().click();
     await expect(page.getByTestId("duel-card-detail")).toHaveAttribute(
       "data-card-code",
       String(base),

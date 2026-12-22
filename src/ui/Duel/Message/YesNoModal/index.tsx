@@ -23,7 +23,7 @@ export const YesNoModal: React.FC = () => {
       title={msg}
       open={!!request}
       onRightClickCancel={confirmOnly ? undefined : () => submit?.(false)}
-      width={"25rem"}
+      width="min(460px, calc(100vw - 24px))"
       afterClose={() => {
         if (yesNoState.request) return;
         yesNoState.msg = "";

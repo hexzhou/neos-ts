@@ -53,7 +53,11 @@ export function LobbyDialog({
         className,
       )}
       title={
-        <div className={styles.banner}>
+        <div
+          className={classNames(styles.banner, {
+            [styles.noClose]: modal.closable === false,
+          })}
+        >
           {showEmblem && <img src={assetsPath + "/neos-emblem.svg"} alt="" />}
           <div>{title}</div>
         </div>

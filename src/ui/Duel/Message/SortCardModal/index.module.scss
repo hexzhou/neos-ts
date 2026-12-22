@@ -14,25 +14,25 @@
 }
 
 .hint {
-  margin: 0 0 0.75rem;
+  margin: 0 0 12px;
   line-height: 1.6;
 }
 
 .cards {
   display: flex;
-  gap: 0.625rem;
+  gap: 8px;
   width: max-content;
-  padding: 0.125rem 0.125rem 0.75rem;
+  padding: 4px 4px 12px;
 }
 
 .card {
-  --order-height: 1.5rem;
+  --order-height: 24px;
   position: relative;
   flex-shrink: 0;
-  width: 6.25rem;
+  width: 86px;
   padding: 0 0 var(--order-height);
   border: 0;
-  border-radius: 0.25rem;
+  border-radius: 4px;
   overflow: hidden;
   background: transparent;
   cursor: pointer;
@@ -62,18 +62,18 @@
   display: grid;
   place-items: center;
   height: var(--order-height);
-  padding: 0 0.25rem;
-  border-radius: 0.25rem;
+  padding: 0 4px;
+  border-radius: 4px;
   color: var(--void);
   background: var(--gold);
-  font-size: 1rem;
+  font-size: 14px;
   font-weight: 600;
 }
 
 .progress {
-  margin: 0.5rem 0 0;
+  margin: 8px 0 0;
   color: var(--muted);
-  font-size: 0.875rem;
+  font-size: 14px;
 }
 
 :global(html:is([data-duel-portrait], [data-duel-landscape])) {

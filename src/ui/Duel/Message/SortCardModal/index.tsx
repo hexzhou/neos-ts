@@ -20,7 +20,7 @@ export const SortCardModal = () => {
       movable
       title="请为卡片排序"
       className={styles.sort}
-      width="38.25rem"
+      width="min(612px, calc(100vw - 24px))"
       open={!!list}
       footer={
         <>
