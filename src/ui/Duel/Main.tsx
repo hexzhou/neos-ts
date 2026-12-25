@@ -39,11 +39,16 @@ import { ChainCards } from "./PlayMat/ChainCards";
 import { FieldSelection } from "./PlayMat/FieldSelection";
 import { LifeChange } from "./PlayMat/LifeChange";
 import { PhaseBanner } from "./PlayMat/PhaseBanner";
+import { resolveMatRendererMode } from "./PlayMat/PixiStage/rendererMode";
 
 export const loader: LoaderFunction = async () => {
-  // 更新场景并提前预热决斗协议分发运行时，消除进入对局首包的懒加载延迟。
+  // 更新场景并提前预热决斗协议分发运行时与按需 Pixi 舞台分包，消除进入对局首包的懒加载延迟。
   changeScene(AudioActionType.BGM_DUEL);
-  await preloadSocketRuntime();
+  const tasks: Promise<unknown>[] = [preloadSocketRuntime()];
+  if (resolveMatRendererMode() === "webgl") {
+    tasks.push(import("./PlayMat/PixiStage").catch(() => undefined));
+  }
+  await Promise.all(tasks);
   return null;
 };
 

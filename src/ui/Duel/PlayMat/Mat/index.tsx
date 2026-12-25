@@ -1,4 +1,15 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import React, {
+  Component,
+  lazy,
+  type ReactNode,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useSnapshot } from "valtio";
 
 import { ygopro } from "@/api";
@@ -8,23 +19,93 @@ import { fieldInspection } from "@/stores/fieldInspection";
 
 import { AttackDeclaration } from "../AttackDeclaration";
 import { Bg } from "../Bg";
-import { Card } from "../Card";
+import { Card, registerDomDuelPresentation } from "../Card";
 import { FieldConnections } from "../FieldConnections";
 import {
   FieldRelationsProvider,
   useFieldActiveCards,
 } from "../FieldRelationsProvider";
 import { FieldControls } from "../Menu";
+import { resolveMatRendererMode } from "../PixiStage/rendererMode";
 import { SummonEffect } from "../SummonEffect";
 import { ZoneCounts } from "../ZoneCounts";
 import { computeBoardStackMetrics } from "../ZoneCounts/perfHelpers";
 import styles from "./index.module.scss";
 
+// PixiJS v8 舞台独立懒加载，保证首屏入口 index-*.js 零字节增量。
+const LazyPixiMatStage = lazy(() => import("../PixiStage"));
+
+interface PixiErrorBoundaryProps {
+  onError: () => void;
+  children: ReactNode;
+}
+
+interface PixiErrorBoundaryState {
+  failed: boolean;
+}
+
+class PixiErrorBoundary extends Component<
+  PixiErrorBoundaryProps,
+  PixiErrorBoundaryState
+> {
+  state: PixiErrorBoundaryState = { failed: false };
+
+  static getDerivedStateFromError(): PixiErrorBoundaryState {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: unknown): void {
+    console.warn("PixiJS 决斗舞台运行异常，自动降级为 DOM 模式", error);
+    this.props.onError();
+  }
+
+  render(): ReactNode {
+    if (this.state.failed) return null;
+    return this.props.children;
+  }
+}
+
 // 后面再改名
 export const Mat: React.FC = () => {
+  const [fallbackToDom, setFallbackToDom] = useState(false);
+  const mode = useMemo(
+    () => (fallbackToDom ? "dom" : resolveMatRendererMode()),
+    [fallbackToDom],
+  );
+  const handleFallback = useCallback(() => {
+    setFallbackToDom(true);
+  }, []);
+
+  if (mode === "webgl") {
+    return (
+      <PixiErrorBoundary onError={handleFallback}>
+        <Suspense
+          fallback={
+            <section
+              className={`${styles.mat} duel-mat`}
+              data-renderer="webgl-loading"
+            />
+          }
+        >
+          <LazyPixiMatStage onFallbackToDom={handleFallback} />
+        </Suspense>
+      </PixiErrorBoundary>
+    );
+  }
+
+  return <DomMat />;
+};
+
+/** Wave 3 优化版 DOM 决斗盘（用于 `?renderer=dom` 灰度切换及无 WebGL 环境自动兜底）。 */
+const DomMat: React.FC = () => {
+  useLayoutEffect(() => {
+    registerDomDuelPresentation();
+  }, []);
+
   return (
     <section
       className={`${styles.mat} duel-mat`}
+      data-renderer="dom"
       onClick={(event) => {
         if (!(event.target as Element).closest('[data-testid="duel-card"]'))
           fieldInspection.pinned = null;

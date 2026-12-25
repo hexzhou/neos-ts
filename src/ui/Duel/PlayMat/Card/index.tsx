@@ -769,16 +769,21 @@ const callCardHitImpl = (uuid: string, options: HitOptions) =>
     ? eventbus.callWithSignal(Task.Hit, options.signal, uuid, options)
     : Promise.resolve();
 
+/** 将 DOM 决斗卡片演出处理器注册到演出总线，供 DOM 模式及 WebGL 降级回退复用。 */
+export function registerDomDuelPresentation(): void {
+  registerDuelPresentation({
+    callCardMove: callCardMoveImpl,
+    callCardFocus: callCardFocusImpl,
+    callCardConfirm: callCardConfirmImpl,
+    callCardShuffle: callCardShuffleImpl,
+    callSetCardShuffle: callSetCardShuffleImpl,
+    callCardAttack: callCardAttackImpl,
+    callCardHit: callCardHitImpl,
+  });
+}
+
 // 决斗卡牌组件加载后将动画调度器注册到演出总线，供 Service 层无 UI 反向依赖调用。
-registerDuelPresentation({
-  callCardMove: callCardMoveImpl,
-  callCardFocus: callCardFocusImpl,
-  callCardConfirm: callCardConfirmImpl,
-  callCardShuffle: callCardShuffleImpl,
-  callSetCardShuffle: callSetCardShuffleImpl,
-  callCardAttack: callCardAttackImpl,
-  callCardHit: callCardHitImpl,
-});
+registerDomDuelPresentation();
 
 export {
   callCardAttack,

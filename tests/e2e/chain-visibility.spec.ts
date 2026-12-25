@@ -27,7 +27,11 @@ test.beforeAll(async () => {
   db.close();
 });
 
-async function setup(page: Page, animations = false) {
+async function setup(
+  page: Page,
+  animations = false,
+  renderer?: "dom" | "webgl",
+) {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.route("**/ygopro-super-pre/data/version.txt", (route) =>
     route.fulfill({ body: "1792173550" }),
@@ -51,7 +55,8 @@ async function setup(page: Page, animations = false) {
   );
   await page.goto("/match");
   await expect(page.getByTestId("match-deck-select")).toBeVisible();
-  await page.evaluate(async (animations) => {
+  await page.evaluate(
+    async ({ animations, renderer }) => {
     const { initializeApp } = await import("/src/ui/Layout/utils.ts");
     await initializeApp();
     const { initUIContainer, getUIContainer } = await import(
@@ -109,9 +114,15 @@ async function setup(page: Page, animations = false) {
         new MessageEvent("message", { data: wire.buffer }),
       );
     };
-    history.pushState({}, "", "/duel");
+    history.pushState(
+      {},
+      "",
+      renderer ? `/duel?renderer=${renderer}` : "/duel",
+    );
     dispatchEvent(new PopStateEvent("popstate"));
-  }, animations);
+  },
+    { animations, renderer },
+  );
   await expect(page.getByTestId("duel-toolbar")).toBeVisible();
   await expect(page.getByTestId("duel-card")).toHaveCount(3);
 }
@@ -358,12 +369,13 @@ test("covered stacks and reserved tokens keep protocol state without full card c
       ),
     );
   });
+  await expect(page.getByTestId("duel-pixi-canvas")).toHaveCount(1);
   await expect(page.getByTestId("duel-card")).toHaveCount(136);
   await expect(
-    page.locator('[data-testid="duel-card"] [class*="img-wrap"]'),
-  ).toHaveCount(12);
+    page.locator('[data-testid="duel-card"][data-card-details-visible="true"]'),
+  ).toHaveCount(4);
   await expect(
-    page.locator('[data-card-zone="TZONE"] [class*="img-wrap"]'),
+    page.locator('[data-card-zone="TZONE"][data-card-details-visible="true"]'),
   ).toHaveCount(0);
   await expect(
     page.locator('[data-testid="duel-zone-count"][data-zone="DECK"]').first(),
@@ -371,16 +383,16 @@ test("covered stacks and reserved tokens keep protocol state without full card c
   await send(page, [50, ...u32(1000001), 0, 1, 0, 2, 0, 2, 0, 2, ...u32(0)]);
   const drawn = source(page, "0-DECK-0");
   await expect(drawn).toHaveAttribute("data-card-zone", "HAND");
-  await expect(drawn.locator('[class*="img-wrap"]')).toHaveCount(1);
+  await expect(drawn).toHaveAttribute("data-card-details-visible", "true");
   // 预留衍生物仍由正常移卡协议进入场地，离场后再次隐藏完整内容。
   await send(page, [50, ...u32(1000005), 0, 1, 0, 2, 0, 4, 2, 1, ...u32(0)]);
   const token = source(page, "0-TZONE-0");
   await expect(token).toHaveAttribute("data-card-zone", "MZONE");
   await expect(token).toHaveAttribute("data-card-is-token", "true");
-  await expect(token.locator('[class*="img-wrap"]')).toHaveCount(1);
+  await expect(token).toHaveAttribute("data-card-details-visible", "true");
   await send(page, [50, ...u32(1000005), 0, 4, 2, 1, 0, 1, 0, 2, ...u32(0)]);
   await expect(token).toHaveAttribute("data-card-zone", "TZONE");
-  await expect(token.locator('[class*="img-wrap"]')).toHaveCount(0);
+  await expect(token).toHaveAttribute("data-card-details-visible", "false");
   expect(
     await page.evaluate(async () => {
       const { cardStore } = await import("/src/stores/index.ts");
@@ -399,7 +411,7 @@ for (const customSleeves of [false, true]) {
         body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 146"><rect width="100" height="146" fill="#cf9d58"/><rect x="3" y="3" width="94" height="140" fill="#673b22"/></svg>',
       }),
     );
-    await setup(page);
+    await setup(page, false, "dom");
     const sleeves = await page.evaluate(async (custom) => {
       const { cardStore } = await import("/src/stores/index.ts");
       const { fetchCard, ygopro } = await import("/src/api/index.ts");
@@ -621,8 +633,8 @@ test("a covered chain source restores its contents for focus and hides them afte
     );
   });
   const covered = source(page, "grave");
-  await expect(covered.locator('[class*="img-wrap"]')).toHaveCount(0);
-  await expect(covered.getByTestId("duel-stack-surface")).toBeVisible();
+  await expect(covered).toHaveAttribute("data-card-details-visible", "false");
+  await expect(covered).toHaveCSS("display", "none");
   await page.evaluate(
     (payload) => {
       window.__focusCovered = window.__chainSend(payload);
@@ -630,11 +642,12 @@ test("a covered chain source restores its contents for focus and hides them afte
     [70, ...u32(1000002), 1, 16, 0, 0, 1, 16, 0, ...u32(0), 1],
   );
   await expect(covered).toHaveAttribute("data-card-focusing", "true");
-  await expect(covered.locator('[class*="img-wrap"]')).toBeVisible();
-  await expect(covered.getByTestId("duel-stack-surface")).toHaveCount(0);
+  await expect(covered).toHaveAttribute("data-card-details-visible", "true");
+  await expect(covered).toBeVisible();
   await page.evaluate(() => window.__focusCovered);
-  await expect(covered.locator('[class*="img-wrap"]')).toHaveCount(0);
-  await expect(covered.getByTestId("duel-stack-surface")).toBeVisible();
+  await expect(covered).toHaveAttribute("data-card-focusing", "false");
+  await expect(covered).toHaveAttribute("data-card-details-visible", "false");
+  await expect(covered).toHaveCSS("display", "none");
   await expect(page.getByTestId("duel-chain-card")).toHaveCount(1);
 });
 
@@ -1231,7 +1244,7 @@ test("attack animations return to the same position after direct and targeted at
     const element = document.querySelector<HTMLElement>(
       '[data-card-uuid="hand"]',
     )!;
-    const face = element.querySelector('[class*="img-wrap"]')!;
+    const face = element.querySelector('[class*="img-wrap"]');
     const results = [];
     for (const options of [
       { directAttack: true },
@@ -1261,10 +1274,10 @@ test("attack animations return to the same position after direct and targeted at
           maxRotation,
           Math.abs(rotation - initialRotation),
         );
-        maxDepth = Math.max(
-          maxDepth,
-          new DOMMatrix(getComputedStyle(face).transform).m43,
-        );
+        const depth = face
+          ? new DOMMatrix(getComputedStyle(face).transform).m43
+          : Number(element.dataset.cardDepth ?? 0);
+        maxDepth = Math.max(maxDepth, depth);
         frame = requestAnimationFrame(sample);
       };
       sample();
@@ -1355,8 +1368,11 @@ async function expectFace(card: Locator, faceUp: boolean) {
   await expect
     .poll(() =>
       card.evaluate((element) => {
-        const face = element.querySelector('[class*="img-wrap"]')!;
-        return new DOMMatrix(getComputedStyle(face).transform).m33;
+        const face = element.querySelector('[class*="img-wrap"]');
+        if (face) {
+          return new DOMMatrix(getComputedStyle(face).transform).m33;
+        }
+        return (element as HTMLElement).dataset.cardFacing === "front" ? 1 : -1;
       }),
     )
     .toBeCloseTo(faceUp ? 1 : -1, 4);
@@ -1587,7 +1603,11 @@ test("chain numbers follow the actual card and do not label a different card cov
     const card = source(page, uuid);
     await expect
       .poll(async () => {
-        const face = await card.locator('[class*="img-wrap"]').boundingBox();
+        const faceNode = card.locator('[class*="img-wrap"]');
+        const face =
+          (await faceNode.count()) > 0
+            ? await faceNode.boundingBox()
+            : await card.boundingBox();
         const badge = await card.getByTestId("duel-chain-marker").boundingBox();
         const x = badge!.x + badge!.width / 2;
         const y = badge!.y + badge!.height / 2;
@@ -2570,21 +2590,29 @@ for (const mode of ["ordinary", "disabled", "seeking", "extra", "facedown"]) {
       await queueBattle(page, [message]);
       const effect = page.getByTestId("duel-destruction");
       await expect(effect).toHaveAttribute("data-stage", "break");
-      const back = await source(page, "hand")
-        .locator('[class*="back"] img')
-        .first()
-        .getAttribute("src");
-      expect(
-        await effect
-          .locator("img")
-          .evaluateAll((images) =>
-            images.every(
-              (image) =>
-                image.getAttribute("src") === images[0].getAttribute("src"),
+      const domBackImg = source(page, "hand").locator('[class*="back"] img');
+      if ((await domBackImg.count()) > 0) {
+        const back = await domBackImg.first().getAttribute("src");
+        expect(
+          await effect
+            .locator("img")
+            .evaluateAll((images) =>
+              images.every(
+                (image) =>
+                  image.getAttribute("src") === images[0].getAttribute("src"),
+              ),
             ),
-          ),
-      ).toBe(true);
-      await expect(effect.locator("img").first()).toHaveAttribute("src", back!);
+        ).toBe(true);
+        await expect(effect.locator("img").first()).toHaveAttribute(
+          "src",
+          back!,
+        );
+      } else {
+        await expect(effect).toHaveAttribute(
+          "data-image-src",
+          /card_back\.webp$/,
+        );
+      }
       await page.clock.runFor(1200);
     } else {
       await queueBattle(page, [

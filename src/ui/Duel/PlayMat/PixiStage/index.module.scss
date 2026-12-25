@@ -1,0 +1,187 @@
+.canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.flatCamera {
+  // 拔除 3D 透视与 preserve-3d 合成层，仅作为居中定位桥接壳承载 FieldControls 与 SummonEffect。
+  perspective: none !important;
+  transform-style: flat !important;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.flatPlane {
+  transform-style: flat !important;
+  transform: scale(var(--neos-adaptive-scale)) !important;
+  width: 640px !important;
+  height: 620px;
+  position: relative;
+  pointer-events: none;
+}
+
+.anchorRoot {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.zoneAnchor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  pointer-events: none;
+  transform-origin: center center;
+
+  &[data-place-selectable="true"] {
+    pointer-events: auto;
+    cursor: pointer;
+  }
+}
+
+.cancelPlacementBtn {
+  position: absolute;
+  left: 50%;
+  top: 12px;
+  transform: translateX(-50%);
+  z-index: 6;
+  pointer-events: auto;
+}
+
+.cardOrigin {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.cardAnchor {
+  position: absolute;
+  height: var(--deck-card-height, 120px);
+  width: calc(var(--deck-card-height, 120px) * var(--card-ratio, 0.6860465));
+  left: calc(
+    var(--deck-card-height, 120px) * var(--card-ratio, 0.6860465) * -0.5
+  );
+  top: calc(var(--deck-card-height, 120px) * -0.5);
+  background: transparent;
+  pointer-events: auto;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  // 严格保持平面无 3D 合成层
+  transform-style: flat;
+
+  &:focus-visible {
+    outline: 2px solid #73e1ff;
+    outline-offset: 2px;
+  }
+}
+
+.hitSurface {
+  position: absolute;
+  inset: 2%;
+  background: transparent;
+  cursor: pointer;
+}
+
+.srTransparent {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 1px;
+  height: 1px;
+  transform: translate(-50%, -50%);
+  color: transparent;
+  background: transparent;
+  border: 0;
+  pointer-events: none;
+  overflow: hidden;
+  user-select: none;
+}
+
+.chainMarkerAnchor {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 24px;
+  height: 24px;
+  transform: translate(-50%, -50%);
+  color: transparent;
+  background: transparent;
+  pointer-events: none;
+  user-select: none;
+}
+
+.relationSigns {
+  position: absolute;
+  top: 22px;
+  right: -10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  pointer-events: auto;
+
+  button {
+    width: 33px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: transparent;
+    cursor: pointer;
+    position: relative;
+
+    &:focus-visible {
+      outline: 2px solid #efd68f;
+      outline-offset: 2px;
+    }
+  }
+}
+
+.zoneCountAnchor {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  min-width: 24px;
+  height: 24px;
+  color: transparent;
+  background: transparent;
+  border: 0;
+  pointer-events: none;
+  user-select: none;
+}
+
+.semanticMarker {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.destructionBurstAnchor {
+  position: absolute;
+  transform-origin: center center;
+  pointer-events: none;
+  background: transparent;
+}
+
+.dropdown {
+  text-align: center;
+}
+
+.dropdownDisabled {
+  display: none;
+}
