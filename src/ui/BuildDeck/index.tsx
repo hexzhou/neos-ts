@@ -9,7 +9,7 @@ import {
   UndoOutlined,
 } from "@ant-design/icons";
 import { HTML5toTouch } from "rdndmb-html5-to-touch";
-import { useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { useDragDropManager } from "react-dnd";
 import { DndProvider } from "react-dnd-multi-backend";
 import { useTranslation } from "react-i18next";
@@ -260,6 +260,123 @@ const Workbench = () => {
   );
 };
 
+const DECK_ZONE_TYPES = ["main", "extra", "side"] as const;
+
+const DECK_ZONE_HEADING_KEYS: Record<Type, string> = {
+  main: "MainZone",
+  extra: "ExtraZone",
+  side: "SideZone",
+};
+
+const handleDeckZoneChange = (
+  card: CardMeta,
+  source: Type | "search",
+  destination: Type,
+  sourceIndex?: number,
+) => {
+  editDeckStore.add(destination, card);
+  if (source !== "search") {
+    editDeckStore.remove(source, card, sourceIndex);
+  }
+};
+
+const REORDER_HANDLERS: Record<Type, (from: number, before: number) => void> = {
+  main: (from, before) => editDeckStore.reorder("main", from, before),
+  extra: (from, before) => editDeckStore.reorder("extra", from, before),
+  side: (from, before) => editDeckStore.reorder("side", from, before),
+};
+
+const DOUBLE_CLICK_HANDLERS: Record<Type, (card: CardMeta) => void> = {
+  main: (card) => {
+    if (editDeckStore.canAdd(card, "main", "search").result) {
+      editDeckStore.add("main", card);
+    }
+  },
+  extra: (card) => {
+    if (editDeckStore.canAdd(card, "extra", "search").result) {
+      editDeckStore.add("extra", card);
+    }
+  },
+  side: (card) => {
+    if (editDeckStore.canAdd(card, "side", "search").result) {
+      editDeckStore.add("side", card);
+    }
+  },
+};
+
+const showSelectedCard = (card: CardMeta) => {
+  selectedCard.id = card.id;
+  selectedCard.open = true;
+};
+
+/** 仅在卡组名称输入框内部保留 sync: true，保障中文拼音 IME 不吞字，避免整棵编辑器同步重绘。 */
+const DeckNameInput: React.FC<{ disabled?: boolean }> = memo(({ disabled }) => {
+  const { t: i18n } = useTranslation("BuildDeck");
+  const { deckName } = useSnapshot(editDeckStore, { sync: true });
+  return (
+    <Input
+      className={styles.deckName}
+      placeholder={i18n("EnterTheDeckName")}
+      aria-label={i18n("EnterTheDeckName")}
+      variant="borderless"
+      size="small"
+      disabled={disabled}
+      prefix={<EditOutlined />}
+      onChange={(e) => {
+        editDeckStore.deckName = e.target.value;
+        editDeckStore.edited = true;
+      }}
+      value={deckName}
+    />
+  );
+});
+
+const EditorDeckZone: React.FC<{
+  type: Type;
+  heading: string;
+  cards: readonly CardMeta[];
+  is408: boolean;
+  onSwitchCard: (type: Type, card: CardMeta, index?: number) => void;
+}> = memo(({ type, heading, cards, is408, onSwitchCard }) => {
+  const handleMouseUp = useCallback(
+    (payload: DeckCardMouseUpEvent) => {
+      const { event, card, index } = payload;
+      switch (event.button) {
+        // 左键
+        case 0:
+          showSelectedCard(card);
+          break;
+        // 中键
+        case 1:
+          onSwitchCard(type, card, index);
+          break;
+        // 右键
+        case 2:
+          editDeckStore.remove(type, card, index);
+          break;
+        default:
+          break;
+      }
+      event.preventDefault();
+    },
+    [type, onSwitchCard],
+  );
+
+  return (
+    <DeckZone
+      type={type}
+      heading={heading}
+      cards={cards as CardMeta[]}
+      canAdd={editDeckStore.canAdd}
+      onChange={handleDeckZoneChange}
+      onReorder={REORDER_HANDLERS[type]}
+      onElementMouseUp={handleMouseUp}
+      onDoubleClick={DOUBLE_CLICK_HANDLERS[type]}
+      is408={is408}
+    />
+  );
+});
+
 /** 正在编辑的卡组 */
 export const DeckEditor: React.FC<{
   cloud?: boolean;
@@ -284,9 +401,8 @@ export const DeckEditor: React.FC<{
   onShuffle,
   onSort,
 }) => {
-  // 同步回写受控输入框，避免旧值打断中文输入法的组合输入。
   const { message } = useFeedback();
-  const snapEditDeck = useSnapshot(editDeckStore, { sync: true });
+  const snapEditDeck = useSnapshot(editDeckStore);
   const { environment: env, selected, revision } = useSnapshot(banlistStore);
   const selectedBanlist = env === "408" ? forbidden_408 : forbidden;
   const banlistOptions = useMemo(
@@ -309,71 +425,33 @@ export const DeckEditor: React.FC<{
   };
 
   // 中键换区域与右键删除都携带索引，保证操作用户选中的同名卡副本。
-  const handleSwitchCard = (type: Type, card: CardMeta, index?: number) => {
-    const cardType = card.data.type ?? 0;
-    const isSide = type === "side";
-    const targetType = isSide
-      ? isExtraDeckCard(cardType)
-        ? "extra"
-        : "main"
-      : "side";
-    const { result, reason } = editDeckStore.canAdd(card, targetType, type);
-    if (result) {
-      editDeckStore.remove(type, card, index);
-      editDeckStore.add(targetType, card);
-    } else {
-      message.error(reason);
-    }
-  };
-
-  const showSelectedCard = (card: CardMeta) => {
-    selectedCard.id = card.id;
-    selectedCard.open = true;
-  };
-
-  const handleMouseUp = (
-    type: "main" | "extra" | "side",
-    payload: DeckCardMouseUpEvent,
-  ) => {
-    const { event, card, index } = payload;
-    switch (event.button) {
-      // 左键
-      case 0:
-        showSelectedCard(card);
-        break;
-      // 中键
-      case 1:
-        handleSwitchCard(type, card, index);
-        break;
-      // 右键
-      case 2:
+  const handleSwitchCard = useCallback(
+    (type: Type, card: CardMeta, index?: number) => {
+      const cardType = card.data.type ?? 0;
+      const isSide = type === "side";
+      const targetType = isSide
+        ? isExtraDeckCard(cardType)
+          ? "extra"
+          : "main"
+        : "side";
+      const { result, reason } = editDeckStore.canAdd(card, targetType, type);
+      if (result) {
         editDeckStore.remove(type, card, index);
-        break;
-      default:
-        break;
-    }
-    event.preventDefault();
-  };
+        editDeckStore.add(targetType, card);
+      } else {
+        message.error(reason);
+      }
+    },
+    [message],
+  );
+
   const { t: i18n } = useTranslation("BuildDeck");
   return (
     <div className={styles.container}>
       <header className={styles.editorHeader} data-testid="deck-editor-header">
         <div className={styles.draftBar}>
           <div className={styles.draftIdentity}>
-            <Input
-              className={styles.deckName}
-              placeholder={i18n("EnterTheDeckName")}
-              aria-label={i18n("EnterTheDeckName")}
-              variant="borderless"
-              size="small"
-              disabled={loading}
-              prefix={<EditOutlined />}
-              onChange={(e) => {
-                editDeckStore.deckName = e.target.value;
-                editDeckStore.edited = true;
-              }}
-              value={snapEditDeck.deckName}
-            />
+            <DeckNameInput disabled={loading} />
             <div
               className={styles.saveStatus}
               role="status"
@@ -512,31 +590,14 @@ export const DeckEditor: React.FC<{
         </div>
       </header>
       <ScrollableArea className={styles["deck-zone"]}>
-        {(["main", "extra", "side"] as const).map((type) => (
-          <DeckZone
+        {DECK_ZONE_TYPES.map((type) => (
+          <EditorDeckZone
             key={type}
             type={type}
-            heading={i18n(
-              { main: "MainZone", extra: "ExtraZone", side: "SideZone" }[type],
-            )}
-            cards={[...snapEditDeck[type]]}
-            canAdd={editDeckStore.canAdd}
-            onChange={(card, source, destination, sourceIndex) => {
-              editDeckStore.add(destination, card);
-              if (source !== "search") {
-                editDeckStore.remove(source, card, sourceIndex);
-              }
-            }}
-            onReorder={(from, before) =>
-              editDeckStore.reorder(type, from, before)
-            }
-            onElementMouseUp={(event) => handleMouseUp(type, event)}
-            onDoubleClick={(card) => {
-              if (editDeckStore.canAdd(card, type, "search").result) {
-                editDeckStore.add(type, card);
-              }
-            }}
+            heading={i18n(DECK_ZONE_HEADING_KEYS[type])}
+            cards={snapEditDeck[type]}
             is408={env === "408"}
+            onSwitchCard={handleSwitchCard}
           />
         ))}
       </ScrollableArea>

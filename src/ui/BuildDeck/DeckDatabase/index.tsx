@@ -8,7 +8,13 @@ import {
 } from "@ant-design/icons";
 import { isEqual } from "lodash-es";
 import { OverlayScrollbarsComponentRef } from "overlayscrollbars-react";
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useDrop } from "react-dnd";
 import { useTranslation } from "react-i18next";
 import { useSnapshot } from "valtio";
@@ -148,12 +154,34 @@ export const DeckDatabase: React.FC = () => {
     },
   });
 
-  /** 滚动条的ref，用来在翻页之后快速回顶 */
+  /** 滚动条的ref，用来在翻页之后快速回顶并向虚拟列表提供精确滚动视口 */
   const ref = useRef<OverlayScrollbarsComponentRef<"div">>(null);
-  const scrollToTop = useCallback(() => {
+  const [scrollVersion, setScrollVersion] = useState(0);
+  const getScrollElement = useCallback((): HTMLElement | null => {
     const viewport = ref.current?.osInstance()?.elements().viewport;
-    if (viewport) viewport.scrollTop = 0;
+    if (viewport instanceof HTMLElement) return viewport;
+    const root = ref.current?.getElement();
+    if (root instanceof HTMLElement) {
+      return (
+        root.querySelector<HTMLElement>("[data-overlayscrollbars-viewport]") ??
+        root
+      );
+    }
+    return null;
   }, []);
+  const scrollProps = useMemo(
+    () => ({
+      defer: false,
+      events: {
+        initialized: () => setScrollVersion((version) => version + 1),
+      },
+    }),
+    [],
+  );
+  const scrollToTop = useCallback(() => {
+    const viewport = getScrollElement();
+    if (viewport) viewport.scrollTop = 0;
+  }, [getScrollElement]);
   const { t: i18n } = useTranslation("BuildDeck");
   return (
     <div className={styles.container} ref={dropRef}>
@@ -290,11 +318,20 @@ export const DeckDatabase: React.FC = () => {
           </>
         )}
       </div>
-      <ScrollableArea className={styles["search-cards-container"]} ref={ref}>
+      <ScrollableArea
+        className={styles["search-cards-container"]}
+        ref={ref}
+        scrollProps={scrollProps}
+      >
         {showMdproDecks ? (
           <DeckResults />
         ) : (
-          <CardResults results={searchCardResult} scrollToTop={scrollToTop} />
+          <CardResults
+            results={searchCardResult}
+            scrollToTop={scrollToTop}
+            getScrollElement={getScrollElement}
+            scrollVersion={scrollVersion}
+          />
         )}
       </ScrollableArea>
     </div>

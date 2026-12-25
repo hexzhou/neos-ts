@@ -1,6 +1,6 @@
 import { RightOutlined } from "@ant-design/icons";
 import type { OverlayScrollbarsComponentRef } from "overlayscrollbars-react";
-import React, { useCallback, useEffect, useRef } from "react";
+import React, { memo, useCallback, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { proxy, useSnapshot } from "valtio";
 
@@ -27,29 +27,12 @@ registerDuelDialogReset(() => Object.assign(store, defaultStore));
 export const ActionHistory: React.FC = () => {
   const { t } = useTranslation("Menu");
   const { isOpen } = useSnapshot(store);
-  const { historys } = useSnapshot(historyStore);
-  const { selfType } = useSnapshot(matStore);
-  const viewingPlayer =
-    selfType === ygopro.StocTypeChange.SelfType.PLAYER2 ? 1 : 0;
-  const scrollRef = useRef<OverlayScrollbarsComponentRef<"div">>(null);
-  const scrollToBottom = useCallback(() => {
-    const instance = scrollRef.current?.osInstance();
-    if (instance) {
-      // 先更新滚动容器尺寸，再操作其内部 viewport，确保新记录已经计入高度。
-      instance.update();
-      const viewport = instance.elements().viewport;
-      viewport.scrollTop = viewport.scrollHeight;
-    }
-  }, []);
-
-  // 新记录追加和重新打开抽屉都滚到底部；首次打开还需等抽屉挂载完成。
-  useEffect(() => {
-    if (isOpen) scrollToBottom();
-  }, [isOpen, historys.length, scrollToBottom]);
+  const scrollToBottomRef = useRef<(() => void) | null>(null);
 
   return (
     <Drawer
       open={isOpen}
+      destroyOnClose
       placement="right"
       width="min(340px, calc(100vw - 24px))"
       rootClassName={`${styles.root} duel-side-drawer duel-translucent-drawer duel-history`}
@@ -67,100 +50,150 @@ export const ActionHistory: React.FC = () => {
         </div>
       )}
       afterOpenChange={(open) => {
-        if (open) scrollToBottom();
+        if (open) scrollToBottomRef.current?.();
       }}
       title={t("History")}
     >
-      <ScrollableArea
-        ref={scrollRef}
-        className={styles.container}
-        scrollProps={{
-          defer: false,
-          options: {
-            scrollbars: { autoHide: "never", theme: "os-theme-light" },
-          },
-        }}
-      >
-        <div className={styles.timeline}>
-          {historys.map((history, idx) => (
-            <HistoryItem
-              key={idx}
-              {...(history as History)}
-              viewingPlayer={viewingPlayer}
-            />
-          ))}
-        </div>
-      </ScrollableArea>
+      {/* 抽屉关闭时不挂载时间轴与微缩卡图，避免后台持续重渲染并加载全尺寸卡图。 */}
+      {isOpen && <ActionHistoryContent scrollToBottomRef={scrollToBottomRef} />}
     </Drawer>
   );
 };
 
-const HistoryItem: React.FC<History & { viewingPlayer: number }> = ({
-  card,
-  currentLocation,
-  operation,
-  target,
-  viewingPlayer,
-  text,
-  player,
-  chainIndex,
-}) => {
-  const { t } = useTranslation("Menu");
-  return operation === HistoryOp.HINT ? (
-    <div className={styles.note} data-testid="duel-history-hint">
-      <small>
-        {player === viewingPlayer ? t("HistoryOwn") : t("HistoryOther")}
-      </small>
-      {card > 0 && <YgoCard width={30} code={card} />}
-      <span>{text}</span>
-    </div>
-  ) : (
-    <div className={styles.history} data-testid="duel-history-item">
-      <div className={styles["card-container"]}>
-        <YgoCard className={styles.card} code={card} />
-        {currentLocation && (
-          <HistoryLocation
-            location={currentLocation}
+const ActionHistoryContent: React.FC<{
+  scrollToBottomRef: React.MutableRefObject<(() => void) | null>;
+}> = ({ scrollToBottomRef }) => {
+  const { historys } = useSnapshot(historyStore);
+  const { selfType } = useSnapshot(matStore);
+  const viewingPlayer =
+    selfType === ygopro.StocTypeChange.SelfType.PLAYER2 ? 1 : 0;
+  const scrollRef = useRef<OverlayScrollbarsComponentRef<"div">>(null);
+  const scrollToBottom = useCallback(() => {
+    const instance = scrollRef.current?.osInstance();
+    if (instance) {
+      // 先更新滚动容器尺寸，再操作其内部 viewport，确保新记录已经计入高度。
+      instance.update();
+      const viewport = instance.elements().viewport;
+      viewport.scrollTop = viewport.scrollHeight;
+    }
+  }, []);
+
+  useEffect(() => {
+    scrollToBottomRef.current = scrollToBottom;
+    return () => {
+      scrollToBottomRef.current = null;
+    };
+  }, [scrollToBottom, scrollToBottomRef]);
+
+  // 首次打开与新记录追加都自动滚到底部。
+  useEffect(() => {
+    scrollToBottom();
+  }, [historys.length, scrollToBottom]);
+
+  return (
+    <ScrollableArea
+      ref={scrollRef}
+      className={styles.container}
+      scrollProps={{
+        defer: false,
+        options: {
+          scrollbars: { autoHide: "never", theme: "os-theme-light" },
+        },
+      }}
+    >
+      <div className={styles.timeline}>
+        {historys.map((history, idx) => (
+          <HistoryItem
+            key={idx}
+            {...(history as History)}
             viewingPlayer={viewingPlayer}
           />
-        )}
+        ))}
       </div>
-      <div className={styles["op-container"]}>
-        <div className={styles["op-text"]}>
-          {operation === HistoryOp.TARGETED && chainIndex
-            ? t("HistoryTargetChain", { index: chainIndex })
-            : operationText(operation, t)}
-        </div>
-        {operation === HistoryOp.MOVE ? (
-          <img src={`${assetsPath}/arrow.svg`} className={styles["op-icon"]} />
-        ) : operation === HistoryOp.EFFECT ? (
-          <img src={`${assetsPath}/effect.png`} className={styles["op-icon"]} />
-        ) : operation === HistoryOp.TARGETED ? (
-          <img
-            src={`${assetsPath}/targeted.png`}
-            className={styles["op-icon"]}
-          />
-        ) : operation === HistoryOp.CONFIRMED ? (
-          <img
-            src={`${assetsPath}/confirmed.png`}
-            className={styles["op-icon"]}
-          />
-        ) : operation === HistoryOp.ATTACK ? (
-          <img src={`${assetsPath}/attack.png`} className={styles["op-icon"]} />
-        ) : operation === HistoryOp.SET ? (
-          <img src={`${assetsPath}/set.png`} className={styles["op-icon"]} />
-        ) : (
-          <img src={`${assetsPath}/summon.png`} className={styles["op-icon"]} />
-        )}
-      </div>
-      {target && (
-        <div className={styles.target}>
-          <HistoryLocation location={target} viewingPlayer={viewingPlayer} />
-        </div>
-      )}
-    </div>
+    </ScrollableArea>
   );
 };
+
+const HistoryItem: React.FC<History & { viewingPlayer: number }> = memo(
+  ({
+    card,
+    currentLocation,
+    operation,
+    target,
+    viewingPlayer,
+    text,
+    player,
+    chainIndex,
+  }) => {
+    const { t } = useTranslation("Menu");
+    return operation === HistoryOp.HINT ? (
+      <div className={styles.note} data-testid="duel-history-hint">
+        <small>
+          {player === viewingPlayer ? t("HistoryOwn") : t("HistoryOther")}
+        </small>
+        {card > 0 && <YgoCard width={30} code={card} thumbnail />}
+        <span>{text}</span>
+      </div>
+    ) : (
+      <div className={styles.history} data-testid="duel-history-item">
+        <div className={styles["card-container"]}>
+          <YgoCard className={styles.card} code={card} thumbnail />
+          {currentLocation && (
+            <HistoryLocation
+              location={currentLocation}
+              viewingPlayer={viewingPlayer}
+            />
+          )}
+        </div>
+        <div className={styles["op-container"]}>
+          <div className={styles["op-text"]}>
+            {operation === HistoryOp.TARGETED && chainIndex
+              ? t("HistoryTargetChain", { index: chainIndex })
+              : operationText(operation, t)}
+          </div>
+          {operation === HistoryOp.MOVE ? (
+            <img
+              src={`${assetsPath}/arrow.svg`}
+              className={styles["op-icon"]}
+            />
+          ) : operation === HistoryOp.EFFECT ? (
+            <img
+              src={`${assetsPath}/effect.png`}
+              className={styles["op-icon"]}
+            />
+          ) : operation === HistoryOp.TARGETED ? (
+            <img
+              src={`${assetsPath}/targeted.png`}
+              className={styles["op-icon"]}
+            />
+          ) : operation === HistoryOp.CONFIRMED ? (
+            <img
+              src={`${assetsPath}/confirmed.png`}
+              className={styles["op-icon"]}
+            />
+          ) : operation === HistoryOp.ATTACK ? (
+            <img
+              src={`${assetsPath}/attack.png`}
+              className={styles["op-icon"]}
+            />
+          ) : operation === HistoryOp.SET ? (
+            <img src={`${assetsPath}/set.png`} className={styles["op-icon"]} />
+          ) : (
+            <img
+              src={`${assetsPath}/summon.png`}
+              className={styles["op-icon"]}
+            />
+          )}
+        </div>
+        {target && (
+          <div className={styles.target}>
+            <HistoryLocation location={target} viewingPlayer={viewingPlayer} />
+          </div>
+        )}
+      </div>
+    );
+  },
+);
 
 const HistoryLocation: React.FC<{
   location: ygopro.CardLocation;

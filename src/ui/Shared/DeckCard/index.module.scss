@@ -6,6 +6,8 @@
   position: relative;
   background-size: contain;
   content-visibility: auto;
+  contain-intrinsic-size: 5rem calc(5rem / var(--card-ratio, 0.686));
+  contain-intrinsic-size: auto 5rem auto calc(5rem / var(--card-ratio, 0.686));
   transition: 0.1s;
   &:hover {
     filter: brightness(0.9);

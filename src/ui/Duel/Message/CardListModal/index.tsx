@@ -27,7 +27,55 @@ const defaultStore = {
 const store = proxy({ ...defaultStore });
 registerDuelDialogReset(() => Object.assign(store, defaultStore));
 
+function collectZoneCards(
+  cards: readonly CardType[],
+  zone: ygopro.CardZone,
+  controller: number,
+): CardType[] {
+  const zoneCards: CardType[] = [];
+  for (const card of cards) {
+    if (
+      card.location.zone === zone &&
+      card.location.controller === controller &&
+      !card.location.is_overlay
+    ) {
+      zoneCards.push(card);
+    }
+  }
+  // 与 MDPRO3 一致：墓地从上到下展示序号由大到小的卡片。
+  if (zone === ygopro.CardZone.GRAVE) {
+    zoneCards.sort((a, b) => b.location.sequence - a.location.sequence);
+  }
+  return zoneCards;
+}
+
+function collectOverlayCards(
+  cards: readonly CardType[],
+  monsterLocation?: CardType["location"],
+): CardType[] {
+  if (!monsterLocation) return [];
+  const overlayCards: CardType[] = [];
+  for (const card of cards) {
+    if (
+      card.location.zone === monsterLocation.zone &&
+      card.location.controller === monsterLocation.controller &&
+      card.location.sequence === monsterLocation.sequence &&
+      card.location.is_overlay
+    ) {
+      overlayCards.push(card);
+    }
+  }
+  return overlayCards;
+}
+
 export const CardListModal = () => {
+  const { isOpen } = useSnapshot(store);
+  // 区域列表抽屉关闭时提前短路，避免每次牌面更新都在后台遍历 110+ 张卡。
+  if (!isOpen) return null;
+  return <CardListModalContent />;
+};
+
+const CardListModalContent = () => {
   const { zone, monster, isOpen, isZone, controller } = useSnapshot(store);
   const { inner } = useSnapshot(cardStore);
   const duelState = useSnapshot(matStore);
@@ -35,29 +83,9 @@ export const CardListModal = () => {
     { zone, controller },
     duelState,
   );
-  let cardList: readonly CardType[] = [];
-
-  if (isZone) {
-    const zoneCards = (inner as readonly CardType[]).filter(
-      (card) =>
-        card.location.zone === zone &&
-        card.location.controller === controller &&
-        !card.location.is_overlay,
-    );
-    // 与 MDPRO3 一致：墓地从上到下展示序号由大到小的卡片。
-    if (zone === ygopro.CardZone.GRAVE)
-      zoneCards.sort((a, b) => b.location.sequence - a.location.sequence);
-    cardList = zoneCards;
-  } else {
-    // 看超量素材
-    cardList = (inner as readonly CardType[]).filter(
-      (card) =>
-        card.location.zone === monster.location.zone &&
-        card.location.controller === monster.location.controller &&
-        card.location.sequence === monster.location.sequence &&
-        card.location.is_overlay,
-    );
-  }
+  const cardList = isZone
+    ? collectZoneCards(inner as readonly CardType[], zone, controller)
+    : collectOverlayCards(inner as readonly CardType[], monster.location);
 
   const handleOkOrCancel = () => {
     store.isOpen = false;

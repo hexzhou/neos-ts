@@ -8,6 +8,13 @@ import { banlistStore } from "@/stores/banlistStore";
 
 import { Type } from "../DeckZone";
 import { YgoCard } from "../YgoCard";
+import {
+  beginDeckDragGeometrySession,
+  computeCardDropAfter,
+  getDeckGridGeometry,
+  invalidateDeckGridGeometryCache,
+  isPointerNearCardCell,
+} from "./gridGeometry";
 import styles from "./index.module.scss";
 
 const { assetsPath } = useConfig();
@@ -15,7 +22,7 @@ const { assetsPath } = useConfig();
 export interface DeckCardMouseUpEvent {
   event: React.MouseEvent;
   card: CardMeta;
-  /** 标识同名卡中的具体副本，搜索结果不需要此索引。 */
+  /** 标识同名卡中的具体副本，搜索结果用于拖拽源钉住定位。 */
   index?: number;
 }
 
@@ -86,7 +93,11 @@ export const DeckCard: React.FC<{
       canDrag,
       item: () => {
         dragged.current = true;
+        beginDeckDragGeometrySession();
         return { value, source, index };
+      },
+      end: () => {
+        invalidateDeckGridGeometryCache();
       },
       collect: (monitor) => ({
         isDragging: monitor.isDragging(),
@@ -94,6 +105,54 @@ export const DeckCard: React.FC<{
     });
     // 悬停只显示插入位置，真正放下后再改卡组，取消拖动不会改变顺序。
     const [dropAfter, setDropAfter] = useState(false);
+    const dropAfterRef = useRef(false);
+
+    const resolveDropAfter = (
+      offset: { x: number; y: number } | null,
+      allowRectFallback: boolean,
+    ): boolean | null => {
+      if (!offset) return null;
+
+      if (index !== undefined) {
+        const geometry = getDeckGridGeometry(
+          ref.current?.parentElement ?? null,
+        );
+        if (geometry) {
+          const deltaScrollX = geometry.scrollElement
+            ? geometry.scrollElement.scrollLeft - geometry.scrollLeftAtCapture
+            : 0;
+          const deltaScrollY = geometry.scrollElement
+            ? geometry.scrollElement.scrollTop - geometry.scrollTopAtCapture
+            : 0;
+          if (
+            isPointerNearCardCell(
+              geometry,
+              index,
+              offset.x,
+              offset.y,
+              deltaScrollX,
+              deltaScrollY,
+            )
+          ) {
+            // 常规悬停全程走缓存网格的 O(1) 纯算术定位，避免触屏/鼠标每帧同步回流。
+            return computeCardDropAfter(
+              geometry,
+              index,
+              offset.x,
+              deltaScrollX,
+            );
+          }
+          // 若拖拽期间外部发生布局位移，立即失效快照并走安全回退。
+          invalidateDeckGridGeometryCache();
+        }
+      }
+
+      if (!allowRectFallback) return null;
+      const rect = ref.current?.getBoundingClientRect();
+      if (!rect) return null;
+      return offset.x > rect.left + rect.width / 2;
+    };
+
     const [{ showInsertion }, drop] = useDrop<
       DeckCardDragItem,
       unknown,
@@ -107,17 +166,18 @@ export const DeckCard: React.FC<{
         item.index !== undefined &&
         index !== undefined,
       hover: (_, monitor) => {
+        if (!monitor.canDrop()) return;
         const offset = monitor.getClientOffset();
-        const rect = ref.current?.getBoundingClientRect();
-        if (monitor.canDrop() && offset && rect) {
-          // 以卡片左右半区决定插到前面还是后面，换行后仍使用相同规则。
-          setDropAfter(offset.x > rect.left + rect.width / 2);
+        const nextDropAfter = resolveDropAfter(offset, true);
+        if (nextDropAfter !== null && nextDropAfter !== dropAfterRef.current) {
+          // 仅在跨越卡片中线时更新状态，避免同一半区内重复触发重渲染。
+          dropAfterRef.current = nextDropAfter;
+          setDropAfter(nextDropAfter);
         }
       },
       drop: (item, monitor) => {
         const offset = monitor.getClientOffset();
-        const rect = ref.current?.getBoundingClientRect();
-        const after = offset && rect && offset.x > rect.left + rect.width / 2;
+        const after = resolveDropAfter(offset, true);
         if (item.index !== undefined && index !== undefined) {
           onReorder?.(item.index, index + Number(!!after));
         }
@@ -172,6 +232,7 @@ export const DeckCard: React.FC<{
           className={styles.cardcover}
           code={value.id}
           loading={source === "search" ? "lazy" : "eager"}
+          thumbnail={source === "search"}
           onLoad={() => setLoadedCode(value.id)}
           onError={() => setLoadedCode(null)}
         />

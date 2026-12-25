@@ -54,13 +54,31 @@ const defaultStore = {
 const store = proxy({ ...defaultStore });
 registerDuelDialogReset(() => Object.assign(store, defaultStore));
 
+function findLiveCard(
+  cards: readonly CardType[],
+  cardUuid: string | null,
+): CardType | undefined {
+  if (!cardUuid) return undefined;
+  for (const card of cards) {
+    if (card.uuid === cardUuid) return card;
+  }
+  return undefined;
+}
+
 export const CardModal = () => {
+  const { isOpen } = useSnapshot(store);
+  // 抽屉关闭时提前短路，避免对局中每次牌面变化都订阅 cardStore / matStore 并遍历全部卡片。
+  if (!isOpen) return null;
+  return <CardModalContent />;
+};
+
+const CardModalContent = () => {
   const { t: i18n } = useTranslation("CardDetails");
   const snap = useSnapshot(store);
   const { active: selectingOnField } = useSnapshot(fieldInteraction);
   const cards = useSnapshot(cardStore);
   const { cardUuid } = snap;
-  const liveCard = cards.inner.find((card) => card.uuid === cardUuid);
+  const liveCard = findLiveCard(cards.inner as readonly CardType[], cardUuid);
   const duelState = useSnapshot(matStore);
   const graveBlocked = isGraveInspectionBlocked(liveCard?.location, duelState);
   const cardLeftBoard = cardUuid !== null && !liveCard;
