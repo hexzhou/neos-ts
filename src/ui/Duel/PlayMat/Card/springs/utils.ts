@@ -3,6 +3,11 @@ import { type SpringConfig, type SpringRef } from "@react-spring/web";
 import { subscribe } from "valtio";
 
 import { duelAnimation, duelDuration } from "@/infra/duelAnimation";
+import {
+  computeBarrierSettleMs,
+  defaultNow,
+  subscribeBarrierArrived,
+} from "@/infra/packetLookahead";
 import { replayDuration, replayPresentation } from "@/infra/replayPresentation";
 import { settingStore } from "@/stores/settingStore";
 
@@ -14,7 +19,7 @@ export function setImmediate<T extends {}>(
   raf.sync(() => api.set(values));
 }
 
-/** 统一等待动画；后台或定位重建直接设置终态，回放倍速只缩放动画时长。 */
+/** 统一等待动画；后台或定位重建直接设置终态，交互栅栏到达时在 <= 45ms 内丝滑落位。 */
 export const asyncStart = <T extends {}>(
   api: SpringRef<T>,
   immediate = false,
@@ -30,29 +35,89 @@ export const asyncStart = <T extends {}>(
         () => undefined,
       );
     }
-    const finishWhenSkipped = () => {
-      // 动画开始后切到后台或关闭演出，也要结束等待，防止消息队列被浏览器节流阻塞。
-      if (document.hidden || !settingStore.animation.enabled) {
-        api.stop();
-        setImmediate(api, values as Partial<T>);
-      }
-    };
-    document.addEventListener("visibilitychange", finishWhenSkipped);
-    const unsubscribe = subscribe(
-      settingStore.animation,
-      finishWhenSkipped,
-      true,
-    );
+
     const config =
       p.config?.duration === undefined
         ? p.config
         : { ...p.config, duration: replayDuration(p.config.duration) };
-    return Promise.all(api.start({ ...p, config, immediate: false }))
-      .then(() => undefined)
-      .finally(() => {
+    const startedAt = defaultNow();
+    const plannedDuration =
+      config?.duration ?? duelDuration(duelAnimation.move);
+
+    return new Promise<void>((resolve, reject) => {
+      let finished = false;
+      let barrierSettled = false;
+      let runToken = 0;
+
+      const cleanup = () => {
         document.removeEventListener("visibilitychange", finishWhenSkipped);
         unsubscribe();
-      });
+        unsubscribeBarrier();
+      };
+
+      const done = () => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        resolve();
+      };
+
+      const fail = (error: unknown) => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        reject(error);
+      };
+
+      const finishWhenSkipped = () => {
+        // 动画开始后切到后台或关闭演出，也要结束等待，防止消息队列被浏览器节流阻塞。
+        if (document.hidden || !settingStore.animation.enabled) {
+          api.stop();
+          setImmediate(api, values as Partial<T>);
+          done();
+        }
+      };
+
+      const launch = (nextConfig?: SpringConfig) => {
+        const token = ++runToken;
+        void Promise.all(
+          api.start({ ...p, config: nextConfig, immediate: false }),
+        ).then(() => {
+          // 若已被交互栅栏接力重设收尾动画，旧 run 取消时不得提前释放等待，杜绝先弹窗后飞卡。
+          if (token === runToken) done();
+        }, fail);
+      };
+
+      const onBarrier = () => {
+        if (finished || barrierSettled || replayPresentation.seeking) return;
+        barrierSettled = true;
+        const elapsed = Math.max(0, defaultNow() - startedAt);
+        const remaining = Math.max(0, plannedDuration - elapsed);
+        const settleMs = computeBarrierSettleMs(remaining);
+        if (settleMs <= 4) {
+          runToken += 1;
+          api.stop();
+          setImmediate(api, values as Partial<T>);
+          done();
+          return;
+        }
+        launch({
+          ...(config ?? {}),
+          duration: settleMs,
+          clamp: true,
+        });
+      };
+
+      document.addEventListener("visibilitychange", finishWhenSkipped);
+      const unsubscribe = subscribe(
+        settingStore.animation,
+        finishWhenSkipped,
+        true,
+      );
+      const unsubscribeBarrier = subscribeBarrierArrived(onBarrier);
+
+      launch(config);
+    });
   };
 };
 

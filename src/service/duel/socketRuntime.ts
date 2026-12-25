@@ -11,6 +11,7 @@ import { resolveReleasedCardCode } from "@/api/releasedCardCode";
 import { Container } from "@/container";
 import { advanceSpectatorResult } from "@/infra/duelPresentationBus";
 import { ReplayGameEvent } from "@/infra/localReplayStream";
+import { detachLookahead, getLookahead } from "@/infra/packetLookahead";
 import { resultHandled } from "@/middleware/socket";
 import { connectionStore } from "@/stores/connectionStore";
 import { replayPlayback, replayStore } from "@/stores/replayStore";
@@ -47,42 +48,63 @@ export async function dispatchSocketMessage(
   }
   const packets =
     e instanceof LiveFrame ? e.data : YgoProPacket.deserialize(e.data);
+  const lookahead = getLookahead(container.conn);
 
   for (const packet of packets) {
-    if (container.conn.cancelled) return;
+    if (container.conn.cancelled) {
+      detachLookahead(container.conn);
+      return;
+    }
     // 原始录像已在接收时保存，不经过演出队列。
     if (packet.proto === STOC_REPLAY) continue;
-    const message = adaptStoc(packet);
-    if (e instanceof LiveFrame && message.msg === "stoc_chat")
-      e.chatDelivered(packet);
-    if (replayStore.isReplay && message.msg === "stoc_game_msg") {
-      const game = resolveGameMessageCardCodes(
-        message.stoc_game_msg,
-        resolveReleasedCardCode,
-      );
-      if (!(await dispatchReplayGame(container, game))) return;
-    } else if (
-      e instanceof LiveFrame &&
-      e.history &&
-      message.msg === "stoc_game_msg"
-    ) {
-      const observing =
-        container.context.roomStore.selfType ===
-        ygopro.StocTypeChange.SelfType.OBSERVER;
-      connectionStore.setCatchingUp(
-        observing && e.history.before(packet, advanceSpectatorResult),
-      );
-      await handlePacket(container, packet, message);
-      if (!container.conn.cancelled)
-        connectionStore.setCatchingUp(observing && e.history.after(packet));
-    } else await handlePacket(container, packet, message);
+    lookahead?.beginDispatch(packet);
+    try {
+      const message = adaptStoc(packet);
+      if (e instanceof LiveFrame && message.msg === "stoc_chat")
+        e.chatDelivered(packet);
+      if (replayStore.isReplay && message.msg === "stoc_game_msg") {
+        const game = resolveGameMessageCardCodes(
+          message.stoc_game_msg,
+          resolveReleasedCardCode,
+        );
+        if (!(await dispatchReplayGame(container, game))) return;
+      } else if (
+        e instanceof LiveFrame &&
+        e.history &&
+        message.msg === "stoc_game_msg"
+      ) {
+        const observing =
+          container.context.roomStore.selfType ===
+          ygopro.StocTypeChange.SelfType.OBSERVER;
+        connectionStore.setCatchingUp(
+          observing && e.history.before(packet, advanceSpectatorResult),
+        );
+        await handlePacket(container, packet, message);
+        if (!container.conn.cancelled)
+          connectionStore.setCatchingUp(observing && e.history.after(packet));
+      } else await handlePacket(container, packet, message);
+      if (
+        e instanceof LiveFrame &&
+        !container.conn.cancelled &&
+        message.msg === "stoc_game_msg" &&
+        message.stoc_game_msg.gameMsg === "reload_field"
+      )
+        e.onRestored?.();
+    } finally {
+      lookahead?.endDispatch(packet);
+    }
+    // 若前置演出队列已彻底排空且仍存在旁路暂挂的权威读秒，立即兜底激活。
     if (
-      e instanceof LiveFrame &&
+      lookahead &&
+      !lookahead.hasWorkAhead() &&
       !container.conn.cancelled &&
-      message.msg === "stoc_game_msg" &&
-      message.stoc_game_msg.gameMsg === "reload_field"
-    )
-      e.onRestored?.();
+      !container.conn.isClosed() &&
+      !replayStore.isReplay &&
+      !container.context.matStore.duelEnd &&
+      container.context.matStore.timeLimits.pendingAuthoritative
+    ) {
+      container.context.matStore.timeLimits.activatePendingAuthoritative();
+    }
   }
 }
 

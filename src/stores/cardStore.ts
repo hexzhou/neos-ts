@@ -1,4 +1,4 @@
-import { proxy } from "valtio";
+import { proxy, ref, subscribe } from "valtio";
 
 import { CardData, CardMeta, fetchCard, ygopro } from "@/api";
 import {
@@ -46,8 +46,102 @@ export interface CardType {
   status: number; // Current status, STATUS_DISABLED, etc.
 }
 
+interface CardIndexState {
+  tracked: boolean;
+  dirty: boolean;
+  zoneBuckets: Map<number, CardType[]>;
+  slotMap: Map<number, CardType>;
+  overlayBuckets: Map<number, CardType[]>;
+  uuidMap: Map<string, CardType>;
+}
+
+const MAX_INDEXABLE_SEQUENCE = 0xfff;
+
+function zoneBucketKey(controller: number, zone: number): number {
+  return controller * 0x100 + zone;
+}
+
+function slotBucketKey(
+  controller: number,
+  zone: number,
+  sequence: number,
+): number {
+  return controller * 0x100000 + zone * 0x1000 + sequence;
+}
+
+function createCardIndexState(): CardIndexState {
+  return {
+    tracked: false,
+    dirty: true,
+    zoneBuckets: new Map(),
+    slotMap: new Map(),
+    overlayBuckets: new Map(),
+    uuidMap: new Map(),
+  };
+}
+
 export class CardStore implements NeosStore {
   inner: CardType[] = [];
+  // 索引缓存用 ref 包装，避免被 Valtio 递归代理或触发多余渲染。
+  private readonly indexState = ref(createCardIndexState());
+
+  invalidateIndex(): void {
+    this.indexState.dirty = true;
+  }
+
+  private ensureIndex(): CardIndexState | null {
+    const state = this.indexState;
+    if (!state.tracked) return null;
+    if (!state.dirty) return state;
+
+    const { zoneBuckets, slotMap, overlayBuckets, uuidMap } = state;
+    zoneBuckets.clear();
+    slotMap.clear();
+    overlayBuckets.clear();
+    uuidMap.clear();
+
+    const cards = this.inner;
+    for (let i = 0; i < cards.length; i++) {
+      const card = cards[i];
+      if (!card) continue;
+      uuidMap.set(card.uuid, card);
+      const { controller, zone, sequence, is_overlay } = card.location;
+      if (is_overlay) {
+        if (sequence >= 0 && sequence <= MAX_INDEXABLE_SEQUENCE) {
+          const sKey = slotBucketKey(controller, zone, sequence);
+          let bucket = overlayBuckets.get(sKey);
+          if (!bucket) {
+            bucket = [];
+            overlayBuckets.set(sKey, bucket);
+          }
+          bucket.push(card);
+        }
+      } else {
+        const zKey = zoneBucketKey(controller, zone);
+        let zBucket = zoneBuckets.get(zKey);
+        if (!zBucket) {
+          zBucket = [];
+          zoneBuckets.set(zKey, zBucket);
+        }
+        zBucket.push(card);
+        if (sequence >= 0 && sequence <= MAX_INDEXABLE_SEQUENCE) {
+          const sKey = slotBucketKey(controller, zone, sequence);
+          // 保持与 Array.prototype.find 严格等价：若同槽位短暂重叠，保留先出现的卡片。
+          if (!slotMap.has(sKey)) slotMap.set(sKey, card);
+        }
+      }
+    }
+
+    state.dirty = false;
+    return state;
+  }
+
+  byUuid(uuid: string): CardType | undefined {
+    const index = this.ensureIndex();
+    if (index) return index.uuidMap.get(uuid);
+    return this.inner.find((card) => card.uuid === uuid);
+  }
+
   at(zone: ygopro.CardZone, controller: number): CardType[];
   at(
     zone: ygopro.CardZone,
@@ -61,8 +155,21 @@ export class CardStore implements NeosStore {
     sequence?: number,
     overlay_sequence?: number,
   ) {
+    const index = this.ensureIndex();
     if (sequence !== undefined) {
       const overlay = overlay_sequence !== undefined;
+      if (index && sequence >= 0 && sequence <= MAX_INDEXABLE_SEQUENCE) {
+        const sKey = slotBucketKey(controller, zone, sequence);
+        if (!overlay) return index.slotMap.get(sKey);
+        const overlays = index.overlayBuckets.get(sKey);
+        if (!overlays) return undefined;
+        for (let i = 0; i < overlays.length; i++) {
+          if (overlays[i].location.overlay_sequence === overlay_sequence) {
+            return overlays[i];
+          }
+        }
+        return undefined;
+      }
       return this.inner.find(
         ({ location }) =>
           location.zone === zone &&
@@ -72,6 +179,10 @@ export class CardStore implements NeosStore {
           (!overlay || location.overlay_sequence === overlay_sequence),
       );
     } else {
+      if (index) {
+        const bucket = index.zoneBuckets.get(zoneBucketKey(controller, zone));
+        return bucket ? bucket.slice() : [];
+      }
       return this.inner.filter(
         (card) =>
           card.location.zone === zone &&
@@ -99,6 +210,13 @@ export class CardStore implements NeosStore {
     controller: number,
     sequence: number,
   ): CardType[] {
+    const index = this.ensureIndex();
+    if (index && sequence >= 0 && sequence <= MAX_INDEXABLE_SEQUENCE) {
+      const bucket = index.overlayBuckets.get(
+        slotBucketKey(controller, zone, sequence),
+      );
+      return bucket ? bucket.slice() : [];
+    }
     return this.inner.filter(
       (card) =>
         card.location.zone === zone &&
@@ -135,7 +253,30 @@ export class CardStore implements NeosStore {
   }
   reset(): void {
     this.inner = [];
+    this.invalidateIndex();
   }
+}
+
+/** 为代理后的 CardStore 实例绑定同步索引失效追踪，仅在增删或位置变更时重建索引。 */
+export function attachCardStoreIndex(store: CardStore): () => void {
+  // 通过内部方法间接访问，避免污染公共字段。
+  const target = store as unknown as { indexState: CardIndexState };
+  target.indexState.tracked = true;
+  target.indexState.dirty = true;
+  return subscribe(
+    store,
+    (ops) => {
+      for (let i = 0; i < ops.length; i++) {
+        const path = ops[i][1];
+        if (path[0] !== "inner") continue;
+        if (path.length <= 2 || path[2] === "location" || path[2] === "uuid") {
+          target.indexState.dirty = true;
+          return;
+        }
+      }
+    },
+    true,
+  );
 }
 
 // TODO: provided in class
@@ -200,3 +341,4 @@ export function hasCompleteSummon(card: CardType): boolean {
 }
 
 export const cardStore = proxy(new CardStore());
+attachCardStoreIndex(cardStore);

@@ -176,6 +176,9 @@ export default async function handleGameMsg(
       container.conn.isClosed()
     )
       return;
+
+    // 队列跨过前置包抵达交互栅栏瞬间，按真实流逝扣减后激活权威读秒。
+    mat.timeLimits.activatePendingAuthoritative();
   }
 
   switch (msg.gameMsg) {
@@ -327,12 +330,16 @@ export default async function handleGameMsg(
           code,
         );
       matchKill.delete(container.conn);
+      mat.timeLimits.clearPendingAuthoritative();
       await onMsgWin(container, msg.win);
 
       break;
     }
     case "wait": {
       onMsgWait(container, msg.wait);
+      if (!replayStore.isReplay && !container.conn.isClosed() && !mat.duelEnd) {
+        mat.timeLimits.activatePendingAuthoritative();
+      }
 
       break;
     }

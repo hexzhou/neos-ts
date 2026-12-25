@@ -20,8 +20,18 @@ import type { ReplayPlaybackInput } from "@/api/ocgcore/replay";
 import { currentUIContainer } from "@/container/compat";
 import { LocalReplayStream, WebSocketStream } from "@/infra";
 import { failLive } from "@/infra/diagnostics";
+import {
+  attachLookahead,
+  defaultNow,
+  detachLookahead,
+  isChatPacket,
+  isTimeLimitPacket,
+  type PacketLookaheadQueue,
+} from "@/infra/packetLookahead";
 import type { SocketState } from "@/infra/stream";
+import handleTimeLimit from "@/service/duel/timeLimit";
 import { type DuelResume, LiveFrame } from "@/service/duelResume";
+import handleChat from "@/service/room/chat";
 import { SpectatorHistory } from "@/service/spectatorHistory";
 import {
   matStore,
@@ -89,14 +99,21 @@ export function initSocket(initInfo: {
   const { ip, player, passWd, customOnConnected } = initInfo;
   const { duel, resume } = initInfo;
   const history = initInfo.spectate ? new SpectatorHistory() : undefined;
+  let lookahead: PacketLookaheadQueue | undefined;
   const conn = new WebSocketStream(
     ip,
     (conn, _event) => {
       handleSocketOpen(conn, ip, player, passWd);
       customOnConnected && customOnConnected(conn);
     },
-    initInfo.onState,
+    (state, message, kind) => {
+      if ((state === "closed" || state === "error") && conn.cancelled) {
+        detachLookahead(conn);
+      }
+      initInfo.onState(state, message, kind);
+    },
     (event) => {
+      const arrivedAt = defaultNow();
       const restoring = resume && !resume.restored;
       const raw = YgoProPacket.deserialize(event.data);
       const packets = restoring
@@ -110,12 +127,29 @@ export function initSocket(initInfo: {
       const frame = restoring
         ? resume.reconcileTurns(packets, duel.turns, matStore.turnCount)
         : undefined;
-      const display = frame
+      const rawDisplay = frame
         ? [...duel.pendingChats, ...frame.display]
         : packets;
-      for (const packet of display) {
+      const container = currentUIContainer();
+      const canBypass =
+        !restoring && !replayStore.isReplay && container?.conn === conn;
+
+      const display: YgoProPacket[] = [];
+      const bypassChats: YgoProPacket[] = [];
+      const bypassTimeLimits: YgoProPacket[] = [];
+      for (const packet of rawDisplay) {
+        if (canBypass && isChatPacket(packet)) {
+          bypassChats.push(packet);
+          continue;
+        }
+        if (canBypass && isTimeLimitPacket(packet)) {
+          bypassTimeLimits.push(packet);
+          continue;
+        }
         if (packet.proto === STOC_CHAT) duel.pendingChats.add(packet);
+        display.push(packet);
       }
+
       for (const [index, packet] of (frame?.recording ?? packets).entries()) {
         const partners = frame?.partners[index];
         if (partners && !replayStore.isReplay)
@@ -146,12 +180,37 @@ export function initSocket(initInfo: {
             currentUIContainer()?.conn === conn &&
             [1, 2].includes(matStore.selfType) &&
             !replayStore.isReplay
-          )
+          ) {
+            matStore.timeLimits.clearPendingAuthoritative();
             resetDuelDialogs("result");
+          }
         }
         if (!replayStore.isReplay) replayStore.record(packet);
         history?.received(packet);
       }
+
+      // 先将本帧主队列包压入前瞻追踪器（必要时立刻广播栅栏信号），再执行旁路快车道。
+      if (display.length && !replayStore.isReplay) {
+        lookahead?.enqueue(display, arrivedAt);
+      }
+
+      if (canBypass && container) {
+        for (const packet of bypassChats) {
+          const message = adaptStoc(packet);
+          if (message.msg === "stoc_chat") handleChat(container, message);
+        }
+        for (const packet of bypassTimeLimits) {
+          const message = adaptStoc(packet);
+          if (message.msg === "stoc_time_limit") {
+            handleTimeLimit(container, message.stoc_time_limit, {
+              deferClock: lookahead?.hasWorkAhead() ?? false,
+              serverArrivedAt: arrivedAt,
+            });
+          }
+        }
+      }
+
+      if (!display.length && !frame) return;
       return new LiveFrame(
         display,
         duel.pendingChats,
@@ -160,11 +219,14 @@ export function initSocket(initInfo: {
       );
     },
   );
+  lookahead = attachLookahead(conn);
   duels.set(conn, { duel, onState: initInfo.onState });
   return conn;
 }
 
 export function initReplaySocket(input: ReplayPlaybackInput): WebSocketStream {
+  // 录像模式严禁启用联机弹性时间缩放，解绑旧联机前瞻队列。
+  detachLookahead();
   replayStore.setTimeline(input.names);
   return new LocalReplayStream(input, () => {
     resetDuel();
@@ -187,9 +249,11 @@ export function sendSocketData(
     if (live) live.onState(state, message);
     else {
       conn.close();
+      detachLookahead(conn);
       failLive(state === "closed" ? "ws_closed" : "ws_error", conn);
       replayStore.archive();
       resetDuelDialogs(true);
+      matStore.timeLimits.clearPendingAuthoritative();
       matStore.stopClock();
       connectionStore.set(
         state === "closed" ? "disconnected" : "error",
@@ -214,6 +278,7 @@ export function sendSocketData(
     )
       live.duel.deck = payload.slice();
     if (payload[2] === CTOS_RESPONSE && owner === duelPromptVersion) {
+      matStore.timeLimits.clearPendingAuthoritative();
       matStore.stopClock();
       if (owner === duelPromptVersion) matStore.clearPhaseCommands();
     }
@@ -231,5 +296,6 @@ export function sendSocketData(
 }
 
 export function closeSocket(conn: WebSocketStream) {
+  detachLookahead(conn);
   conn.close();
 }

@@ -1,5 +1,6 @@
 import { settingStore } from "@/stores/settingStore";
 
+import { getLiveTimeScale } from "./packetLookahead";
 import { replayDuration } from "./replayPresentation";
 
 // 默认速度 0.7、录像 1 倍时的毫秒数。持续提示不使用这组演出时长。
@@ -34,7 +35,9 @@ export const duelAnimation = {
 /** spring 使用此值，再由 asyncStart 应用录像倍速，避免重复缩放。 */
 export function duelDuration(duration: number) {
   const speed = Math.min(1, Math.max(0, settingStore.animation.speed));
-  return duration * ((400 - speed * 300) / 190);
+  const base = duration * ((400 - speed * 300) / 190);
+  // 联机非回放态按前瞻队列压力弹性缩放；回放态 getLiveTimeScale 恒为 1.0。
+  return base / getLiveTimeScale();
 }
 
 /** CSS、计时器和 RAF 使用完整的对局演出时长。 */

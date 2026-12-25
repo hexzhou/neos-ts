@@ -6,12 +6,84 @@ import { useConfig } from "@/config";
 import { Container } from "@/container";
 import { sleep } from "@/infra";
 import { liveProgress } from "@/infra/diagnostics";
+import {
+  computeBarrierFoldedDelayMs,
+  defaultNow,
+  getLiveTimeScale,
+  hasLivePendingBarrier,
+  MAX_BARRIER_FOLD_DELAY_MS,
+  subscribeBarrierArrived,
+} from "@/infra/packetLookahead";
 import { isRebuilding } from "@/infra/replayPresentation";
 import { replayStore, resetDuel, RoomStage, SideStage } from "@/stores";
+import { registerDuelDialogReset } from "@/stores/duelDialogs";
 import { settingStore } from "@/stores/settingStore";
 
 import { genCard } from "../utils";
 const TOKEN_SIZE = 13; // 每人场上最多就只可能有13个token
+
+function waitStartDelay(
+  delayMs: number,
+  conn: Container["conn"],
+): Promise<void> {
+  if (delayMs <= 0 || conn.cancelled) return Promise.resolve();
+  if (replayStore.isReplay) return sleep(delayMs).then(() => undefined);
+  if (
+    typeof document !== "undefined" &&
+    (document.hidden || !settingStore.animation.enabled)
+  )
+    return Promise.resolve();
+
+  const initialDelay = hasLivePendingBarrier()
+    ? computeBarrierFoldedDelayMs(delayMs / getLiveTimeScale())
+    : delayMs / getLiveTimeScale();
+  if (initialDelay <= 0) return Promise.resolve();
+
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const startedAt = defaultNow();
+    let scheduledEndAt = startedAt + initialDelay;
+    let timer = setTimeout(() => finish(), initialDelay);
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (typeof document !== "undefined")
+        document.removeEventListener("visibilitychange", onVisibility);
+      unsubscribeBarrier();
+      unregisterReset();
+      resolve();
+    };
+    const onVisibility = () => {
+      if (document.hidden) finish();
+    };
+    const onBarrier = () => {
+      if (settled) return;
+      const now = defaultNow();
+      const elapsed = Math.max(0, now - startedAt);
+      const remaining = Math.max(0, scheduledEndAt - now);
+      // 交互栅栏已到达时立即将开局空等折叠至 <= 30ms。
+      const nextRemaining = Math.max(
+        0,
+        Math.min(remaining, MAX_BARRIER_FOLD_DELAY_MS - elapsed),
+      );
+      if (nextRemaining >= remaining) return;
+      clearTimeout(timer);
+      if (nextRemaining <= 4) {
+        finish();
+        return;
+      }
+      scheduledEndAt = now + nextRemaining;
+      timer = setTimeout(finish, nextRemaining);
+    };
+
+    if (typeof document !== "undefined")
+      document.addEventListener("visibilitychange", onVisibility);
+    const unsubscribeBarrier = subscribeBarrierArrived(onBarrier);
+    const unregisterReset = registerDuelDialogReset(finish, "presentation");
+  });
+}
 
 export default async (
   container: Container,
@@ -159,5 +231,6 @@ export default async (
   }
 
   // 开局停顿只控制节奏，不能保证懒加载的决斗页面已经挂载。
-  if (!isRebuilding()) await sleep(useConfig().startDelay);
+  if (!isRebuilding())
+    await waitStartDelay(useConfig().startDelay, container.conn);
 };

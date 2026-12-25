@@ -5,6 +5,7 @@
  * 避免未进入对局时把全量协议处理器拉入首屏入口包。
  */
 import type { Container } from "@/container";
+import { detachLookahead } from "@/infra/packetLookahead";
 
 type SocketRuntime = typeof import("./duel/socketRuntime");
 
@@ -35,9 +36,15 @@ export default async function handleSocketMessage(
 ) {
   // 动画和选卡处理需要等待完成，后续协议消息才能读取对应的最新状态。
   const next = (queues.get(container) ?? Promise.resolve()).then(async () => {
-    if (container.conn.cancelled) return;
+    if (container.conn.cancelled) {
+      detachLookahead(container.conn);
+      return;
+    }
     const runtime = cachedRuntime ?? (await loadSocketRuntime());
-    if (container.conn.cancelled) return;
+    if (container.conn.cancelled) {
+      detachLookahead(container.conn);
+      return;
+    }
     await runtime.dispatchSocketMessage(container, e);
   });
   queues.set(container, next);

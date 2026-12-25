@@ -69,16 +69,57 @@ const initialState: Omit<MatState, "reset" | "clearPhaseCommands"> = {
     activePlayer: null,
     receivedAt: 0,
     limit: 0,
+    pendingAuthoritative: null,
     // 时间限制
     me: -1,
     op: -1,
     of: (controller: number) => matStore.timeLimits[getWhom(controller)],
     set: (controller: number, time: number) => {
       matStore.stopClock();
+      matStore.timeLimits.pendingAuthoritative = null;
       matStore.timeLimits[getWhom(controller)] = Math.max(0, time);
       matStore.timeLimits.limit = Math.max(matStore.timeLimits.limit, time);
       matStore.timeLimits.activePlayer = controller;
       matStore.timeLimits.receivedAt = Date.now();
+    },
+    stageAuthoritative: (
+      controller: number,
+      leftTime: number,
+      serverArrivedAt: number,
+    ) => {
+      const clamped = Math.max(0, leftTime);
+      matStore.timeLimits.pendingAuthoritative = {
+        player: controller,
+        leftTime: clamped,
+        serverArrivedAt,
+      };
+      matStore.timeLimits.limit = Math.max(matStore.timeLimits.limit, clamped);
+    },
+    activatePendingAuthoritative: (
+      nowPerf = typeof performance !== "undefined"
+        ? performance.now()
+        : Date.now(),
+      nowWall = Date.now(),
+    ) => {
+      const pending = matStore.timeLimits.pendingAuthoritative;
+      if (!pending) return false;
+      matStore.timeLimits.pendingAuthoritative = null;
+      const elapsedMs = Math.max(0, nowPerf - pending.serverArrivedAt);
+      const elapsedSec = Math.floor(elapsedMs / 1000);
+      const effectiveLeft = Math.max(0, pending.leftTime - elapsedSec);
+      const remainderMs = elapsedMs % 1000;
+      matStore.stopClock();
+      matStore.timeLimits[getWhom(pending.player)] = effectiveLeft;
+      matStore.timeLimits.limit = Math.max(
+        matStore.timeLimits.limit,
+        pending.leftTime,
+      );
+      matStore.timeLimits.activePlayer = pending.player;
+      matStore.timeLimits.receivedAt = nowWall - remainderMs;
+      return true;
+    },
+    clearPendingAuthoritative: () => {
+      matStore.timeLimits.pendingAuthoritative = null;
     },
   },
   stopClock: () => {
@@ -183,6 +224,7 @@ export class MatStore implements MatState, NeosStore {
     this.timeLimits.activePlayer = null;
     this.timeLimits.receivedAt = 0;
     this.timeLimits.limit = 0;
+    this.timeLimits.pendingAuthoritative = null;
     this.initInfo.me = defaultInitInfo;
     this.initInfo.op = defaultInitInfo;
     this.observerSide = 0;

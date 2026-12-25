@@ -21,7 +21,7 @@ import {
   MSG_UPDATE_DATA,
   MSG_WAITING,
 } from "./ocgAdapter/protoDecl";
-import { ygopro } from "./protocol";
+import { type DuelEvent, ygopro } from "./protocol";
 import { gameMessageHasPossibleReleasedCard } from "./replayReleasedCards";
 
 export type ReplayChainSources = ReadonlyMap<
@@ -43,29 +43,294 @@ export function parseYrp3dRecords(buffer: ArrayBuffer): ReplayRecord[] {
   }));
 }
 
-/** The stream re-decodes a frame on dispatch so seeking starts from fresh message state. */
+function cloneLocation(location: ygopro.CardLocation): ygopro.CardLocation {
+  return new ygopro.CardLocation(location);
+}
+
+function cloneDuelEvent(event: DuelEvent | undefined): DuelEvent | undefined {
+  if (!event) return undefined;
+  switch (event.kind) {
+    case "card-hint":
+      return { ...event, location: cloneLocation(event.location) };
+    case "battle":
+      return {
+        ...event,
+        attacker: {
+          ...event.attacker,
+          location: cloneLocation(event.attacker.location),
+        },
+        defender: event.defender
+          ? {
+              ...event.defender,
+              location: cloneLocation(event.defender.location),
+            }
+          : undefined,
+      };
+    default:
+      return { ...event };
+  }
+}
+
+/**
+ * 轻量结构克隆已解码的对局消息，避免回放 seek 时重复执行二进制解包，
+ * 同时隔离 move / update_data 等处理器对 CardLocation 与数组的原地写入。
+ */
+export function cloneGameMessage(
+  message: ygopro.StocGameMessage,
+): ygopro.StocGameMessage {
+  const duelEvent = cloneDuelEvent(message.duelEvent);
+  const attachEvent = <T extends ygopro.StocGameMessage>(cloned: T): T =>
+    duelEvent ? { ...cloned, duelEvent } : cloned;
+
+  switch (message.gameMsg) {
+    case "move":
+      return attachEvent({
+        ...message,
+        move: {
+          ...message.move,
+          from: cloneLocation(message.move.from),
+          to: cloneLocation(message.move.to),
+        },
+      });
+    case "update_data":
+      return attachEvent({
+        ...message,
+        update_data: {
+          ...message.update_data,
+          actions: message.update_data.actions.map(
+            (action) =>
+              new ygopro.StocGameMessage.MsgUpdateData.Action({
+                ...action,
+                location: action.location
+                  ? cloneLocation(action.location)
+                  : undefined,
+                equip_card: action.equip_card
+                  ? cloneLocation(action.equip_card)
+                  : undefined,
+                target_cards: action.target_cards.map(cloneLocation),
+                overlay_cards: [...action.overlay_cards],
+                counters: new Map(action.counters),
+                relationUpdate: action.relationUpdate
+                  ? {
+                      ...action.relationUpdate,
+                      target: action.relationUpdate.target
+                        ? cloneLocation(action.relationUpdate.target)
+                        : undefined,
+                    }
+                  : undefined,
+              }),
+          ),
+        },
+      });
+    case "chaining":
+      return attachEvent({
+        ...message,
+        chaining: {
+          ...message.chaining,
+          location: cloneLocation(message.chaining.location),
+          trigger: message.chaining.trigger
+            ? cloneLocation(message.chaining.trigger)
+            : undefined,
+        },
+      });
+    case "become_target":
+      return attachEvent({
+        ...message,
+        become_target: {
+          locations: message.become_target.locations.map(cloneLocation),
+        },
+      });
+    case "swap":
+      return attachEvent({
+        ...message,
+        swap: {
+          ...message.swap,
+          location1: message.swap.location1
+            ? cloneLocation(message.swap.location1)
+            : undefined,
+          location2: message.swap.location2
+            ? cloneLocation(message.swap.location2)
+            : undefined,
+        },
+      });
+    case "shuffle_set_card":
+      return attachEvent({
+        ...message,
+        shuffle_set_card: {
+          ...message.shuffle_set_card,
+          from_locations:
+            message.shuffle_set_card.from_locations.map(cloneLocation),
+          overlay_locations:
+            message.shuffle_set_card.overlay_locations.map(cloneLocation),
+        },
+      });
+    case "reload_field":
+      return attachEvent({
+        ...message,
+        reload_field: {
+          ...message.reload_field,
+          actions: message.reload_field.actions.map((action) => ({
+            ...action,
+            zone_actions: action.zone_actions.map((zone) => ({ ...zone })),
+            chain_actions: action.chain_actions.map((chain) => ({
+              ...chain,
+              location: cloneLocation(chain.location),
+            })),
+          })),
+        },
+      });
+    case "attack":
+      return attachEvent({
+        ...message,
+        attack: {
+          ...message.attack,
+          attacker_location: cloneLocation(message.attack.attacker_location),
+          target_location: message.attack.target_location
+            ? cloneLocation(message.attack.target_location)
+            : undefined,
+        },
+      });
+    case "set":
+      return attachEvent({
+        ...message,
+        set: { ...message.set, location: cloneLocation(message.set.location) },
+      });
+    case "summoning":
+      return attachEvent({
+        ...message,
+        summoning: {
+          ...message.summoning,
+          location: cloneLocation(message.summoning.location),
+        },
+      });
+    case "sp_summoning":
+      return attachEvent({
+        ...message,
+        sp_summoning: {
+          ...message.sp_summoning,
+          location: cloneLocation(message.sp_summoning.location),
+        },
+      });
+    case "flip_summoning":
+      return attachEvent({
+        ...message,
+        flip_summoning: {
+          ...message.flip_summoning,
+          location: cloneLocation(message.flip_summoning.location),
+        },
+      });
+    case "pos_change":
+      return attachEvent({
+        ...message,
+        pos_change: {
+          ...message.pos_change,
+          card_info: { ...message.pos_change.card_info },
+        },
+      });
+    case "update_counter":
+      return attachEvent({
+        ...message,
+        update_counter: {
+          ...message.update_counter,
+          location: cloneLocation(message.update_counter.location),
+        },
+      });
+    case "confirm_cards":
+      return attachEvent({
+        ...message,
+        confirm_cards: {
+          ...message.confirm_cards,
+          cards: message.confirm_cards.cards.map((card) => ({ ...card })),
+        },
+      });
+    case "draw":
+      return attachEvent({
+        ...message,
+        draw: { ...message.draw, cards: [...message.draw.cards] },
+      });
+    case "shuffle_hand_extra":
+      return attachEvent({
+        ...message,
+        shuffle_hand_extra: {
+          ...message.shuffle_hand_extra,
+          cards: [...message.shuffle_hand_extra.cards],
+        },
+      });
+    case "shuffle_deck":
+      return attachEvent({
+        ...message,
+        shuffle_deck: {
+          ...message.shuffle_deck,
+          deckOperation: message.shuffle_deck.deckOperation
+            ? { ...message.shuffle_deck.deckOperation }
+            : undefined,
+        },
+      });
+    case "tag_swap":
+      return attachEvent({
+        ...message,
+        hand: [...message.hand],
+        extra: [...message.extra],
+      });
+    case "hint":
+      return attachEvent({
+        ...message,
+        hint: { ...message.hint },
+      });
+    case "field_disabled":
+      return attachEvent({
+        ...message,
+        field_disabled: {
+          actions: message.field_disabled.actions.map((action) => ({
+            ...action,
+          })),
+        },
+      });
+    case "random_selected":
+      return attachEvent({
+        ...message,
+        locations: message.locations.map(cloneLocation),
+      });
+    case "missed_effect":
+      return attachEvent({
+        ...message,
+        location: cloneLocation(message.location),
+      });
+    default:
+      return attachEvent({ ...message });
+  }
+}
+
+/** 缓存预解析后的录像消息对象，分发时仅做轻量克隆，避免 seek 重复二进制解码。 */
 class ReplayFrame {
+  private readonly cachedMessage: ygopro.StocGameMessage;
+  private readonly cachedShuffleUpdates?: readonly ygopro.StocGameMessage[];
+
   constructor(
-    private readonly data: Uint8Array,
-    private readonly selectPlace?: boolean,
+    decodedMessage: ygopro.StocGameMessage,
     readonly chainSources?: ygopro.CardLocation[],
-    private readonly shuffleUpdates?: readonly Uint8Array[],
-  ) {}
+    decodedShuffleUpdates?: readonly ygopro.StocGameMessage[],
+  ) {
+    this.cachedMessage = decodedMessage;
+    this.cachedShuffleUpdates = decodedShuffleUpdates;
+  }
+
+  /** 返回缓存的只读消息原型（仅用于只读检查或二次缓存）。 */
+  peek(): ygopro.StocGameMessage {
+    return this.cachedMessage;
+  }
+
+  /** 返回缓存的只读洗牌补丁列表。 */
+  peekShuffleUpdates(): readonly ygopro.StocGameMessage[] | undefined {
+    return this.cachedShuffleUpdates;
+  }
 
   decodeShuffleUpdates() {
-    return this.shuffleUpdates?.map(decodeGame);
+    return this.cachedShuffleUpdates?.map(cloneGameMessage);
   }
 
   decode() {
-    const message = decodeGame(this.data);
-    if (
-      message.gameMsg === "hint" &&
-      message.hint.hint_type ===
-        ygopro.StocGameMessage.MsgHint.HintType.HINT_SELECTMSG
-    ) {
-      message.hint.selectPlace = this.selectPlace;
-    }
-    return message;
+    return cloneGameMessage(this.cachedMessage);
   }
 }
 
@@ -165,15 +430,18 @@ export function prepareReplayTimeline(
       );
     names.push(duelMessageName(message));
     hasPossibleReleasedCard ||= gameMessageHasPossibleReleasedCard(message);
-    const frame = new ReplayFrame(
-      bytes,
-      hint?.selectPlace,
+    const decodedShuffleUpdates = shuffleUpdates
+      ?.get(index)
+      ?.map((updateBytes) => {
+        const update = decodeGame(updateBytes);
+        hasPossibleReleasedCard ||= gameMessageHasPossibleReleasedCard(update);
+        return update;
+      });
+    return new ReplayFrame(
+      message,
       chainSources?.get(index)?.map(chainCardLocation),
-      shuffleUpdates?.get(index),
+      decodedShuffleUpdates,
     );
-    for (const update of frame.decodeShuffleUpdates() ?? [])
-      hasPossibleReleasedCard ||= gameMessageHasPossibleReleasedCard(update);
-    return frame;
   });
   return { frames, names, hasPossibleReleasedCard };
 }

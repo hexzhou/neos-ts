@@ -122,6 +122,26 @@ export interface ReplayInputSession {
   isClosed(): boolean;
 }
 
+export interface ReplaySeekPlan {
+  /** 命中的最近快照帧索引；-1 表示无可用快照，需从第 0 帧全量重建 */
+  checkpointIndex: number;
+  /** 是否允许同局不卸载决斗盘原地 Diff 调和 */
+  inPlace: boolean;
+  /** 将全部对局状态恢复到 checkpointIndex */
+  restore: () => void;
+}
+
+export interface ReplayCheckpointHooks {
+  /** 每执行完第 index 帧协议消息后回调，用于按周期与回合节点录制快照 */
+  afterDispatch?: (index: number, gameMsg: string | undefined) => void;
+  /** 在 seek 开始重建前规划最优最近快照路径 */
+  prepareSeek?: (target: number) => ReplaySeekPlan;
+  /** 增量重放到目标帧后，在进入 renderPending 双 rAF 前同步弹簧瞬移落位 */
+  afterSeekReconcile?: (inPlace: boolean) => Promise<void>;
+  /** 会话关闭或重开时清理缓存 */
+  clear?: () => void;
+}
+
 interface ReplayInspection {
   records: ReadonlySet<number>;
   afterRender(index: number): Promise<void>;
@@ -137,6 +157,7 @@ interface PlaybackSession {
   closed: boolean;
   cursor: number;
   reset: () => void;
+  checkpoints?: ReplayCheckpointHooks;
   seek?: SeekRequest;
   wake?: () => void;
 }
@@ -155,6 +176,7 @@ export class ReplayPlayback {
   };
   private seekRequest?: SeekRequest;
   private cancelPresentation: () => void;
+  private timelineMessages: (string | undefined)[] = [];
 
   constructor(
     state: ReplayPlaybackState,
@@ -170,6 +192,7 @@ export class ReplayPlayback {
 
   begin() {
     this.cancel();
+    this.timelineMessages = [];
     Object.assign(this.state, {
       isReplay: true,
       paused: false,
@@ -184,6 +207,7 @@ export class ReplayPlayback {
   }
 
   setTimeline(messages: (string | undefined)[]) {
+    this.timelineMessages = messages.slice();
     this.state.keyframes = messages.flatMap((msg, index) =>
       matchesAdvanceMask(DEFAULT_REPLAY_ADVANCE_MASK, msg) ? [index] : [],
     );
@@ -199,9 +223,18 @@ export class ReplayPlayback {
   }
 
   /** 每个输入拥有独立会话；关闭旧输入时不得影响后来打开的录像。 */
-  open(total: number, reset: () => void): ReplayInputSession {
+  open(
+    total: number,
+    reset: () => void,
+    checkpoints?: ReplayCheckpointHooks,
+  ): ReplayInputSession {
     if (this.session) this.closeSession(this.session);
-    const session: PlaybackSession = { closed: false, cursor: 0, reset };
+    const session: PlaybackSession = {
+      closed: false,
+      cursor: 0,
+      reset,
+      checkpoints,
+    };
     this.session = session;
     this.state.total = total;
     return {
@@ -372,43 +405,82 @@ export class ReplayPlayback {
         if (session.seek) {
           const request = session.seek;
           session.seek = undefined;
-          // 当前 handler 已结束，才卸载牌面并从开局重建协议状态。
-          this.state.rebuilding = true;
-          session.reset();
-          this.state.currentIndex = -1;
-          // 包含目标消息本身，完成时牌面应显示该动作执行后的状态。
-          for (
-            let index = 0;
-            index <= request.index &&
-            this.session === session &&
-            !session.closed;
-            index++
-          ) {
-            await dispatch(index);
-            // 重建跳过演出，定期交还事件循环，长录像仍能响应退出操作。
-            if (index % 200 === 0) await this.delay(0);
+          const seekPlan =
+            !request.inspection && session.checkpoints?.prepareSeek
+              ? session.checkpoints.prepareSeek(request.index)
+              : undefined;
+          let startIndex = 0;
+          let inPlace = false;
+          if (seekPlan && seekPlan.checkpointIndex >= 0) {
+            // 命中最近 Checkpoint：同局且决斗盘已挂载时保持 rebuilding=false 不卸载 DOM。
+            inPlace = seekPlan.inPlace;
+            if (!inPlace) this.state.rebuilding = true;
+            seekPlan.restore();
+            this.state.currentIndex = seekPlan.checkpointIndex;
+            startIndex = seekPlan.checkpointIndex + 1;
+          } else {
+            // 未命中可用快照或处于全量诊断采样：卸载牌面并从开局重建协议状态。
+            this.state.rebuilding = true;
+            session.reset();
+            this.state.currentIndex = -1;
+          }
+
+          if (startIndex > request.index) {
+            // 精确命中目标帧快照：0 帧增量重放，同步弹簧后直接等待双 rAF 渲染确认。
+            await session.checkpoints?.afterSeekReconcile?.(inPlace);
             if (this.session !== session || session.closed) return;
-            const inspect = request.inspection?.records.has(index);
-            if (index === request.index || inspect) {
-              // Each observation needs a fresh render token, including consecutive records.
-              if (inspect) this.state.revision++;
-              // 状态恢复不等于 DOM 已更新；保持 seeking，直到界面明确确认渲染。
-              const rendered = new Promise<boolean>((resolve) => {
-                this.renderWait = { revision: this.state.revision, resolve };
-              });
-              this.state.renderPending = true;
-              this.state.rebuilding = false;
-              if (
-                !(await rendered) ||
-                this.session !== session ||
-                session.closed
-              )
-                return;
-              this.state.currentIndex = index;
-              if (inspect) {
-                await request.inspection!.afterRender(index);
-                if (this.session !== session || session.closed) return;
-                this.state.rebuilding = index !== request.index;
+            const rendered = new Promise<boolean>((resolve) => {
+              this.renderWait = { revision: this.state.revision, resolve };
+            });
+            this.state.renderPending = true;
+            this.state.rebuilding = false;
+            if (!(await rendered) || this.session !== session || session.closed)
+              return;
+            this.state.currentIndex = request.index;
+          } else {
+            // 包含目标消息本身，完成时牌面应显示该动作执行后的状态。
+            for (
+              let index = startIndex;
+              index <= request.index &&
+              this.session === session &&
+              !session.closed;
+              index++
+            ) {
+              await dispatch(index);
+              if (this.session !== session || session.closed) return;
+              session.checkpoints?.afterDispatch?.(
+                index,
+                this.timelineMessages[index],
+              );
+              // 重建跳过演出，定期交还事件循环，长录像仍能响应退出操作。
+              if (index % 200 === 0) await this.delay(0);
+              if (this.session !== session || session.closed) return;
+              const inspect = request.inspection?.records.has(index);
+              if (index === request.index || inspect) {
+                if (index === request.index) {
+                  await session.checkpoints?.afterSeekReconcile?.(inPlace);
+                  if (this.session !== session || session.closed) return;
+                }
+                // Each observation needs a fresh render token, including consecutive records.
+                if (inspect) this.state.revision++;
+                // 状态恢复不等于 DOM 已更新；保持 seeking，直到界面明确确认渲染。
+                const rendered = new Promise<boolean>((resolve) => {
+                  this.renderWait = { revision: this.state.revision, resolve };
+                });
+                this.state.renderPending = true;
+                this.state.rebuilding = false;
+                if (
+                  !(await rendered) ||
+                  this.session !== session ||
+                  session.closed
+                )
+                  return;
+                this.state.currentIndex = index;
+                if (inspect) {
+                  await request.inspection!.afterRender(index);
+                  if (this.session !== session || session.closed) return;
+                  this.state.rebuilding = index !== request.index;
+                }
               }
             }
           }
@@ -436,8 +508,15 @@ export class ReplayPlayback {
         await this.delay(10 / this.state.speed);
         if (this.session !== session || session.closed || session.seek)
           continue;
-        await dispatch(session.cursor);
-        if (!session.seek) session.cursor += 1;
+        const dispatchedIndex = session.cursor;
+        await dispatch(dispatchedIndex);
+        if (!session.seek && !session.closed && this.session === session) {
+          session.checkpoints?.afterDispatch?.(
+            dispatchedIndex,
+            this.timelineMessages[dispatchedIndex],
+          );
+          session.cursor += 1;
+        }
       }
     } catch (error) {
       this.closeSession(session);
@@ -448,6 +527,7 @@ export class ReplayPlayback {
   private closeSession(session: PlaybackSession) {
     session.closed = true;
     session.wake?.();
+    session.checkpoints?.clear?.();
     // 旧输入会话的关闭不能释放或重置新会话的等待。
     if (this.session === session) this.cancel();
   }

@@ -47,6 +47,18 @@ export interface MatState {
 
   timeLimits: BothSide<number> & {
     set: (controller: number, time: number) => void;
+    /** 队列前方尚有未播完前置包时暂存的权威读秒，避免被中间包的 stopClock 误杀 */
+    pendingAuthoritative: PendingAuthoritativeTimeLimit | null;
+    stageAuthoritative: (
+      controller: number,
+      leftTime: number,
+      serverArrivedAt: number,
+    ) => void;
+    activatePendingAuthoritative: (
+      nowPerf?: number,
+      nowWall?: number,
+    ) => boolean;
+    clearPendingAuthoritative: () => void;
     activePlayer: number | null;
     receivedAt: number;
     limit: number;
@@ -118,6 +130,12 @@ export enum InteractType {
 
 export interface TimeLimit {
   leftTime: number;
+}
+
+export interface PendingAuthoritativeTimeLimit {
+  player: number;
+  leftTime: number;
+  serverArrivedAt: number;
 }
 
 export interface HintState {
