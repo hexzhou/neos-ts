@@ -545,6 +545,7 @@ export class PixiDuelStageRenderer {
       entry.lastFill = fill;
       entry.lastSize = roundedSize;
     }
+    entry.node.scale.set(1);
     entry.node.visible = true;
     return entry.node;
   }
@@ -1679,17 +1680,9 @@ export class PixiDuelStageRenderer {
       const atkColor = statColor(data.atk, orig?.atk);
       const defColor = statColor(data.def, orig?.def);
 
-      // 半透明背条保证亮色卡图上数字高对比可读
-      const barW = Math.max(44, (isLink ? 58 : 96) * scale);
+      const statsFontSize = Math.max(10, 15 * scale);
+      const maxContentW = Math.max(40, (MAT_METRICS.BLOCK_WIDTH - 4) * scale);
       const barH = Math.max(14, 19 * scale);
-      g.roundRect(cx - barW / 2, statsY - barH / 2, barW, barH, 4 * scale).fill(
-        {
-          color: 0x09131e,
-          alpha: 0.68,
-        },
-      );
-
-      const statsFontSize = Math.max(11, 16 * scale);
       if (isLink) {
         const atkNode = this.acquireText(
           usedTexts++,
@@ -1697,6 +1690,20 @@ export class PixiDuelStageRenderer {
           statsFontSize,
           atkColor,
         );
+        const fit =
+          atkNode.width > maxContentW ? maxContentW / atkNode.width : 1;
+        atkNode.scale.set(fit);
+        const barW = Math.max(36 * scale, atkNode.width + 10 * scale);
+        g.roundRect(
+          cx - barW / 2,
+          statsY - barH / 2,
+          barW,
+          barH,
+          4 * scale,
+        ).fill({
+          color: 0x09131e,
+          alpha: 0.72,
+        });
         atkNode.position.set(cx, statsY);
       } else {
         const atkNode = this.acquireText(
@@ -1704,33 +1711,57 @@ export class PixiDuelStageRenderer {
           atkText,
           card.location.position === FACEUP_ATTACK
             ? statsFontSize
-            : statsFontSize * 0.84,
+            : statsFontSize * 0.86,
           card.location.position === FACEUP_ATTACK || atkColor !== 0xffffff
             ? atkColor
             : 0xc0c6cd,
         );
-        atkNode.position.set(cx - 22 * scale, statsY);
-
         const sepNode = this.acquireText(
           usedTexts++,
           "/",
-          statsFontSize * 0.82,
+          statsFontSize * 0.84,
           0xc0c6cd,
           false,
         );
-        sepNode.position.set(cx, statsY);
-
         const defNode = this.acquireText(
           usedTexts++,
           defText,
           card.location.position === FACEUP_DEFENSE
             ? statsFontSize
-            : statsFontSize * 0.84,
+            : statsFontSize * 0.86,
           card.location.position === FACEUP_DEFENSE || defColor !== 0xffffff
             ? defColor
             : 0xc0c6cd,
         );
-        defNode.position.set(cx + 22 * scale, statsY);
+        const gap = Math.max(1.5, 2.5 * scale);
+        const rawW = atkNode.width + sepNode.width + defNode.width + gap * 2;
+        const fit = rawW > maxContentW ? maxContentW / rawW : 1;
+        atkNode.scale.set(fit);
+        sepNode.scale.set(fit);
+        defNode.scale.set(fit);
+        const finalGap = gap * fit;
+        const finalW =
+          atkNode.width + sepNode.width + defNode.width + finalGap * 2;
+        const barW = Math.min(
+          MAT_METRICS.BLOCK_WIDTH * scale,
+          Math.max(44 * scale, finalW + 8 * scale),
+        );
+        g.roundRect(
+          cx - barW / 2,
+          statsY - barH / 2,
+          barW,
+          barH,
+          4 * scale,
+        ).fill({
+          color: 0x09131e,
+          alpha: 0.72,
+        });
+        let cursor = cx - finalW / 2;
+        atkNode.position.set(cursor + atkNode.width / 2, statsY);
+        cursor += atkNode.width + finalGap;
+        sepNode.position.set(cursor + sepNode.width / 2, statsY);
+        cursor += sepNode.width + finalGap;
+        defNode.position.set(cursor + defNode.width / 2, statsY);
       }
 
       // 2. 等级/阶级/Link 与超量素材徽章
