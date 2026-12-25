@@ -19,7 +19,7 @@ import { useDrop } from "react-dnd";
 import { useTranslation } from "react-i18next";
 import { useSnapshot } from "valtio";
 
-import { CardMeta, searchCards } from "@/api";
+import { CardMeta, searchCardAsync } from "@/api";
 import { isToken } from "@/common";
 import { emptySearchConditions, FtsConditions } from "@/middleware/sqlite/fts";
 import { mdproDeckStore } from "@/stores/mdproDeckStore";
@@ -87,6 +87,7 @@ export const DeckDatabase: React.FC = () => {
 
   const defaultSort = (a: CardMeta, b: CardMeta) => a.id - b.id;
   const sortRef = useRef<(a: CardMeta, b: CardMeta) => number>(defaultSort);
+  const searchSeqRef = useRef(0);
   const [sortEdited, setSortEdited] = useState(false);
 
   const [showMdproDecks, setShowMdproDecks] = useState(false);
@@ -130,10 +131,16 @@ export const DeckDatabase: React.FC = () => {
     if (showMdproDecks) {
       void mdproDeckStore.search(searchWord);
     } else {
-      const result = searchCards({ query: searchWord, conditions, namesOnly })
-        .filter((card) => !isToken(card.data.type ?? 0))
-        .sort(sortRef.current); // 衍生物不显示
-      setSearchCardResult(() => result);
+      const seq = ++searchSeqRef.current;
+      void searchCardAsync({ query: searchWord, conditions, namesOnly }).then(
+        (cards) => {
+          if (seq !== searchSeqRef.current) return;
+          const result = cards
+            .filter((card) => !isToken(card.data.type ?? 0))
+            .sort(sortRef.current); // 衍生物不显示
+          setSearchCardResult(() => result);
+        },
+      );
     }
   };
 
