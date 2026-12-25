@@ -1,4 +1,3 @@
-import { isSSR } from "@react-spring/shared";
 import { pick } from "lodash-es";
 import { proxy, subscribe } from "valtio";
 
@@ -6,6 +5,9 @@ import { type NeosStore } from "../shared";
 import { AnimationConfig, defaultAnimationConfig } from "./animation";
 import { AudioConfig, defaultAudioConfig } from "./audio";
 import { defaultDuelConfig, type DuelConfig } from "./duel";
+
+/** 纯 JS 环境判断，避免首屏引入 @react-spring/shared */
+const isSSR = () => typeof window === "undefined";
 
 /** 将设置保存到本地 */
 const NEO_SETTING_CONFIG = "__neo_setting_config__";

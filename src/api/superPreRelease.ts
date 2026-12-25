@@ -12,7 +12,10 @@ interface SuperPreInfo {
   id: number;
 }
 
-let superPreList: SuperPreInfo[] = [];
+/** O(1) 超先行卡号哈希集合，替代原线性扫描 */
+let superPreSet = new Set<number>();
+let superPreInitialized = false;
+let superPreVersion: string | undefined;
 
 export async function initSuperPrerelease(version?: string) {
   const url = new URL(config);
@@ -23,11 +26,22 @@ export async function initSuperPrerelease(version?: string) {
     })
   ).text();
   const list: SuperPreInfo[] = JSON.parse(json);
-  superPreList = list;
+  const nextSet = new Set<number>();
+  for (let i = 0; i < list.length; i++) {
+    nextSet.add(list[i].id);
+  }
+  superPreSet = nextSet;
+  superPreInitialized = true;
+  superPreVersion = version;
+}
+
+export function getSuperPrereleaseVersion(): string | undefined {
+  return superPreVersion;
 }
 
 export function isSuperReleaseCard(code: number): boolean {
-  if (superPreList.length === 0)
+  if (!superPreInitialized && superPreSet.size === 0) {
     console.warn("Super pre release config has not been initialized!");
-  return superPreList.find(({ id }) => id === code) !== undefined;
+  }
+  return superPreSet.has(code);
 }

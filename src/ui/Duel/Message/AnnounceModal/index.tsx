@@ -1,11 +1,19 @@
 import { SearchOutlined } from "@ant-design/icons";
 import classNames from "classnames";
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useSnapshot } from "valtio";
 
-import type { CardMeta } from "@/api";
+import { type CardMeta, searchCardAsync } from "@/api";
 import { quoteCardName } from "@/api/cardText";
+import { isCardDatabaseReady } from "@/middleware/sqlite";
+import { emptySearchConditions } from "@/middleware/sqlite/fts";
 import { declarationState } from "@/service/duel/decisions";
 import { Button, Checkbox, Input, Pagination } from "@/ui/controls";
 import { YgoCard } from "@/ui/Shared";
@@ -16,11 +24,15 @@ import styles from "./index.module.scss";
 
 const MAX_DESC_LEN = 20;
 const PAGE_SIZE = 30;
+/** 连续切换搜索范围时的异步防抖时间（毫秒） */
+const SCOPE_DEBOUNCE_MS = 60;
 
 export const AnnounceModal: React.FC = () => {
   const { request } = useSnapshot(declarationState);
   const selected = request?.state.selected;
   const search = request?.search;
+  const lookup = request?.lookup;
+  const current = request?.current;
   const select = request?.select;
   const id = request?.id;
   const [searchWord, setSearchWord] = useState("");
@@ -30,6 +42,14 @@ export const AnnounceModal: React.FC = () => {
   const [page, setPage] = useState(1);
   const containerRef = useRef<HTMLDivElement>(null);
   const composing = useRef(false);
+  const searchSeqRef = useRef(0);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+  const prevNamesOnlyRef = useRef(namesOnly);
+  const searchWordRef = useRef(searchWord);
+  searchWordRef.current = searchWord;
+
   const pageStart = (page - 1) * PAGE_SIZE;
   const visibleCards = cardList.slice(pageStart, pageStart + PAGE_SIZE);
   const selectionOnPage = visibleCards.some((card) => card.id === selected?.id);
@@ -38,23 +58,76 @@ export const AnnounceModal: React.FC = () => {
     containerRef.current?.scrollTo({ top: 0 });
   }, [page]);
 
+  const cancelPendingSearch = useCallback(() => {
+    if (debounceTimerRef.current !== undefined) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = undefined;
+    }
+    searchSeqRef.current += 1;
+  }, []);
+
+  /** 执行异步零阻塞宣言卡片检索（Worker 全文检索 + 合法宣言卡号校验，严格屏蔽过期回包） */
+  const executeSearch = useCallback(
+    async (word: string, scopeNamesOnly: boolean, seq: number) => {
+      if (!search || !lookup || !current || !current()) return;
+      if (!isCardDatabaseReady()) {
+        if (seq !== searchSeqRef.current || !current()) return;
+        setCardList(search(word, scopeNamesOnly));
+        return;
+      }
+      const candidates = await searchCardAsync({
+        query: word,
+        conditions: emptySearchConditions,
+        namesOnly: scopeNamesOnly,
+      });
+      if (seq !== searchSeqRef.current || !current()) return;
+      const legalCards = candidates.filter(
+        (card) => lookup(card.id).length > 0,
+      );
+      setCardList(legalCards);
+    },
+    [current, lookup, search],
+  );
+
+  const scheduleSearch = useCallback(
+    (word: string, scopeNamesOnly: boolean, debounceMs = 0) => {
+      if (!search) return;
+      cancelPendingSearch();
+      const seq = searchSeqRef.current;
+      select?.();
+      setPage(1);
+      if (debounceMs > 0) {
+        debounceTimerRef.current = setTimeout(() => {
+          debounceTimerRef.current = undefined;
+          void executeSearch(word, scopeNamesOnly, seq);
+        }, debounceMs);
+      } else {
+        void executeSearch(word, scopeNamesOnly, seq);
+      }
+    },
+    [cancelPendingSearch, executeSearch, search, select],
+  );
+
   const handleSearch = () => {
-    if (!search) return;
-    const result = search(searchWord, namesOnly);
-    select?.();
-    setPage(1);
-    setCardList(result);
+    scheduleSearch(searchWord, namesOnly, 0);
   };
+
   useEffect(() => {
+    cancelPendingSearch();
     setSearchWord("");
     setCardList([]);
     setPage(1);
     composing.current = false;
-  }, [id]);
+  }, [id, cancelPendingSearch]);
+
   useEffect(() => {
-    // 搜索范围改变时重查当前宣言列表，并清除不再可靠的旧选择。
-    handleSearch();
-  }, [namesOnly]);
+    if (prevNamesOnlyRef.current === namesOnly) return;
+    prevNamesOnlyRef.current = namesOnly;
+    // 搜索范围改变时防抖异步重查当前宣言列表，并清除不再可靠的旧选择。
+    scheduleSearch(searchWordRef.current, namesOnly, SCOPE_DEBOUNCE_MS);
+  }, [namesOnly, scheduleSearch]);
+
+  useEffect(() => () => cancelPendingSearch(), [cancelPendingSearch]);
 
   return (
     <NeosModal

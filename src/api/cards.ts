@@ -1,6 +1,9 @@
 import { useConfig } from "@/config";
 import { getCardResourceLocale } from "@/infra/language";
-import sqliteMiddleWare, { sqliteCmd } from "@/middleware/sqlite";
+import sqliteMiddleWare, {
+  searchCardAsync as searchCardAsyncMiddleware,
+  sqliteCmd,
+} from "@/middleware/sqlite";
 import { FtsParams } from "@/middleware/sqlite/fts";
 
 import { formatCardName } from "./cardText";
@@ -89,6 +92,13 @@ export function searchCards(params: FtsParams): CardMeta[] {
     payload: { ftsParams: params },
   });
   return res.ftsResult ?? [];
+}
+
+/**
+ * 异步全文检索卡片（走常驻 cardDb.worker.ts 零阻塞查询；无 Worker 环境自动回退主线程列式视图）。
+ */
+export function searchCardAsync(params: FtsParams): Promise<CardMeta[]> {
+  return searchCardAsyncMiddleware(params);
 }
 
 // @ts-ignore

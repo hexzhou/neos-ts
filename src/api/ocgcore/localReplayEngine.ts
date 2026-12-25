@@ -40,7 +40,11 @@ import {
   type ReleasedCardCodeMap,
   resolveReleasedCardCodeFromMap,
 } from "../releasedCardCodeMap";
-import { CardSources } from "./cardSources";
+import {
+  CardSources,
+  CoreColumnarView,
+  readLatestColumnarCacheBlob,
+} from "./cardSources";
 import { requiresCoreResponse, splitCoreMessages } from "./coreMessages";
 import { LazyZipScriptReader } from "./lazyZipScriptReader";
 import { normalizeShuffleSetCard } from "./ocgAdapter/shuffleSetCard";
@@ -67,6 +71,7 @@ interface LocalReplayPacket extends YGOProYrp3dRawPacket {
 export interface ReplayEngineCache {
   sql?: { key: string; instance: SqlJsStatic };
   sources?: { key: string; instance: CardSources };
+  columnar?: { key: string; view: CoreColumnarView };
   scripts?: { key: string; reader: ScriptReaderFn };
 }
 
@@ -241,6 +246,97 @@ function createBorrowedDatabaseCardReader(dbs: readonly Database[]): {
   };
 }
 
+/**
+ * 基于紧凑二进制列式视图构建内核读卡器（零 SQLite、零 WASM，14 步二分定位 + 正式库优先）。
+ */
+function createColumnarCardReader(view: CoreColumnarView): {
+  apply: CardReaderFn;
+  finalize: () => void;
+} {
+  const cache = new Map<number, CardDataEntry | null>();
+
+  const apply: CardReaderFn = (cardId) => {
+    if (cache.has(cardId)) return cache.get(cardId) ?? null;
+    const row = view.readCoreRow(cardId);
+    if (!row) {
+      cache.set(cardId, null);
+      return null;
+    }
+    const entry = new CardDataEntry().fromSqljsRow({
+      id: row.id,
+      ot: row.ot,
+      alias: row.alias,
+      setcode: row.setcode.toString(),
+      type: row.type,
+      atk: row.atk,
+      def: row.def,
+      level: row.level,
+      race: row.race,
+      attribute: row.attribute,
+      category: row.category,
+    } as never);
+    if (
+      entry.alias &&
+      !entry.ruleCode &&
+      !(entry.type & OcgcoreCommonConstants.TYPE_TOKEN)
+    ) {
+      const aliasRow = view.readCoreRow(entry.alias);
+      if (aliasRow) {
+        const ruleCode = resolveRuleCodeFromRow(
+          aliasRow.id,
+          aliasRow.alias,
+          aliasRow.type >>> 0,
+        );
+        if (ruleCode) {
+          entry.ruleCode = ruleCode;
+        }
+      }
+    }
+    cache.set(cardId, entry);
+    return entry;
+  };
+
+  return {
+    apply,
+    finalize() {
+      cache.clear();
+    },
+  };
+}
+
+/** 回放引擎统一的只读卡库适配接口（同时支持列式视图与传统 SQLite CardSources） */
+interface ReplayCardLookup {
+  hasReleasedCard(code: number): boolean;
+  preReleaseScriptCards(): ReadonlySet<number>;
+  createCardReader(): { apply: CardReaderFn; finalize: () => void };
+  close(): void;
+}
+
+async function resolveColumnarLookup(
+  cache?: ReplayEngineCache,
+): Promise<ReplayCardLookup> {
+  const cached = await readLatestColumnarCacheBlob();
+  if (!cached) {
+    throw new Error("本地列式卡库缓存不可用，请刷新页面后重试");
+  }
+  const key = `${cached.meta.locale}|${cached.meta.releaseFingerprint}|${cached.meta.preReleaseFingerprint}`;
+  let view: CoreColumnarView;
+  if (cache?.columnar?.key === key) {
+    view = cache.columnar.view;
+  } else {
+    view = new CoreColumnarView(cached.blob);
+    if (cache) {
+      cache.columnar = { key, view };
+    }
+  }
+  return {
+    hasReleasedCard: (code) => view.hasReleasedCard(code),
+    preReleaseScriptCards: () => view.preReleaseScriptCards(),
+    createCardReader: () => createColumnarCardReader(view),
+    close: () => {},
+  };
+}
+
 function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
@@ -311,18 +407,41 @@ export async function renderYrp(
   progress: (text: string) => void,
   options: RenderYrpOptions = {},
 ): Promise<RenderedYrp> {
-  const [SQL, scripts] = await Promise.all([
-    resolveSqlInstance(resources, options.cache, options.resourceKeys),
-    Promise.resolve(
-      resolveScriptReader(resources, options.cache, options.resourceKeys),
-    ),
-  ]);
-  const { sources, owned: ownsSources } = resolveCardSources(
-    SQL,
+  const scripts = resolveScriptReader(
     resources,
     options.cache,
     options.resourceKeys,
   );
+  const useColumnarCache =
+    !resources.databases?.release?.byteLength ||
+    !resources.databases?.preRelease?.byteLength ||
+    !resources.sqlWasm?.byteLength;
+
+  let cardLookup: ReplayCardLookup;
+  if (useColumnarCache) {
+    cardLookup = await resolveColumnarLookup(options.cache);
+  } else {
+    const SQL = await resolveSqlInstance(
+      resources,
+      options.cache,
+      options.resourceKeys,
+    );
+    const { sources, owned: ownsSources } = resolveCardSources(
+      SQL,
+      resources,
+      options.cache,
+      options.resourceKeys,
+    );
+    cardLookup = {
+      hasReleasedCard: (code) => sources.hasReleasedCard(code),
+      preReleaseScriptCards: () => sources.preReleaseScriptCards(),
+      createCardReader: () =>
+        createBorrowedDatabaseCardReader(sources.search((db) => [db])),
+      close: () => {
+        if (ownsSources) sources.close();
+      },
+    };
+  }
   try {
     let releasedCardCodes = resources.releasedCardCodes;
     const ensureReleasedCardCodes = async (): Promise<ReleasedCardCodeMap> => {
@@ -338,7 +457,7 @@ export async function renderYrp(
     const resolveCode = (code: number) =>
       releasedCardCodes
         ? resolveReleasedCardCodeFromMap(code, releasedCardCodes, (target) =>
-            sources.hasReleasedCard(target),
+            cardLookup.hasReleasedCard(target),
           )
         : code;
     if (yrpHasPossibleReleasedCard(yrp)) await ensureReleasedCardCodes();
@@ -368,7 +487,7 @@ export async function renderYrp(
     };
     const preReleaseCardIds = new Set<number>();
     if (resources.preReleaseScriptsUrl) {
-      for (const id of sources.preReleaseScriptCards()) {
+      for (const id of cardLookup.preReleaseScriptCards()) {
         // 已转正并收录在正式卡库的卡片改走正式脚本，避免再请求已下架的超先行 Lua。
         if (resolveCode(id) === id) preReleaseCardIds.add(id);
       }
@@ -388,7 +507,7 @@ export async function renderYrp(
           yrp,
           original,
           progress,
-          sources,
+          cardLookup,
           reader.read,
           reader.assertReady,
           resolveCode,
@@ -401,7 +520,7 @@ export async function renderYrp(
       }
     }
   } finally {
-    if (ownsSources) sources.close();
+    cardLookup.close();
   }
 }
 
@@ -409,7 +528,7 @@ async function renderWithScripts(
   yrp: YGOProYrp,
   original: ArrayBuffer,
   progress: (text: string) => void,
-  sources: CardSources,
+  cardLookup: ReplayCardLookup,
   scripts: ScriptReaderFn,
   assertScriptsReady: () => void,
   resolveCode: (code: number) => number,
@@ -423,9 +542,8 @@ async function renderWithScripts(
   wrapper.setMessageHandler((_duel, message, type) => {
     if (type === OcgcoreMessageType.ScriptError) scriptError ||= message;
   });
-  // 直接借用 CardSources 已打开的正式/超先行两个 SQL.Database 实例，避免重复开库。
-  const borrowedDbs = sources.search((db) => [db]);
-  const baseCardReader = createBorrowedDatabaseCardReader(borrowedDbs);
+  // 优先复用列式数值视图或已打开的 SQL.Database 实例，避免重复开库。
+  const baseCardReader = cardLookup.createCardReader();
   try {
     const cardReader = createReleasedCardReader(
       baseCardReader.apply,

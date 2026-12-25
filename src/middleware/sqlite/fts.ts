@@ -15,6 +15,16 @@ export interface FtsConditions {
   attributes: number[]; // 属性
   atk: { min: number | null; max: number | null }; // 攻击力区间
   def: { min: number | null; max: number | null }; // 防御力区间
+  /** 可选扩展过滤：卡号白名单（缺省不限制）。 */
+  ids?: number[];
+  /** 可选扩展过滤：右刻度列表（缺省不限制）。 */
+  rscales?: number[];
+  /** 可选扩展过滤：系列字段 16 位编码，按 64 位 4×16 位规则匹配。 */
+  setcodes?: number[];
+  /** 可选扩展过滤：环境位掩码（OCG/TCG 等）。 */
+  ots?: number[];
+  /** 可选扩展过滤：禁限卡表白名单卡号集合。 */
+  banlistIds?: ReadonlySet<number> | number[];
 }
 
 export const emptySearchConditions: FtsConditions = {

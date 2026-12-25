@@ -482,3 +482,23 @@ export class CardSources {
     this.preRelease.db.close();
   }
 }
+
+export {
+  COLUMNAR_FORMAT_VERSION,
+  COLUMNAR_IDB_NAME,
+  COLUMNAR_MAGIC,
+  type ColumnarCacheMeta,
+  type ColumnarCoreRow,
+  type ColumnarMemoryStats,
+  compileCardColumnarBlob,
+  compileCardColumnarFromDatabases,
+  CoreColumnarView,
+  type DisplayCardRecord,
+  extractCoreColumnarSlice,
+  fingerprintArrayBuffer,
+  FullColumnarView,
+  readColumnarCacheBlob,
+  readColumnarCacheMeta,
+  readLatestColumnarCacheBlob,
+  writeColumnarCache,
+} from "./cardColumnar.ts";

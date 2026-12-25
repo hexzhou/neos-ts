@@ -1,7 +1,8 @@
 /*
  * Sqlite中间件
  *
- * 用于获取卡牌数据
+ * 用于获取卡牌数据（浏览器环境下由常驻 cardDb.worker.ts 管理列式二进制缓存与按需 SQLite 编译，
+ * 主线程仅常驻 ~6 MiB CoreColumnarView + 512 槽位 hotCardCache，彻底释放 sql.js WASM 堆）
  *
  * */
 
@@ -11,8 +12,13 @@ import sqlWasmUrl from "sql.js/dist/sql-wasm.wasm?url";
 import { isSuperReleaseCard } from "@/api";
 import type { CardMeta } from "@/api/cards";
 import {
-  CardSources,
+  type ColumnarCacheMeta,
+  type ColumnarMemoryStats,
+  compileCardColumnarBlob,
   constructCardMeta,
+  CoreColumnarView,
+  fingerprintArrayBuffer,
+  FullColumnarView,
   validateCardDatabase,
 } from "@/api/ocgcore/cardSources";
 import { getCardResourceLocale } from "@/infra/language";
@@ -25,6 +31,7 @@ import {
 
 import type { FtsParams } from "./fts";
 import { createWeightedProgress } from "./progress";
+import { cardDbWorkerClient } from "./workerClient";
 
 export enum sqliteCmd {
   // 初始化
@@ -56,26 +63,70 @@ export interface sqliteResult {
   ftsResult?: CardMeta[];
 }
 
+/** 仅在无 Worker 的回退环境（如 Node 单测）中使用的本地 SQLite 加载状态 */
 let sqlPromise: ReturnType<typeof initSqlJs> | undefined;
 let sqlWasm: ArrayBuffer | undefined;
 let sqlFailure: ValidationDeferredError | undefined;
 let sqlProgress = 0;
 const sqlListeners = new Set<(value: number) => void>();
+
 let initGeneration = 0;
 let activeInitAbort: AbortController | undefined;
-let cardSources: CardSources | undefined;
+
+/** 主线程常驻的紧凑二进制列式卡库视图（约 6 MiB 纯 ArrayBuffer，0 个常驻卡片 JS 对象） */
+let coreView: CoreColumnarView | undefined;
+/** 标记常驻 cardDb.worker.ts 是否已挂载完整 FullColumnarView */
+let workerReady = false;
+/** 仅在无 Worker 的主线程回退模式下保留原始回放资源，浏览器 Worker 模式下始终为 undefined */
+let fallbackReplayResources:
+  | {
+      sqlWasm: ArrayBuffer;
+      databases: { release: ArrayBuffer; preRelease: ArrayBuffer };
+    }
+  | undefined;
 
 export function isCardDatabaseReady(): boolean {
-  return cardSources !== undefined;
+  return coreView !== undefined;
 }
 
 export function hasReleasedCard(code: number): boolean {
-  return cardSources?.hasReleasedCard(code) ?? false;
+  return coreView?.hasReleasedCard(code) ?? false;
+}
+
+/** 获取当前主线程列式卡库内存统计（用于诊断与基准校验） */
+export function getCardDatabaseStats(): ColumnarMemoryStats | undefined {
+  return coreView?.getStats();
 }
 
 export function getReplaySqlResources() {
-  if (!sqlWasm || !cardSources) throw new Error("卡片数据库尚未加载完成");
-  return { sqlWasm, databases: cardSources.resources };
+  if (!coreView) throw new Error("卡片数据库尚未加载完成");
+  if (fallbackReplayResources) return fallbackReplayResources;
+  // 浏览器零 SQLite 模式下主线程不再常驻 15+ MiB 原始 .cdb 与 sql.js WASM；
+  // 返回 0 字节占位资源，由 replayYrp.worker.ts 内的 localReplayEngine 按需直读 IndexedDB 列式缓存。
+  return {
+    sqlWasm: new ArrayBuffer(0),
+    databases: {
+      release: new ArrayBuffer(0),
+      preRelease: new ArrayBuffer(0),
+    },
+  };
+}
+
+/** 异步零阻塞卡片搜索：优先走常驻 cardDb.worker.ts 的 FullColumnarView，无 Worker 时自动回退主线程 CoreColumnarView */
+export async function searchCardAsync(params: FtsParams): Promise<CardMeta[]> {
+  if (!coreView) {
+    console.warn("ygo db not init or query not provied!");
+    return [];
+  }
+  if (workerReady && cardDbWorkerClient.isAvailable()) {
+    try {
+      return await cardDbWorkerClient.search(params);
+    } catch {
+      // Worker 异常时无缝降级到主线程列式视图，确保检索永不中断
+      return coreView.search(params);
+    }
+  }
+  return coreView.search(params);
 }
 
 function reportSqlProgress(value: number) {
@@ -83,8 +134,8 @@ function reportSqlProgress(value: number) {
   for (const listener of sqlListeners) listener(value);
 }
 
-// 多个初始化共用 WASM 加载，失败时清除缓存，让重新加载资源能够再次请求。
-function loadSql(onProgress?: (progress: number) => void) {
+// 多个初始化共用 WASM 加载（仅用于无 Worker 回退路径），失败时清除缓存，让重新加载资源能够再次请求。
+function loadSqlFallback(onProgress?: (progress: number) => void) {
   if (sqlFailure) return Promise.reject(sqlFailure);
   if (onProgress) {
     onProgress(sqlProgress);
@@ -141,21 +192,30 @@ function validateRecoveredDatabase(SQL: SqlJsStatic, bytes: ArrayBuffer) {
   }
 }
 
+function checkSqliteHeader(bytes: ArrayBuffer) {
+  const header = new Uint8Array(bytes, 0, Math.min(16, bytes.byteLength));
+  if (new TextDecoder().decode(header) !== "SQLite format 3\0")
+    throw new Error("卡片数据库格式无效，请重试");
+}
+
+function resolveAbsoluteWasmUrl(): string {
+  const base = globalThis.location?.href;
+  return base ? new URL(sqlWasmUrl, base).href : sqlWasmUrl;
+}
+
 export default function <T extends sqliteCmd>(
   action: sqliteAction<T>,
 ): T extends sqliteCmd.INIT ? Promise<void> : sqliteResult {
   return helper(action) as any;
 }
 
-async function validate(
+async function validateFallback(
   bytes: ArrayBuffer,
   source: "cache" | "download" | "recovery",
 ) {
-  const header = new Uint8Array(bytes, 0, Math.min(16, bytes.byteLength));
-  if (new TextDecoder().decode(header) !== "SQLite format 3\0")
-    throw new Error("卡片数据库格式无效，请重试");
+  checkSqliteHeader(bytes);
   // 每次都取当前的加载任务，重试不能继续等待上一轮已失败的任务。
-  const SQL = await loadSql();
+  const SQL = await loadSqlFallback();
   if (source === "recovery") {
     validateRecoveredDatabase(SQL, bytes);
     return;
@@ -163,27 +223,170 @@ async function validate(
   validateCardDatabase(SQL, bytes, source === "download");
 }
 
-async function initializeDatabases(info: InitInfo, generation: number) {
-  activeInitAbort?.abort();
-  const controller = new AbortController();
-  activeInitAbort = controller;
-  const locale = getCardResourceLocale();
-  const releaseDbUrl = info.releaseDbUrl.replace("zh-CN", locale);
-  const preReleaseDbUrl = info.preReleaseDbUrl.replace("zh-CN", locale);
+/** 浏览器常驻 Worker 初始化：命中 IndexedDB 列式指纹时完全不下载/不加载 sql-wasm.wasm */
+async function initializeWithWorker(
+  info: InitInfo,
+  generation: number,
+  locale: string,
+  releaseDbUrl: string,
+  preReleaseDbUrl: string,
+  controller: AbortController,
+) {
   let loading = true;
   const progress = createWeightedProgress((value) => {
     if (loading && generation === initGeneration)
       info.progressCallback?.(value);
   });
-  sqlFailure = undefined;
-  const sql = loadSql((value) => progress("sql", value));
+  const wasmUrl = resolveAbsoluteWasmUrl();
+  const progressListener = (value: number) => progress("sql", value);
+  cardDbWorkerClient.clearProgressListeners();
+  cardDbWorkerClient.addProgressListener(progressListener);
+
+  // 重置上一轮可能残留的 WASM 加载失败状态，并并行读取轻量列式缓存指纹（约 200 B）
+  let cachedMeta: ColumnarCacheMeta | null = null;
+  await cardDbWorkerClient.resetSqlError();
+  try {
+    cachedMeta = await cardDbWorkerClient.readMeta(locale);
+  } catch {
+    cachedMeta = null;
+  }
+  if (controller.signal.aborted || generation !== initGeneration)
+    throw new Error("资源初始化已被新请求替代");
+
+  const makeValidator =
+    (database: CardDatabase) =>
+    async (bytes: ArrayBuffer, source: "cache" | "download" | "recovery") => {
+      checkSqliteHeader(bytes);
+      // 缓存命中且精确内容指纹与已编译的列式快照一致：免加载 sql-wasm.wasm，零 WASM 开销直接通过
+      if (source === "cache" && cachedMeta) {
+        const expectedFp =
+          database === "release"
+            ? cachedMeta.releaseFingerprint
+            : cachedMeta.preReleaseFingerprint;
+        if (fingerprintArrayBuffer(bytes) === expectedFp) {
+          return;
+        }
+      }
+      // 后台 SWR 刷新触发时（前台已结束初始化），先重置可能过期的错误状态，校验完立刻释放临时 sql.js
+      const isBackgroundRefresh = !loading;
+      if (isBackgroundRefresh) {
+        await cardDbWorkerClient.resetSqlError();
+      }
+      try {
+        await cardDbWorkerClient.validate(bytes, source, wasmUrl);
+      } finally {
+        if (isBackgroundRefresh) {
+          void cardDbWorkerClient.releaseSql();
+        }
+      }
+    };
+
+  let resolvedPreReleaseVersion: string | undefined;
   const releasePromise = cachedBinary(releaseDbUrl, {
     database: "release" satisfies CardDatabase,
     chunkSize: 5_000_000,
     staleWhileRevalidate: true,
     signal: controller.signal,
     progress: (value) => progress("release", value),
-    validate,
+    validate: makeValidator("release"),
+  });
+  const preReleasePromise = Promise.resolve(info.preReleaseDbVersion).then(
+    (version) => {
+      resolvedPreReleaseVersion = version;
+      if (controller.signal.aborted || generation !== initGeneration)
+        throw new Error("资源初始化已被新请求替代");
+      return cachedBinary(preReleaseDbUrl, {
+        database: "prerelease" satisfies CardDatabase,
+        version,
+        signal: controller.signal,
+        progress: (value) => progress("preRelease", value),
+        validate: makeValidator("prerelease"),
+      });
+    },
+  );
+  const inputs = [releasePromise, preReleasePromise] as const;
+
+  try {
+    const [release, preRelease] = await Promise.all(inputs);
+    if (generation !== initGeneration)
+      throw new Error("资源初始化已被新请求替代");
+
+    const releaseFingerprint = fingerprintArrayBuffer(release);
+    const preReleaseFingerprint = fingerprintArrayBuffer(preRelease);
+
+    // 优先尝试从 IndexedDB neos-card-columnar-v2 直接映射快照（不加载 sql-wasm.wasm）
+    const cachedResult = await cardDbWorkerClient.loadCached({
+      locale,
+      releaseUrl: releaseDbUrl,
+      preReleaseUrl: preReleaseDbUrl,
+      releaseFingerprint,
+      preReleaseFingerprint,
+      preReleaseVersion: resolvedPreReleaseVersion,
+    });
+    if (generation !== initGeneration)
+      throw new Error("资源初始化已被新请求替代");
+
+    let coreBuffer: ArrayBuffer;
+    if (cachedResult.hit && cachedResult.coreBuffer) {
+      progress("sql", 1);
+      coreBuffer = cachedResult.coreBuffer;
+    } else {
+      const compiled = await cardDbWorkerClient.compile({
+        locale,
+        releaseUrl: releaseDbUrl,
+        preReleaseUrl: preReleaseDbUrl,
+        releaseBytes: release,
+        preReleaseBytes: preRelease,
+        releaseFingerprint,
+        preReleaseFingerprint,
+        preReleaseVersion: resolvedPreReleaseVersion,
+        wasmUrl,
+      });
+      if (generation !== initGeneration)
+        throw new Error("资源初始化已被新请求替代");
+      progress("sql", 1);
+      coreBuffer = compiled.coreBuffer;
+    }
+
+    // 主线程只映射 ~6 MiB CoreColumnarSlice，彻底不持有 sql.js WASM 与原始 .cdb 引用
+    coreView = new CoreColumnarView(coreBuffer);
+    workerReady = true;
+    fallbackReplayResources = undefined;
+  } catch (error) {
+    // 等待其余下载停止写入进度和缓存，再允许下一轮初始化。
+    await Promise.allSettled(inputs);
+    void cardDbWorkerClient.releaseSql();
+    if (generation !== initGeneration)
+      throw new Error("资源初始化已被新请求替代");
+    throw error;
+  } finally {
+    loading = false;
+    cardDbWorkerClient.clearProgressListeners();
+  }
+}
+
+/** 无 Worker 环境回退路径（Node 单元测试与不支持 Worker 的运行环境） */
+async function initializeFallback(
+  info: InitInfo,
+  generation: number,
+  releaseDbUrl: string,
+  preReleaseDbUrl: string,
+  controller: AbortController,
+) {
+  let loading = true;
+  const progress = createWeightedProgress((value) => {
+    if (loading && generation === initGeneration)
+      info.progressCallback?.(value);
+  });
+  sqlFailure = undefined;
+  const sql = loadSqlFallback((value) => progress("sql", value));
+  const releasePromise = cachedBinary(releaseDbUrl, {
+    database: "release" satisfies CardDatabase,
+    chunkSize: 5_000_000,
+    staleWhileRevalidate: true,
+    signal: controller.signal,
+    progress: (value) => progress("release", value),
+    validate: validateFallback,
   });
   const preReleasePromise = Promise.resolve(info.preReleaseDbVersion).then(
     (version) => {
@@ -194,7 +397,7 @@ async function initializeDatabases(info: InitInfo, generation: number) {
         version,
         signal: controller.signal,
         progress: (value) => progress("preRelease", value),
-        validate,
+        validate: validateFallback,
       });
     },
   );
@@ -204,9 +407,13 @@ async function initializeDatabases(info: InitInfo, generation: number) {
     const [SQL, release, preRelease] = await Promise.all(inputs);
     if (generation !== initGeneration)
       throw new Error("资源初始化已被新请求替代");
-    const previous = cardSources;
-    cardSources = new CardSources(SQL, { release, preRelease });
-    previous?.close();
+    // 立即编译为列式快照并释放两个 SQL.Database 实例
+    const fullBuffer = compileCardColumnarBlob(SQL, { release, preRelease });
+    coreView = new FullColumnarView(fullBuffer);
+    workerReady = false;
+    fallbackReplayResources = sqlWasm
+      ? { sqlWasm, databases: { release, preRelease } }
+      : undefined;
   } catch (error) {
     // 等待其余下载停止写入进度和缓存，再允许下一轮初始化。
     await Promise.allSettled(inputs);
@@ -215,6 +422,37 @@ async function initializeDatabases(info: InitInfo, generation: number) {
     throw error;
   } finally {
     loading = false;
+  }
+}
+
+async function initializeDatabases(info: InitInfo, generation: number) {
+  activeInitAbort?.abort();
+  const controller = new AbortController();
+  activeInitAbort = controller;
+  const locale = getCardResourceLocale();
+  const releaseDbUrl = info.releaseDbUrl.replace("zh-CN", locale);
+  const preReleaseDbUrl = info.preReleaseDbUrl.replace("zh-CN", locale);
+
+  try {
+    if (cardDbWorkerClient.isAvailable()) {
+      await initializeWithWorker(
+        info,
+        generation,
+        locale,
+        releaseDbUrl,
+        preReleaseDbUrl,
+        controller,
+      );
+    } else {
+      await initializeFallback(
+        info,
+        generation,
+        releaseDbUrl,
+        preReleaseDbUrl,
+        controller,
+      );
+    }
+  } finally {
     if (activeInitAbort === controller) activeInitAbort = undefined;
   }
 }
@@ -229,10 +467,10 @@ function helper<T extends sqliteCmd>(action: sqliteAction<T>) {
       return initializeDatabases(action.initInfo, ++initGeneration);
     }
     case sqliteCmd.SELECT: {
-      if (cardSources && action.payload && action.payload.id) {
+      if (coreView && action.payload && action.payload.id) {
         const code = action.payload.id;
 
-        const { data, text } = cardSources.readDisplayCard(
+        const { data, text } = coreView.readDisplayCard(
           code,
           isSuperReleaseCard(code),
         );
@@ -250,9 +488,9 @@ function helper<T extends sqliteCmd>(action: sqliteAction<T>) {
       return {};
     }
     case sqliteCmd.FTS: {
-      if (cardSources && action.payload && action.payload.ftsParams) {
+      if (coreView && action.payload && action.payload.ftsParams) {
         const params = action.payload.ftsParams;
-        const metas = cardSources.searchFts(params);
+        const metas = coreView.search(params);
 
         return { ftsResult: metas };
       } else {
