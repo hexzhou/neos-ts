@@ -2,9 +2,9 @@ import { fetchCard, ygopro } from "@/api";
 import { Container } from "@/container";
 import { AudioActionType, playEffect } from "@/infra/audio";
 import { duelAnimation } from "@/infra/duelAnimation";
+import { callCardMove } from "@/infra/duelPresentationBus";
 import { presentationDelay } from "@/infra/presentationDelay";
 import { registerDuelDialogReset } from "@/stores/duelDialogs";
-import { callCardMove } from "@/ui/Duel/PlayMat/Card";
 
 import { fetchEsHintMeta } from "./util";
 

@@ -3,8 +3,8 @@ import { v4 as v4uuid } from "uuid";
 import { fetchCard, ygopro } from "@/api";
 import { Container } from "@/container";
 import { AudioActionType, playEffect } from "@/infra/audio";
+import { callCardMove } from "@/infra/duelPresentationBus";
 import { CardType } from "@/stores";
-import { callCardMove } from "@/ui/Duel/PlayMat/Card";
 
 import { REASON_DESTROY, TYPE_TOKEN } from "../../common";
 import { genCard } from "../utils";

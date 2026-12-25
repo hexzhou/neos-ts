@@ -107,4 +107,44 @@ export default defineConfig({
     },
     extensions: [".mjs", ".js", ".mts", ".ts", ".jsx", ".tsx", ".json", ".ydk"],
   },
+  build: {
+    rollupOptions: {
+      output: {
+        // 按稳定依赖边界拆分严格无环的 vendor chunk，确保首屏应用入口轻量且路由懒加载生效。
+        manualChunks(id) {
+          if (
+            id.includes("commonjsHelpers") ||
+            /node_modules\/(@babel\/runtime|react|react-dom|scheduler|react-router|react-router-dom|@remix-run\/router)\//.test(
+              id,
+            )
+          ) {
+            return "vendor-react";
+          }
+          if (!id.includes("node_modules/")) return;
+          if (
+            /node_modules\/(rc-[^/]+|@rc-component\/[^/]+|@ant-design\/[^/]+|@ctrl\/tinycolor|resize-observer-polyfill|dom-align|classnames|compute-scroll-into-view|scroll-into-view-if-needed)\//.test(
+              id,
+            )
+          ) {
+            return "vendor-ui";
+          }
+          if (/node_modules\/(i18next|react-i18next)\//.test(id)) {
+            return "vendor-i18n";
+          }
+          if (
+            /node_modules\/(ygopro-[^/]+|@cjser\/lzma1|sql\.js)\//.test(id)
+          ) {
+            return "vendor-protocol";
+          }
+          if (
+            /node_modules\/(lodash-es|fuse\.js|valtio|proxy-compare|idb-keyval|eventemitter3|uuid|cookies-ts)\//.test(
+              id,
+            )
+          ) {
+            return "vendor-utils";
+          }
+        },
+      },
+    },
+  },
 });

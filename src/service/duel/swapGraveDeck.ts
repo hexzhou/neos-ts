@@ -1,6 +1,6 @@
 import { ygopro } from "@/api";
 import { isExtraDeckCard } from "@/common";
-import { callCardMove } from "@/ui/Duel/PlayMat/Card";
+import { callCardMove } from "@/infra/duelPresentationBus";
 import MsgSwapGraveDeck = ygopro.StocGameMessage.MsgSwapGraveDeck;
 import { Container } from "@/container";
 const { DECK, GRAVE, EXTRA } = ygopro.CardZone;

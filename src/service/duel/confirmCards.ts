@@ -1,9 +1,9 @@
 import { fetchCard, ygopro } from "@/api";
 import { Container } from "@/container";
 import { AudioActionType, playEffect } from "@/infra/audio";
+import { callCardConfirm } from "@/infra/duelPresentationBus";
 import { type CardType, replayStore } from "@/stores";
 import { registerDuelDialogReset } from "@/stores/duelDialogs";
-import { callCardConfirm } from "@/ui/Duel/PlayMat/Card";
 
 import { offerFor } from "./agent/bridge";
 import { displayConfirmCardsModal } from "./decisions";

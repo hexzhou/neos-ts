@@ -1,7 +1,7 @@
 import { fetchCard, ygopro } from "@/api";
 import { Container } from "@/container";
 import { AudioActionType, playEffect } from "@/infra/audio";
-import { displaySummonEffect } from "@/ui/Duel/PlayMat/SummonEffect";
+import { isRebuilding } from "@/infra/replayPresentation";
 
 import { fetchEsHintMeta } from "./util";
 
@@ -23,6 +23,10 @@ export default async (
     context,
     flipSummoning.code,
     flipSummoning.location,
+  );
+  if (isRebuilding()) return;
+  const { displaySummonEffect } = await import(
+    "@/ui/Duel/PlayMat/SummonEffect"
   );
   await displaySummonEffect(
     flipSummoning.location,

@@ -2,7 +2,7 @@ import { fetchCard, ygopro } from "@/api";
 import { TYPE_TOKEN } from "@/common";
 import { Container } from "@/container";
 import { AudioActionType, playEffect } from "@/infra/audio";
-import { displaySummonEffect } from "@/ui/Duel/PlayMat/SummonEffect";
+import { isRebuilding } from "@/infra/replayPresentation";
 
 import { fetchEsHintMeta } from "./util";
 
@@ -29,6 +29,10 @@ export default async (
     context,
     spSummoning.code,
     spSummoning.location,
+  );
+  if (isRebuilding()) return;
+  const { displaySummonEffect } = await import(
+    "@/ui/Duel/PlayMat/SummonEffect"
   );
   await displaySummonEffect(spSummoning.location, type, "special");
 };

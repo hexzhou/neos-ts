@@ -1,10 +1,12 @@
 import { createBrowserRouter, RouterProvider } from "react-router-dom";
 
-import { supportsAgent } from "@/service/duel/agent/bridge";
+import { supportsAgent } from "@/service/duel/agent/support";
 
-import { createAgent } from "./Agent";
+import { createAgent, preloadAgentRuntime } from "./Agent";
 import { Component, loader } from "./Layout";
 import { RouteError } from "./RouteError";
+
+const agentEnabled = supportsAgent();
 
 const router = createBrowserRouter([
   { path: "/for-agent", lazy: () => import("./Agent/Guide") },
@@ -20,19 +22,35 @@ const router = createBrowserRouter([
       },
       {
         path: "/match/*",
-        lazy: () => import("./Match"),
+        lazy: () => {
+          if (agentEnabled) void preloadAgentRuntime();
+          return import("./Match");
+        },
       },
       {
         path: "/build",
-        lazy: () => import("./BuildDeck"),
+        lazy: async () => {
+          // 桌面端进入构筑页时确保 Agent 运行时同步接入 editDeckStore 草稿保护。
+          const [mod] = await Promise.all([
+            import("./BuildDeck"),
+            agentEnabled ? preloadAgentRuntime() : Promise.resolve(),
+          ]);
+          return mod;
+        },
       },
       {
         path: "/waitroom",
-        lazy: () => import("./WaitRoom"),
+        lazy: () => {
+          if (agentEnabled) void preloadAgentRuntime();
+          return import("./WaitRoom");
+        },
       },
       {
         path: "/duel",
-        lazy: () => import("./Duel/Main"),
+        lazy: () => {
+          if (agentEnabled) void preloadAgentRuntime();
+          return import("./Duel/Main");
+        },
       },
       {
         path: "/side",
@@ -42,6 +60,6 @@ const router = createBrowserRouter([
   },
 ]);
 
-if (supportsAgent()) window.neosAgent = createAgent(router);
+if (agentEnabled) window.neosAgent = createAgent(router);
 
 export const NeosRouter = () => <RouterProvider router={router} />;

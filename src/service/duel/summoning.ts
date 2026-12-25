@@ -1,7 +1,7 @@
 import { fetchCard, ygopro } from "@/api";
 import { Container } from "@/container";
 import { AudioActionType, playEffect } from "@/infra/audio";
-import { displaySummonEffect } from "@/ui/Duel/PlayMat/SummonEffect";
+import { isRebuilding } from "@/infra/replayPresentation";
 
 import { fetchEsHintMeta } from "./util";
 
@@ -20,6 +20,10 @@ export default async (
   });
 
   context.historyStore.putSummon(context, summoning.code, summoning.location);
+  if (isRebuilding()) return;
+  const { displaySummonEffect } = await import(
+    "@/ui/Duel/PlayMat/SummonEffect"
+  );
   await displaySummonEffect(
     summoning.location,
     fetchCard(summoning.code).data.type ?? 0,

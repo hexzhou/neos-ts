@@ -5,6 +5,7 @@ import { proxy, ref, useSnapshot } from "valtio";
 
 import { fetchStrings, Region } from "@/api";
 import { getUIContainer } from "@/container/compat";
+import { registerDuelPresentation } from "@/infra/duelPresentationBus";
 import { replayStore, resetUniverse, roomStore, trainingStore } from "@/stores";
 import { createDuelDialog } from "@/stores/duelDialogs";
 import { useFeedback } from "@/ui/controls";
@@ -153,3 +154,9 @@ export const displayEndModal = async (
   endModalStore.isOpen = true;
   await dialog.wait();
 };
+
+// 向演出总线注册结算弹窗控制，切断协议层对 EndModal 的反向静态导入。
+registerDuelPresentation({
+  advanceSpectatorResult,
+  displayEndModal,
+});

@@ -1,7 +1,7 @@
 import { v4 as uuid } from "uuid";
 
 import { fetchCard, ygopro } from "@/api";
-import { callCardMove } from "@/ui/Duel/PlayMat/Card";
+import { callCardMove } from "@/infra/duelPresentationBus";
 
 import { genCard } from "../utils";
 import MsgUpdateData = ygopro.StocGameMessage.MsgUpdateData;

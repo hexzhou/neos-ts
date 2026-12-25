@@ -3,8 +3,8 @@ import type { DuelEvent } from "@/api/ocgcore/protocol";
 import type { Container } from "@/container";
 import { AudioActionType, playEffect } from "@/infra/audio";
 import { liveProgress } from "@/infra/diagnostics";
+import { callCardAttack, callCardHit } from "@/infra/duelPresentationBus";
 import { isRebuilding } from "@/infra/replayPresentation";
-import { callCardAttack, callCardHit } from "@/ui/Duel/PlayMat/Card";
 
 export default async function battle(
   container: Container,

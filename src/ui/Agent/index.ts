@@ -1,46 +1,23 @@
-import { type createBrowserRouter, matchRoutes } from "react-router-dom";
+import type { createBrowserRouter } from "react-router-dom";
 
-import { useConfig } from "@/config";
-import { aiBots, getAIPassword } from "@/config/aiBots";
+import { fetchCard, searchCards as queryCards } from "@/api";
+import { isExtraDeckCard, isToken } from "@/common";
 import { hasUIConnection } from "@/container/compat";
+import { getDuelAgentResult, stopDuelAgent } from "@/infra/duelPresentationBus";
+import { emptySearchConditions } from "@/middleware/sqlite/fts";
+import { monsterStats } from "@/service/duel/agent/card";
+import { supportsAgent } from "@/service/duel/agent/support";
 import {
-  duelResult,
-  onPlayerInput,
-  stopAgent,
-  supportsAgent,
-} from "@/service/duel/agent/bridge";
-import {
-  accountStore,
   deckStore,
   type IDeck,
   initStore,
-  resetUniverse,
   roomStore,
   trainingStore,
 } from "@/stores";
 import { connectionStore } from "@/stores/connectionStore";
-import { deckDraftStore } from "@/stores/deckDraftStore";
-import { initializeApp } from "@/ui/Layout/utils";
-import { connectSrvpro, disconnectSession } from "@/ui/Match/util";
-import { defaultTrainingOptions, startTraining } from "@/ui/Training/util";
+import { deckLibraryStore } from "@/stores/deckLibraryStore";
 
-import {
-  canSelect,
-  findCards,
-  localDeck,
-  parseDeck,
-  selectedLocal,
-  selectLocal,
-} from "./decks";
-import prompt from "./guide.md?raw";
-import { openRoomSession } from "./room";
-
-interface RoomOptions {
-  deckName: string;
-  mode: "practice" | "ai" | "training";
-  bot?: string;
-  first?: boolean;
-}
+import type { AgentRuntime, RoomOptions } from "./runtime";
 
 declare global {
   interface Window {
@@ -48,207 +25,247 @@ declare global {
   }
 }
 
-function lobbyPath(path = location.pathname) {
-  return path.replace(/\/$/, "") || "/";
+type BrowserRouter = ReturnType<typeof createBrowserRouter>;
+type Receipt = "submitted" | "rejected" | "unknown";
+
+const ROUTES = ["/", "/build", "/match", "/for-agent"];
+const MODIFIER_KEYS = ["Meta", "Shift", "Alt", "Control", "AltGraph"];
+const TAKEOVER_EVENTS = [
+  "pointerdown",
+  "click",
+  "contextmenu",
+  "pagehide",
+  "popstate",
+  "hashchange",
+  "offline",
+];
+
+let activeRouter: BrowserRouter | undefined;
+let cachedRuntime: AgentRuntime | undefined;
+let runtimePromise: Promise<AgentRuntime> | undefined;
+let cachedGuide: string | undefined;
+
+/** 由 /for-agent 页面同步注入完整文档正文，确保零竞态读取。 */
+export function registerAgentGuide(text: string) {
+  cachedGuide = text;
 }
 
-const routes = ["/", "/build", "/match", "/for-agent"];
+const lobbyPath = (p = location.pathname) => p.replace(/\/$/, "") || "/";
 
-function idlePage() {
-  return (
-    supportsAgent() &&
-    routes.includes(lobbyPath()) &&
-    !location.search &&
-    !location.hash &&
-    !hasUIConnection() &&
-    ["idle", "disconnected", "error"].includes(connectionStore.phase)
-  );
+const idlePage = () =>
+  supportsAgent() &&
+  ROUTES.includes(lobbyPath()) &&
+  !location.search &&
+  !location.hash &&
+  !hasUIConnection() &&
+  ["idle", "disconnected", "error"].includes(connectionStore.phase);
+
+const selectedLocal = () => {
+  const entry = deckLibraryStore.selectedEntry;
+  return entry?.source === "local" ? entry.deck : undefined;
+};
+
+const searchLocal = (query: string | number) => {
+  let cards;
+  if (typeof query === "string") {
+    const trimmed = query.trim();
+    if (!trimmed || query.length > 120) return [];
+    if (!/^\d+$/.test(trimmed))
+      cards = queryCards({ query, conditions: emptySearchConditions }).filter(
+        ({ data }) => !isToken(data.type ?? 0),
+      );
+    else query = Number(trimmed);
+  }
+  if (!cards) {
+    const code = query as number;
+    if (!Number.isSafeInteger(code) || code <= 0 || code > 0xffffffff)
+      return [];
+    const card = fetchCard(code);
+    cards =
+      card.text.name && card.data.type && !isToken(card.data.type)
+        ? [card]
+        : [];
+  }
+  return cards.slice(0, 24).map(({ id, text, data }) => ({
+    code: id,
+    name: text.name,
+    effect: text.desc,
+    zone: (isExtraDeckCard(data.type ?? 0) ? "extra" : "main") as
+      | "main"
+      | "extra",
+    ...monsterStats(data),
+  }));
+};
+
+function loadRuntime(router: BrowserRouter): Promise<AgentRuntime> {
+  if (cachedRuntime) return Promise.resolve(cachedRuntime);
+  return (runtimePromise ??= import("./runtime")
+    .then(
+      ({ createAgentRuntime }) => (cachedRuntime = createAgentRuntime(router)),
+    )
+    .catch((err) => {
+      runtimePromise = undefined;
+      throw err;
+    }));
 }
 
-export function createAgent(router: ReturnType<typeof createBrowserRouter>) {
-  // Leaving a room via history also ends the connection. Stop alone never does.
+/** 仅在桌面 Chrome 且外观壳已挂载后预热重型 Agent 运行时。 */
+export function preloadAgentRuntime(): Promise<AgentRuntime | undefined> {
+  return activeRouter && supportsAgent()
+    ? loadRuntime(activeRouter).catch(() => undefined)
+    : Promise.resolve(undefined);
+}
+
+/** 极简同步外观代理壳：页面第 0 毫秒即挂齐全部方法，重型对局连接逻辑全部懒加载。 */
+export function createAgent(router: BrowserRouter) {
+  activeRouter = router;
   let path = router.state.location.pathname;
   router.subscribe(({ location: next }) => {
     if (path === next.pathname) return;
     path = next.pathname;
-    if (!routes.includes(lobbyPath(path))) return;
-    if (trainingStore.session || roomStore.deferDeckUpload) {
-      disconnectSession();
-      resetUniverse();
-    }
-    deckDraftStore.resume();
+    if (!ROUTES.includes(lobbyPath(path))) return;
+    if (cachedRuntime) return cachedRuntime.onRouteReturn();
+    if (trainingStore.session || roomStore.deferDeckUpload)
+      void loadRuntime(router).then((rt) => rt.onRouteReturn());
   });
 
-  function routeReady() {
-    const { initialized, navigation, errors, location: current } = router.state;
+  if (typeof window.requestIdleCallback === "function")
+    window.requestIdleCallback(() => void preloadAgentRuntime(), {
+      timeout: 1000,
+    });
+  else window.setTimeout(() => void preloadAgentRuntime(), 100);
+
+  const routeReady = () => {
+    const s = router.state;
     return (
-      initialized &&
-      navigation.state === "idle" &&
-      !errors &&
-      current.pathname === location.pathname
+      s.initialized &&
+      s.navigation.state === "idle" &&
+      !s.errors &&
+      s.location.pathname === location.pathname
     );
-  }
+  };
   const idle = () => routeReady() && idlePage();
   const lobby = () => idle() && lobbyPath() !== "/for-agent";
-  let busy = false;
-  let room: ReturnType<typeof openRoomSession> | undefined;
-  let pending: AbortController | undefined;
-  function stop() {
-    pending?.abort();
-    room?.stop();
-    stopAgent();
-  }
+  const canSelectShallow = () => !deckLibraryStore.selectingId;
+  let boot: AbortController | undefined;
 
-  async function run<T>(
-    fn: (signal: AbortSignal) => Promise<T>,
-    destination?: string,
-  ) {
-    const available = destination ? idle : lobby;
-    if (busy || !available()) return null;
-    busy = true;
-    const url = location.href;
-    const controller = new AbortController();
-    pending = controller;
-    const { signal } = controller;
-    const player = accountStore.user;
-    onPlayerInput(signal, () => controller.abort());
+  async function withRuntime<T>(
+    invoke: (rt: AgentRuntime) => Promise<T>,
+    allowGuide = false,
+  ): Promise<T | null> {
+    if (cachedRuntime) return invoke(cachedRuntime);
+    if (boot || !(allowGuide ? idle : lobby)() || !canSelectShallow())
+      return null;
+    const ctrl = (boot = new AbortController());
+    const cancel = () => ctrl.abort();
+    const opts = { capture: true, signal: ctrl.signal };
+    window.addEventListener(
+      "keydown",
+      (e) => {
+        if (
+          MODIFIER_KEYS.includes(e.key) ||
+          ((e.metaKey || e.altKey) && e.key === "Tab") ||
+          (e.metaKey && e.code === "Backquote")
+        )
+          return;
+        cancel();
+      },
+      opts,
+    );
+    for (const ev of TAKEOVER_EVENTS) window.addEventListener(ev, cancel, opts);
     try {
-      // Recheck takeover after lazy loading, before navigation.
-      if (destination)
-        await matchRoutes(router.routes, destination)?.at(-1)?.route.lazy?.();
-      if (!destination || destination === "/build") await initializeApp();
-      if (
-        signal.aborted ||
-        player !== accountStore.user ||
-        location.href !== url ||
-        !available() ||
-        !canSelect()
-      )
-        return null;
-      const result = await fn(signal);
-      return signal.aborted ? null : result;
+      const rt = await loadRuntime(router);
+      if (ctrl.signal.aborted) return null;
+      ctrl.abort();
+      boot = undefined;
+      return await invoke(rt);
     } catch {
       return null;
     } finally {
-      if (!room || room.signal !== signal) controller.abort();
-      busy = false;
+      if (boot === ctrl) {
+        ctrl.abort();
+        boot = undefined;
+      }
     }
   }
 
   return Object.freeze({
-    help: () => prompt.trim().split(/\n(?=## )/),
-    listRoutes: () => [...routes],
-    async navigate(path: string) {
-      if (!routes.includes(path) || !canSelect()) return null;
-      return run(async () => {
-        if (location.pathname !== path) await router.navigate(path);
-        return idle() && location.pathname === path ? path : null;
-      }, path);
+    help: (): string[] => {
+      if (cachedRuntime) return cachedRuntime.help();
+      if (cachedGuide) return cachedGuide.trim().split(/\n(?=## )/);
+      void preloadAgentRuntime();
+      return ["# Neos CDP API reference"];
     },
-    status: () => ({
-      page: location.pathname,
-      loaded: routeReady() && initStore.ready,
-      deckName: selectedLocal()?.deckName ?? null,
-      connection: connectionStore.phase,
-      canNavigate: idle() && canSelect() && !busy,
-      canEdit: initStore.ready && lobby() && canSelect() && !busy,
-      duel: !!window.neosDuelAgent,
-      result: duelResult(),
-    }),
-    async listDecks() {
+    listRoutes: () => [...ROUTES],
+    navigate: (target: string) =>
+      ROUTES.includes(target)
+        ? withRuntime((rt) => rt.navigate(target), true)
+        : Promise.resolve(null),
+    status: () =>
+      cachedRuntime
+        ? cachedRuntime.status()
+        : {
+            page: location.pathname,
+            loaded: routeReady() && initStore.ready,
+            deckName: selectedLocal()?.deckName ?? null,
+            connection: connectionStore.phase,
+            canNavigate: idle() && canSelectShallow() && !boot,
+            canEdit: initStore.ready && lobby() && canSelectShallow() && !boot,
+            duel: !!window.neosDuelAgent,
+            result: getDuelAgentResult(),
+          },
+    listDecks: async () => {
+      if (cachedRuntime) return cachedRuntime.listDecks();
       if (!lobby()) return null;
       try {
-        await initializeApp();
+        return await (await loadRuntime(router)).listDecks();
       } catch {
         return null;
       }
-      return lobby() ? deckStore.decks.map((d) => d.deckName) : null;
     },
-    getDeck: (name: string) => (lobby() ? localDeck(name) : null),
-    searchCards: (query: string | number) =>
-      lobby() && initStore.ready ? findCards(query) : [],
-    buildDeck(input: IDeck) {
-      return run(async (signal) => {
-        const deck = parseDeck(input);
-        if (
-          !deck ||
-          !lobby() ||
-          signal.aborted ||
-          !canSelect() ||
-          !(await deckStore.add(deck))
-        )
-          return null;
-        if (signal.aborted || !lobby()) return null;
-        return selectLocal(deck.deckName);
-      });
-    },
-    selectDeck: (name: string) => run(() => selectLocal(name)),
-    listBots: () =>
-      aiBots.map(({ deck, name, label }) => ({ deck, name, label })),
-    joinRoom(options: RoomOptions) {
-      return run(async (signal) => {
-        const { mode, deckName, bot, first = true } = structuredClone(options);
-        const deck = selectedLocal();
-        if (
-          !deck ||
-          deckName !== deck.deckName ||
-          !deck.main.length ||
-          !["ai", "practice", "training"].includes(mode) ||
-          typeof first !== "boolean" ||
-          (bot !== undefined && mode !== "ai") ||
-          signal.aborted ||
-          !lobby() ||
-          !canSelect()
-        )
-          return null;
-        const matchPage = lobbyPath() === "/match";
-        let joined;
-        if (mode === "training") {
-          joined = await startTraining(
-            { ...defaultTrainingOptions, first, deck },
-            signal,
-          );
-        } else {
-          const server = useConfig().servers.find(
-            (item) => item.name === "koishi",
-          );
-          const opponent = aiBots.find((item) => item.deck === bot);
-          if (!server || (bot !== undefined && !opponent)) return null;
-          resetUniverse();
-          joined = await connectSrvpro({
-            ip: `${server.ip}:${server.port}`,
-            player: accountStore.user?.username ?? "Guest",
-            passWd:
-              mode === "practice"
-                ? "AI,SS,NS,NC#有栖川蓝子"
-                : getAIPassword(opponent),
-            singlePlayer: mode === "ai",
-            deferDeckUpload: true,
-            signal,
-          });
-        }
-        if (!joined || signal.aborted || !roomStore.requestedAI) return null;
-        room = openRoomSession(deck, signal, () => {
-          if (room?.signal === signal) {
-            room = undefined;
-            if (pending?.signal === signal) pending.abort();
+    getDeck: (name: string): IDeck | null => {
+      if (cachedRuntime) return cachedRuntime.getDeck(name);
+      if (!lobby()) return null;
+      const d = deckStore.get(name);
+      return d
+        ? {
+            deckName: d.deckName,
+            main: [...d.main],
+            extra: [...d.extra],
+            side: [...d.side],
           }
-        });
-        const { roomId } = room;
-        // Match already navigates on JOIN_GAME.
-        if (!matchPage) await router.navigate("/waitroom");
-        if (!room?.current()) return null;
-        return roomId;
-      });
+        : null;
     },
+    searchCards: (query: string | number) =>
+      cachedRuntime
+        ? cachedRuntime.searchCards(query)
+        : lobby() && initStore.ready
+        ? searchLocal(query)
+        : [],
+    buildDeck: (input: IDeck) => withRuntime((rt) => rt.buildDeck(input)),
+    selectDeck: (name: string) => withRuntime((rt) => rt.selectDeck(name)),
+    listBots: () => {
+      if (cachedRuntime) return cachedRuntime.listBots();
+      void preloadAgentRuntime();
+      return [] as { deck: string; name: string; label: string }[];
+    },
+    joinRoom: (options: RoomOptions) =>
+      withRuntime((rt) => rt.joinRoom(options)),
     waitForAction: (roomId: string) =>
-      room && room.roomId === roomId ? room.wait() : Promise.resolve(null),
-    ready: (id: string) => room?.submit("ready", id) ?? "rejected",
-    start: (id: string) => room?.submit("start", id) ?? "rejected",
-    chooseHand: (id: string, hand: string) =>
-      room?.submit("chooseHand", id, hand) ?? "rejected",
-    chooseTurn: (id: string, turn: string) =>
-      room?.submit("chooseTurn", id, turn) ?? "rejected",
-    stop,
+      cachedRuntime
+        ? cachedRuntime.waitForAction(roomId)
+        : Promise.resolve(null),
+    ready: (id: string): Receipt => cachedRuntime?.ready(id) ?? "rejected",
+    start: (id: string): Receipt => cachedRuntime?.start(id) ?? "rejected",
+    chooseHand: (id: string, hand: string): Receipt =>
+      cachedRuntime?.chooseHand(id, hand) ?? "rejected",
+    chooseTurn: (id: string, turn: string): Receipt =>
+      cachedRuntime?.chooseTurn(id, turn) ?? "rejected",
+    stop: () => {
+      boot?.abort();
+      boot = undefined;
+      cachedRuntime?.stop();
+      stopDuelAgent();
+    },
   });
 }

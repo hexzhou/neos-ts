@@ -1,12 +1,13 @@
 import { fetchStrings, Region, ygopro } from "@/api";
-import { liveProgress } from "@/infra/diagnostics";
-import { connectionStore } from "@/stores/connectionStore";
-import { resetDuelDialogs } from "@/stores/duelDialogs";
-import { displayEndModal } from "@/ui/Duel/Message";
-import MsgWin = ygopro.StocGameMessage.MsgWin;
 import { Container } from "@/container";
 import { AudioActionType, changeScene } from "@/infra/audio";
+import { liveProgress } from "@/infra/diagnostics";
+import { displayEndModal } from "@/infra/duelPresentationBus";
+import { connectionStore } from "@/stores/connectionStore";
+import { resetDuelDialogs } from "@/stores/duelDialogs";
 import { replayStore } from "@/stores/replayStore";
+
+import MsgWin = ygopro.StocGameMessage.MsgWin;
 
 export default async (container: Container, win: MsgWin) => {
   const context = container.context;

@@ -2,8 +2,8 @@ import { ygopro } from "@/api";
 import { Container } from "@/container";
 import { AudioActionType, playEffect } from "@/infra/audio";
 import { liveProgress } from "@/infra/diagnostics";
+import { isRebuilding } from "@/infra/replayPresentation";
 import { replayStore } from "@/stores";
-import { displayPhaseBanner } from "@/ui/Duel/PlayMat/PhaseBanner";
 
 export default async (
   container: Container,
@@ -22,6 +22,10 @@ export default async (
         : ygopro.StocGameMessage.MsgNewPhase.PhaseType[newPhase.phase_type],
   });
   // 横幅只控制展示节奏，是否等待玩家发动由 selectChain 单独决定。
-  if (replayStore.isReplay || !container.conn.isClosed())
+  if (!isRebuilding() && (replayStore.isReplay || !container.conn.isClosed())) {
+    const { displayPhaseBanner } = await import(
+      "@/ui/Duel/PlayMat/PhaseBanner"
+    );
     await displayPhaseBanner(newPhase.phase_type);
+  }
 };

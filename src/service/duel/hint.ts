@@ -1,11 +1,10 @@
 import { fetchCard, getStrings, ygopro } from "@/api";
 import { hintZones, maskHintText } from "@/api/duelHints";
+import { Container } from "@/container";
+import { callCardFocus } from "@/infra/duelPresentationBus";
 import { fetchCommonHintMeta, fetchSelectHintMeta } from "@/stores";
-import { showCardModal } from "@/ui/Duel/Message/CardModal";
-import { callCardFocus } from "@/ui/Duel/PlayMat/Card";
 
 import MsgHint = ygopro.StocGameMessage.MsgHint;
-import { Container } from "@/container";
 
 import { fetchEsHintMeta } from "./util";
 
@@ -59,6 +58,7 @@ export default async (container: Container, hint: MsgHint) => {
     case MsgHint.HintType.HINT_CARD: {
       const meta = fetchCard(hint.hint_data);
       record(`展示卡片：${meta.text.name || hint.hint_data}`, hint.hint_data);
+      const { showCardModal } = await import("@/ui/Duel/Message/CardModal");
       showCardModal({ meta });
       const card = context.cardStore.inner.find(
         (card) => card.code === hint.hint_data,

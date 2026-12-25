@@ -6,6 +6,7 @@ import {
   getUIContainer,
   hasUIConnection,
 } from "@/container/compat";
+import { registerDuelAgentBridge } from "@/infra/duelPresentationBus";
 import { receivedDuelEnd, receivedWinner } from "@/middleware/socket";
 import { replayStore, RoomStage } from "@/stores";
 import { connectionStore } from "@/stores/connectionStore";
@@ -23,6 +24,9 @@ import {
   type Permission,
   type StopReason,
 } from "./session";
+import { supportsAgent } from "./support";
+
+export { supportsAgent };
 
 interface DuelBridge extends Omit<DuelAgent, "stopped"> {
   attach(mode: Permission): DuelAgent | null;
@@ -40,13 +44,6 @@ declare global {
 }
 
 export const duelPrompts = new EventTarget();
-
-export function supportsAgent() {
-  return (
-    /Chrome\//.test(navigator.userAgent) &&
-    !/Mobile|Android/.test(navigator.userAgent)
-  );
-}
 
 export const agentStatus = proxy({
   grantId: 0,
@@ -147,6 +144,11 @@ export function stopAgent(reason: StopReason = "stopped") {
   if (reason === "stopped" && offered) refreshOffer();
   else session?.stop(reason);
 }
+
+registerDuelAgentBridge({
+  getDuelResult: duelResult,
+  stopAgent: () => stopAgent(),
+});
 
 let offered: AbortController | undefined;
 

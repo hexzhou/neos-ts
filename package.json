@@ -53,8 +53,8 @@
   },
   "scripts": {
     "dev": "vite",
-    "build": "vite build && cp -r neos-assets dist/",
-    "build:prod": "vite build --base=https://sapi.moecube.com:444/cdn/neos/ && cp -r neos-assets dist/",
+    "build": "vite build && cp -r neos-assets dist/ && rm -f dist/neos-assets/sql-wasm.wasm",
+    "build:prod": "vite build --base=https://sapi.moecube.com:444/cdn/neos/ && cp -r neos-assets dist/ && rm -f dist/neos-assets/sql-wasm.wasm",
     "fields:init": "git submodule update --init -- neos-filed",
     "fields:update": "git submodule update --init --remote -- neos-filed",
     "deploy": "npm run build && wrangler deploy --config wrangler.jsonc",

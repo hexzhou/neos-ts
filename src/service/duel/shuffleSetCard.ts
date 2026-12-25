@@ -1,8 +1,8 @@
 import { ygopro } from "@/api";
 import type { Container } from "@/container";
 import { AudioActionType, playEffect } from "@/infra/audio";
+import { callCardMove, callSetCardShuffle } from "@/infra/duelPresentationBus";
 import { registerDuelDialogReset } from "@/stores/duelDialogs";
-import { callCardMove, callSetCardShuffle } from "@/ui/Duel/PlayMat/Card";
 
 export default async (
   { context, conn }: Container,

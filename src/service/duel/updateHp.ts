@@ -3,7 +3,7 @@ import { ygopro } from "@/api";
 import MsgUpdateHp = ygopro.StocGameMessage.MsgUpdateHp;
 import { Container } from "@/container";
 import { AudioActionType, changeScene, playEffect } from "@/infra/audio";
-import { displayLifeChange } from "@/ui/Duel/PlayMat/LifeChange";
+import { isRebuilding } from "@/infra/replayPresentation";
 
 import { fetchEsHintMeta } from "./util";
 
@@ -39,6 +39,8 @@ export default async (
   ) {
     changeScene(AudioActionType.BGM_DISADVANTAGE);
   }
+  if (isRebuilding() || !amount) return;
+  const { displayLifeChange } = await import("@/ui/Duel/PlayMat/LifeChange");
   await displayLifeChange(
     context.matStore.isMe(msgUpdateHp.player),
     amount,

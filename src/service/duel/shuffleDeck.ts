@@ -1,8 +1,8 @@
 import { fetchCard, ygopro } from "@/api";
 import { Container } from "@/container";
 import { AudioActionType, playEffect } from "@/infra/audio";
+import { callCardMove, callCardShuffle } from "@/infra/duelPresentationBus";
 import { registerDuelDialogReset } from "@/stores/duelDialogs";
-import { callCardMove, callCardShuffle } from "@/ui/Duel/PlayMat/Card";
 
 import confirmCards from "./confirmCards";
 

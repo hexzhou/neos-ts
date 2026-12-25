@@ -1,7 +1,7 @@
 import { ygopro } from "@/api";
 import MsgPosChange = ygopro.StocGameMessage.MsgPosChange;
 import { Container } from "@/container";
-import { callCardMove } from "@/ui/Duel/PlayMat/Card";
+import { callCardMove } from "@/infra/duelPresentationBus";
 
 import { fetchEsHintMeta } from "./util";
 

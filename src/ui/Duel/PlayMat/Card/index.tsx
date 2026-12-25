@@ -14,6 +14,10 @@ import { isExtraDeckCard } from "@/common";
 import { getUIContainer } from "@/container/compat";
 import { eventbus, Task } from "@/infra";
 import { duelAnimation, presentationDuration } from "@/infra/duelAnimation";
+import {
+  mountedCards,
+  registerDuelPresentation,
+} from "@/infra/duelPresentationBus";
 import { isRebuilding } from "@/infra/replayPresentation";
 import {
   cardStore,
@@ -60,7 +64,6 @@ import type { SpringApiProps } from "./springs/types";
 const { DECK, HAND, GRAVE, REMOVED, EXTRA, MZONE, SZONE, TZONE } =
   ygopro.CardZone;
 const CARD_HEIGHT = matConfig.DECK_CARD_HEIGHT;
-const mountedCards = new Set<string>();
 
 interface CardProps {
   card: CardType;
@@ -701,10 +704,10 @@ const call =
       ? eventbus.call(task, uuid, options)
       : Promise.resolve();
 
-export const callCardMove = call<MoveOptions>(Task.Move);
-export const callCardFocus = call<FocusOptions>(Task.Focus);
-export const callCardConfirm = call<ConfirmOptions>(Task.Confirm);
-export const callCardShuffle = (uuid: string, options: ShuffleOptions = {}) => {
+const callCardMoveImpl = call<MoveOptions>(Task.Move);
+const callCardFocusImpl = call<FocusOptions>(Task.Focus);
+const callCardConfirmImpl = call<ConfirmOptions>(Task.Confirm);
+const callCardShuffleImpl = (uuid: string, options: ShuffleOptions = {}) => {
   if (options.signal?.aborted) return Promise.resolve();
   if (isRebuilding() || !mountedCards.has(uuid)) {
     options.onCovered?.();
@@ -712,21 +715,42 @@ export const callCardShuffle = (uuid: string, options: ShuffleOptions = {}) => {
   }
   return eventbus.callWithSignal(Task.Shuffle, options.signal, uuid, options);
 };
-export const callSetCardShuffle = (hosts: CardType[], signal: AbortSignal) => {
+const callSetCardShuffleImpl = (hosts: CardType[], signal: AbortSignal) => {
   const slots = hosts.map(({ location }) => fieldPoint(location));
   return Promise.all(
     hosts.map(({ uuid }, index) =>
       hosts.length < 2
-        ? callCardMove(uuid)
-        : callCardShuffle(uuid, { signal, setCard: { slots, index } }),
+        ? callCardMoveImpl(uuid)
+        : callCardShuffleImpl(uuid, { signal, setCard: { slots, index } }),
     ),
   );
 };
-export const callCardAttack = (uuid: string, options: AttackOptions) =>
+const callCardAttackImpl = (uuid: string, options: AttackOptions) =>
   mountedCards.has(uuid)
     ? eventbus.callWithSignal(Task.Attack, options.signal, uuid, options)
     : Promise.resolve();
-export const callCardHit = (uuid: string, options: HitOptions) =>
+const callCardHitImpl = (uuid: string, options: HitOptions) =>
   mountedCards.has(uuid)
     ? eventbus.callWithSignal(Task.Hit, options.signal, uuid, options)
     : Promise.resolve();
+
+// 决斗卡牌组件加载后将动画调度器注册到演出总线，供 Service 层无 UI 反向依赖调用。
+registerDuelPresentation({
+  callCardMove: callCardMoveImpl,
+  callCardFocus: callCardFocusImpl,
+  callCardConfirm: callCardConfirmImpl,
+  callCardShuffle: callCardShuffleImpl,
+  callSetCardShuffle: callSetCardShuffleImpl,
+  callCardAttack: callCardAttackImpl,
+  callCardHit: callCardHitImpl,
+});
+
+export {
+  callCardAttack,
+  callCardConfirm,
+  callCardFocus,
+  callCardHit,
+  callCardMove,
+  callCardShuffle,
+  callSetCardShuffle,
+} from "@/infra/duelPresentationBus";

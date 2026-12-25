@@ -1,6 +1,6 @@
 import { fetchCard, ygopro } from "@/api";
 import { Container } from "@/container";
-import { callCardMove } from "@/ui/Duel/PlayMat/Card";
+import { callCardMove } from "@/infra/duelPresentationBus";
 
 import { fetchEsHintMeta } from "./util";
 
