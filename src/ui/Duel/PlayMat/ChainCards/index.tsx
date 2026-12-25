@@ -94,27 +94,75 @@ export const CardChainMarkers = ({
   focusing: boolean;
 }) => {
   const { chainCards } = useSnapshot(matStore);
-  const { inner } = useSnapshot(cardStore);
+  // 无连锁时立刻短路，绝不订阅或遍历 cardStore.inner。
+  if (chainCards.length === 0) return null;
   const { location } = card;
   const { HAND, MZONE, SZONE, GRAVE, REMOVED } = ygopro.CardZone;
   if (
     location.is_overlay ||
-    ![HAND, MZONE, SZONE, GRAVE, REMOVED].includes(location.zone)
+    (location.zone !== HAND &&
+      location.zone !== MZONE &&
+      location.zone !== SZONE &&
+      location.zone !== GRAVE &&
+      location.zone !== REMOVED)
   )
     return null;
-  if (
-    !focusing &&
-    [GRAVE, REMOVED].includes(location.zone) &&
-    inner.some(
-      (other) =>
-        !other.location.is_overlay &&
-        other.location.zone === location.zone &&
-        other.location.controller === location.controller &&
-        other.location.sequence > location.sequence,
-    )
-  )
-    return null;
+  const isFaceupOnField = faceupField(card);
+  let related = false;
+  for (let i = 0; i < chainCards.length; i++) {
+    const entry = chainCards[i];
+    if (
+      (entry.cardUuid === card.uuid && entry.code === card.code) ||
+      (!isFaceupOnField && entry.targets?.includes(card.uuid))
+    ) {
+      related = true;
+      break;
+    }
+  }
+  if (!related) return null;
 
+  if (!focusing && (location.zone === GRAVE || location.zone === REMOVED)) {
+    return (
+      <OutsideStackChainMarkers card={card} isFaceupOnField={isFaceupOnField} />
+    );
+  }
+  return (
+    <ActiveCardChainMarkers card={card} isFaceupOnField={isFaceupOnField} />
+  );
+};
+
+/** 仅对处于墓地/除外区且未在发动展示中的连锁卡订阅 cardStore.inner 以判断是否被上层牌遮挡。 */
+const OutsideStackChainMarkers = ({
+  card,
+  isFaceupOnField,
+}: {
+  card: CardType;
+  isFaceupOnField: boolean;
+}) => {
+  const { inner } = useSnapshot(cardStore);
+  const { location } = card;
+  const covered = inner.some(
+    (other) =>
+      !other.location.is_overlay &&
+      other.location.zone === location.zone &&
+      other.location.controller === location.controller &&
+      other.location.sequence > location.sequence,
+  );
+  if (covered) return null;
+  return (
+    <ActiveCardChainMarkers card={card} isFaceupOnField={isFaceupOnField} />
+  );
+};
+
+const ActiveCardChainMarkers = ({
+  card,
+  isFaceupOnField,
+}: {
+  card: CardType;
+  isFaceupOnField: boolean;
+}) => {
+  const { chainCards } = useSnapshot(matStore);
+  const { location } = card;
   return (
     <>
       {chainCards.map(
@@ -153,7 +201,7 @@ export const CardChainMarkers = ({
             />
           ),
       )}
-      {!faceupField(card) &&
+      {!isFaceupOnField &&
         chainCards.map((entry, index) =>
           entry.targets?.includes(card.uuid) ? (
             <span

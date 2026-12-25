@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useSnapshot } from "valtio";
 
 import { ygopro } from "@/api";
@@ -9,15 +9,15 @@ import { fieldInspection } from "@/stores/fieldInspection";
 import { AttackDeclaration } from "../AttackDeclaration";
 import { Bg } from "../Bg";
 import { Card } from "../Card";
-import { getExtraDeckStackIndex } from "../Card/springs/moveToDeck";
 import { FieldConnections } from "../FieldConnections";
 import {
   FieldRelationsProvider,
-  useFieldRelations,
+  useFieldActiveCards,
 } from "../FieldRelationsProvider";
 import { FieldControls } from "../Menu";
 import { SummonEffect } from "../SummonEffect";
 import { ZoneCounts } from "../ZoneCounts";
+import { computeBoardStackMetrics } from "../ZoneCounts/perfHelpers";
 import styles from "./index.module.scss";
 
 // 后面再改名
@@ -52,7 +52,7 @@ export const Mat: React.FC = () => {
 const Cards: React.FC = () => {
   const { catchingUp, layoutRevision } = useSnapshot(connectionStore);
   const { inner } = useSnapshot(cardStore);
-  const { activeCards } = useFieldRelations();
+  const activeCards = useFieldActiveCards();
   const { rebuilding, renderPending, revision } = useSnapshot(replayStore);
   useEffect(() => {
     if (!renderPending) return;
@@ -69,26 +69,27 @@ const Cards: React.FC = () => {
   useLayoutEffect(() => {
     if (!rebuilding && !catchingUp) placedRevision.current = layoutRevision;
   }, [rebuilding, catchingUp, layoutRevision]);
+  // 单遍预计算各堆叠区大小与额外卡组显示索引，消除渲染循环内的 O(N²) 扫描。
+  const { stackSizes, extraStackIndices } = useMemo(
+    // eslint-disable-next-line valtio/state-snapshot-rule -- 派生堆叠索引必须与当前渲染快照保持一致。
+    () => computeBoardStackMetrics(inner),
+    [inner],
+  );
   if (rebuilding || catchingUp) return null;
-  const stackSizes = new Map<string, number>();
   const { DECK, EXTRA, GRAVE, REMOVED, TZONE } = ygopro.CardZone;
-  for (const { location } of inner) {
-    if (location.is_overlay) continue;
-    const key = `${location.controller}-${location.zone}`;
-    stackSizes.set(key, (stackSizes.get(key) ?? 0) + 1);
-  }
-  const length = inner.length;
   return (
     <>
-      {Array.from({ length }).map((_, i) => {
-        const card = inner[i];
+      {inner.map((card, i) => {
         const { zone, controller, sequence, is_overlay } = card.location;
-        const extraStackIndex = getExtraDeckStackIndex(card, inner);
+        const extraStackIndex = extraStackIndices.get(card.uuid);
         // 顶部三张保留完整内容，下层用轻量表面绘制连续的牌堆边缘。
         const visible =
           !is_overlay &&
           zone !== TZONE &&
-          (![DECK, EXTRA, GRAVE, REMOVED].includes(zone) ||
+          ((zone !== DECK &&
+            zone !== EXTRA &&
+            zone !== GRAVE &&
+            zone !== REMOVED) ||
             (extraStackIndex ?? sequence) >=
               (stackSizes.get(`${controller}-${zone}`) ?? 0) - 3);
         return (

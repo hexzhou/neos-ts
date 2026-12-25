@@ -65,8 +65,16 @@ body {
     margin: 0;
     transform: translate(-50%, -50%) scale(var(--neos-adaptive-scale));
     transform-origin: center center;
-    will-change: transform;
   }
+}
+
+// 决斗页由内部 .duel-mat-plane 承担舞台缩放，#root 保持视口真实像素避免巨型合成层。
+html[data-duel-stage] body #root {
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  transform: none;
 }
 
 img {
@@ -104,7 +112,7 @@ html[data-neos-animation="disabled"] {
   flex-direction: column;
   justify-content: center;
   align-items: center;
-  perspective: var(--perspective);
+  perspective: calc(var(--perspective) * var(--neos-adaptive-scale));
 }
 
 .duel-mat-camera,
@@ -114,8 +122,12 @@ html[data-neos-animation="disabled"] {
 }
 
 .duel-mat-plane {
-  transform: translateX(0) translateY(0) translateZ(0)
-    rotateX(var(--plane-rotate-x));
+  transform: scale3d(
+      var(--neos-adaptive-scale),
+      var(--neos-adaptive-scale),
+      var(--neos-adaptive-scale)
+    )
+    translateX(0) translateY(0) translateZ(0) rotateX(var(--plane-rotate-x));
   width: fit-content;
 }
 
@@ -147,8 +159,7 @@ html[data-neos-animation="disabled"] {
 // Bound the portals themselves so their wrappers cannot intercept field taps.
 @include utils.portrait-duel-phone {
   .duel-mat {
-    translate: 0
-      calc(var(--duel-board-offset-y, 0px) / var(--neos-adaptive-scale));
+    translate: 0 var(--duel-board-offset-y, 0px);
   }
 
   .duel-right-rail {

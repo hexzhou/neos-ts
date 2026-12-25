@@ -89,7 +89,14 @@
     outline: 2px solid white;
     outline-offset: 6px;
   }
-  &[data-hint="true"]::before {
+  &[data-hint="true"]::after {
+    content: "";
+    position: absolute;
+    inset: 10px;
+    border-radius: inherit;
+    pointer-events: none;
+    // 静态阴影只绘制一次，仅通过伪元素 opacity 实现呼吸光晕。
+    box-shadow: 0 0 22px #dfea5399;
     animation: hint 1600ms ease-in-out infinite;
   }
 }
@@ -257,8 +264,12 @@
   }
 }
 @keyframes hint {
+  0%,
+  100% {
+    opacity: 0;
+  }
   50% {
-    box-shadow: 0 0 22px #dfea5399;
+    opacity: 1;
   }
 }
 @media (max-width: 600px) {

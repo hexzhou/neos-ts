@@ -40,6 +40,7 @@ import { CardChainMarkers } from "../ChainCards";
 import { matConfig } from "../css";
 import { fieldPoint } from "../fieldGeometry";
 import { describeLocation } from "../FieldSelection/location";
+import { resolveCardFaceMode } from "../ZoneCounts/perfHelpers";
 import { useDestructionEffect } from "./DestructionEffect";
 import { FieldCardInfo } from "./FieldCardInfo";
 import { LinkArrows } from "./FieldSigns";
@@ -96,6 +97,7 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
   const fieldClick = useSnapshot(fieldInteraction).click;
   const selecting = !!fieldClick;
   const [presenting, setPresenting] = useState(false);
+  const [initialMoving, setInitialMoving] = useState(!props.placeImmediately);
   const [attacking, setAttacking] = useState(false);
 
   const [spring, api] = useSpring<SpringApiProps>(
@@ -122,10 +124,17 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
 
   // 每张卡都需要移动到初始位置
   useLayoutEffect(() => {
-    addToAnimation(
-      () => move({ card, api, options: { immediate: props.placeImmediately } }),
-      false,
-    );
+    addToAnimation(async () => {
+      try {
+        await move({
+          card,
+          api,
+          options: { immediate: props.placeImmediately },
+        });
+      } finally {
+        setInitialMoving(false);
+      }
+    }, false);
   }, []);
 
   const [classFocus, setClassFocus] = useState(false);
@@ -164,14 +173,21 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
   // >>> 动画 >>>
   /** 动画序列的promise */
   const animationQueue = useRef(new Promise<void>((rs) => rs()));
+  const pendingPresentCount = useRef(0);
 
   const addToAnimation = (p: () => Promise<void>, present = true) => {
+    if (present) {
+      pendingPresentCount.current += 1;
+      setPresenting(true);
+    }
     const animation = animationQueue.current.then(async () => {
-      if (present) setPresenting(true);
       try {
         await p();
       } finally {
-        if (present) setPresenting(false);
+        if (present) {
+          pendingPresentCount.current -= 1;
+          if (pendingPresentCount.current === 0) setPresenting(false);
+        }
       }
     });
     animationQueue.current = animation;
@@ -435,6 +451,22 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
   const fieldButton =
     selecting && (snap.selectInfo.selectable || snap.selectInfo.selected);
   const showDetails = visible || presenting;
+  const faceMode = resolveCardFaceMode({
+    zone: location.zone,
+    position: location.position,
+    code: snap.code,
+    deckReserved: location.zone === DECK ? mat.deckReserved : false,
+    animating:
+      presenting ||
+      initialMoving ||
+      confirming ||
+      classFocus ||
+      shuffling ||
+      attacking ||
+      Boolean(overlayAnimation),
+  });
+  const showFrontFace = faceMode !== "back";
+  const showBackFace = faceMode !== "front";
   const showStack =
     !showDetails &&
     !location.is_overlay &&
@@ -606,38 +638,41 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
               <animated.div
                 className={classnames(styles["img-wrap"], {
                   [styles.focusing]: classFocus,
+                  [styles["flip-3d"]]: faceMode === "both",
                 })}
                 style={
                   {
-                    "--card-depth": to(
-                      [spring.z, spring.subZ],
-                      (z, subZ) =>
-                        `${z + Math.min(subZ, 100 - subZ) * 4 + 0.1}px`,
+                    transform: to(
+                      [spring.z, spring.subZ, spring.ry],
+                      (z, subZ, ry) =>
+                        `translateZ(${
+                          z + Math.min(subZ, 100 - subZ) * 4 + 0.1
+                        }px) rotateY(${
+                          restingHand ? (knownHand ? 0 : 180) : ry
+                        }deg)`,
                     ),
-                    "--card-rotation": spring.ry.to(
-                      (ry) => `rotateY(${ry}deg)`,
-                    ),
-                    "--hand-rotation": restingHand
-                      ? knownHand
-                        ? "rotateY(0deg)"
-                        : "rotateY(180deg)"
+                    "--focus-duration": classFocus
+                      ? `${presentationDuration(
+                          duelAnimation.reveal.enter +
+                            duelAnimation.reveal.hold +
+                            duelAnimation.reveal.leave,
+                        )}ms`
                       : undefined,
-                    "--focus-duration": `${presentationDuration(
-                      duelAnimation.reveal.enter +
-                        duelAnimation.reveal.hold +
-                        duelAnimation.reveal.leave,
-                    )}ms`,
-                  } as CSSProperties
+                  } as unknown as CSSProperties
                 }
               >
-                <YgoCard
-                  className={styles.cover}
-                  code={snap.code === 0 ? snap.meta.id : snap.code}
-                  disabled={disabled}
-                  backSrc={backSrc}
-                />
-                <YgoCard className={styles.back} isBack backSrc={backSrc} />
-                {previewSetCard && (
+                {showFrontFace && (
+                  <YgoCard
+                    className={styles.cover}
+                    code={snap.code === 0 ? snap.meta.id : snap.code}
+                    disabled={disabled}
+                    backSrc={backSrc}
+                  />
+                )}
+                {showBackFace && (
+                  <YgoCard className={styles.back} isBack backSrc={backSrc} />
+                )}
+                {showBackFace && previewSetCard && (
                   <div
                     className={styles["set-preview"]}
                     data-testid="duel-set-card-preview"

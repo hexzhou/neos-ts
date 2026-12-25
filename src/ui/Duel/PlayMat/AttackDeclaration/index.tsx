@@ -12,16 +12,19 @@ export const AttackDeclaration = () => {
   const { inner } = useSnapshot(cardStore);
   const id = useId().replace(/:/g, "");
   if (!attackDeclaration) return null;
-  const attacker = inner.find(
-    (card) => card.uuid === attackDeclaration.attackerUuid,
-  );
-  const target = inner.find(
-    (card) => card.uuid === attackDeclaration.targetUuid,
-  );
+  const { attackerUuid, targetUuid, directAttack } = attackDeclaration;
+  let attacker: (typeof inner)[number] | undefined;
+  let target: (typeof inner)[number] | undefined;
+  for (let i = 0; i < inner.length; i++) {
+    const card = inner[i];
+    if (card.uuid === attackerUuid) attacker = card;
+    if (targetUuid && card.uuid === targetUuid) target = card;
+    if (attacker && (!targetUuid || target)) break;
+  }
   if (
     !attacker ||
     attacker.location.zone !== ygopro.CardZone.MZONE ||
-    (!attackDeclaration.directAttack &&
+    (!directAttack &&
       (!target || target.location.zone !== ygopro.CardZone.MZONE))
   )
     return null;

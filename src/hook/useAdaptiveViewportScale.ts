@@ -22,14 +22,17 @@ const setViewportScale = ({
   designHeight = DESIGN_HEIGHT,
   minScale = MIN_SCALE,
   layout,
+  duelStage,
 }: Pick<
   AdaptiveViewportScaleOptions,
   "designWidth" | "designHeight" | "minScale"
 > & {
   layout: ViewportLayout;
+  duelStage: boolean;
 }) => {
   const landscapeDuel = layout === "landscapeDuel";
   const root = document.documentElement;
+  root.toggleAttribute("data-duel-stage", duelStage);
   root.toggleAttribute("data-duel-landscape", landscapeDuel);
   root.toggleAttribute("data-duel-portrait", layout === "portraitDuel");
   const visual = window.visualViewport;
@@ -94,10 +97,14 @@ const setViewportScale = ({
   }
 
   root.style.setProperty("--neos-adaptive-scale", `${scale}`);
-  root.style.setProperty("--neos-adaptive-width", `${viewportWidth / scale}px`);
+  // 决斗页不逆向撑大 #root，直接采用真实视口尺寸，由 .duel-mat-plane 内部承担等比 3D 缩放。
+  root.style.setProperty(
+    "--neos-adaptive-width",
+    `${duelStage ? viewportWidth : viewportWidth / scale}px`,
+  );
   root.style.setProperty(
     "--neos-adaptive-height",
-    `${viewportHeight / scale}px`,
+    `${duelStage ? viewportHeight : viewportHeight / scale}px`,
   );
 };
 
@@ -125,7 +132,13 @@ export const useAdaptiveViewportScale = (
         (window.visualViewport?.height ?? window.innerHeight) <= 600
       )
         layout = "landscapeDuel";
-      setViewportScale({ designWidth, designHeight, minScale, layout });
+      setViewportScale({
+        designWidth,
+        designHeight,
+        minScale,
+        layout,
+        duelStage: Boolean(duel),
+      });
     };
     let frame = 0;
     const scheduleUpdate = () => {
@@ -149,6 +162,7 @@ export const useAdaptiveViewportScale = (
       portrait.removeEventListener("change", scheduleUpdate);
       landscape.removeEventListener("change", scheduleUpdate);
       document.documentElement.style.removeProperty("--duel-scaled-height");
+      document.documentElement.removeAttribute("data-duel-stage");
       document.documentElement.removeAttribute("data-duel-reader");
       document.documentElement.removeAttribute("data-duel-landscape");
       document.documentElement.removeAttribute("data-duel-portrait");

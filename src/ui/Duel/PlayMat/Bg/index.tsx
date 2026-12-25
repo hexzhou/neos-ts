@@ -1,5 +1,12 @@
 import classnames from "classnames";
-import { createContext, useContext, useEffect, useState } from "react";
+import React, {
+  createContext,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { type INTERNAL_Snapshot as Snapshot, useSnapshot } from "valtio";
 
 import { ygopro } from "@/api";
@@ -27,8 +34,17 @@ const getController = (opponent = false) => {
   return isMe(0) ? 0 : 1;
 };
 
-const LinkedZones = createContext(new Set<string>());
-const HintedZones = createContext(new Set<string>());
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set<string>();
+const LinkedZones = createContext<ReadonlySet<string>>(EMPTY_STRING_SET);
+const HintedZones = createContext<ReadonlySet<string>>(EMPTY_STRING_SET);
+const isSameStringSet = (a: ReadonlySet<string>, b: ReadonlySet<string>) => {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const key of a) {
+    if (!b.has(key)) return false;
+  }
+  return true;
+};
 const hintZoneKey = (zone: number, controller: number, sequence: number) =>
   zone === MZONE
     ? `monster:${zoneKey(controller, sequence)}`
@@ -40,44 +56,46 @@ const BgBlock: React.FC<
     highlight?: boolean;
     glowing?: boolean;
   }
-> = ({
-  disabled = false,
-  highlight = false,
-  glowing = false,
-  className,
-  ...rest
-}) => {
-  const linkedZones = useContext(LinkedZones);
-  const hintedZones = useContext(HintedZones);
-  const data = rest as Record<string, unknown>;
-  const hinted = hintedZones.has(
-    hintZoneKey(
-      Number(data["data-zone-value"]),
-      Number(data["data-controller"]),
-      Number(data["data-sequence"]),
-    ),
-  );
-  const linked =
-    data["data-zone"] === "MZONE" &&
-    linkedZones.has(
-      zoneKey(Number(data["data-controller"]), Number(data["data-sequence"])),
+> = React.memo(
+  ({
+    disabled = false,
+    highlight = false,
+    glowing = false,
+    className,
+    ...rest
+  }) => {
+    const linkedZones = useContext(LinkedZones);
+    const hintedZones = useContext(HintedZones);
+    const data = rest as Record<string, unknown>;
+    const hinted = hintedZones.has(
+      hintZoneKey(
+        Number(data["data-zone-value"]),
+        Number(data["data-controller"]),
+        Number(data["data-sequence"]),
+      ),
     );
-  return (
-    <div
-      {...rest}
-      data-linked={linked}
-      data-hinted={hinted}
-      className={classnames(styles.block, className, {
-        [styles.highlight]: highlight,
-        [styles.glowing]: glowing,
-        [styles.linked]: linked,
-        [styles.hinted]: hinted,
-      })}
-    >
-      {<DisabledCross disabled={disabled} />}
-    </div>
-  );
-};
+    const linked =
+      data["data-zone"] === "MZONE" &&
+      linkedZones.has(
+        zoneKey(Number(data["data-controller"]), Number(data["data-sequence"])),
+      );
+    return (
+      <div
+        {...rest}
+        data-linked={linked}
+        data-hinted={hinted}
+        className={classnames(styles.block, className, {
+          [styles.highlight]: highlight,
+          [styles.glowing]: glowing,
+          [styles.linked]: linked,
+          [styles.hinted]: hinted,
+        })}
+      >
+        {<DisabledCross disabled={disabled} />}
+      </div>
+    );
+  },
+);
 
 const BgExtraRow: React.FC<{
   meSnap: Snapshot<BlockState[]>;
@@ -210,9 +228,36 @@ const BgOtherBlocks: React.FC<{ op?: boolean }> = ({ op }) => {
   );
 };
 
+/** 独立隔离连接区悬停订阅并复用稳定 Set 引用，避免鼠标滑过普通卡时重渲染全场格子。 */
+const LinkedZonesProvider = ({ children }: { children: ReactNode }) => {
+  const { inner } = useSnapshot(cardStore);
+  const { hovered, pinned } = useSnapshot(fieldInspection);
+  const inspected = hovered ?? pinned;
+  const prevLinkedRef = useRef<ReadonlySet<string>>(EMPTY_STRING_SET);
+
+  let inspectedCard: CardType | undefined;
+  if (inspected !== null) {
+    for (let i = 0; i < inner.length; i++) {
+      if (inner[i].uuid === inspected) {
+        inspectedCard = inner[i] as CardType;
+        break;
+      }
+    }
+  }
+  const next = inspectedCard ? linkedZoneKeys(inspectedCard) : EMPTY_STRING_SET;
+  const resolved: ReadonlySet<string> =
+    next.size === 0 ? EMPTY_STRING_SET : next;
+  const linked = isSameStringSet(prevLinkedRef.current, resolved)
+    ? prevLinkedRef.current
+    : (prevLinkedRef.current = resolved);
+
+  return <LinkedZones.Provider value={linked}>{children}</LinkedZones.Provider>;
+};
+
 export const Bg: React.FC = () => {
   const { zones, zoneHintAt } = useSnapshot(matStore.hint);
   const [showHint, setShowHint] = useState(false);
+  const prevHintedRef = useRef<ReadonlySet<string>>(EMPTY_STRING_SET);
   useEffect(() => {
     const remaining = (zoneHintAt ?? 0) + 1600 - Date.now();
     setShowHint(remaining > 0);
@@ -220,23 +265,22 @@ export const Bg: React.FC = () => {
     const timer = setTimeout(() => setShowHint(false), remaining);
     return () => clearTimeout(timer);
   }, [zoneHintAt]);
-  const hinted = new Set(
-    showHint
-      ? zones?.map(({ zone, controller, sequence }) =>
-          hintZoneKey(zone, controller, sequence),
-        )
-      : [],
-  );
-  const { inner } = useSnapshot(cardStore);
-  const { hovered, pinned } = useSnapshot(fieldInspection);
-  const inspected = hovered ?? pinned;
-  const linked = linkedZoneKeys(
-    inner.find((card) => card.uuid === inspected) as CardType | undefined,
-  );
+  let resolvedHinted: ReadonlySet<string> = EMPTY_STRING_SET;
+  if (showHint && zones?.length) {
+    const nextHinted = new Set<string>();
+    for (let i = 0; i < zones.length; i++) {
+      const { zone, controller, sequence } = zones[i];
+      nextHinted.add(hintZoneKey(zone, controller, sequence));
+    }
+    resolvedHinted = nextHinted;
+  }
+  const hinted = isSameStringSet(prevHintedRef.current, resolvedHinted)
+    ? prevHintedRef.current
+    : (prevHintedRef.current = resolvedHinted);
   const { cancelPlacement, inner: snap } = useSnapshot(placeStore);
   return (
     <HintedZones.Provider value={hinted}>
-      <LinkedZones.Provider value={linked}>
+      <LinkedZonesProvider>
         <div className={styles["mat-bg"]}>
           <FieldArtwork />
           {cancelPlacement && (
@@ -259,7 +303,7 @@ export const Bg: React.FC = () => {
           <BgOtherBlocks />
           <BgOtherBlocks op />
         </div>
-      </LinkedZones.Provider>
+      </LinkedZonesProvider>
     </HintedZones.Provider>
   );
 };

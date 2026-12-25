@@ -16,15 +16,19 @@ section.mat {
     flex-direction: column;
     justify-content: center;
     align-items: center;
-    perspective: var(--perspective);
+    perspective: calc(var(--perspective) * var(--neos-adaptive-scale));
   }
   .camera,
   .plane {
     transform-style: preserve-3d;
   }
   .plane {
-    transform: translateX(0) translateY(0) translateZ(0)
-      rotateX(var(--plane-rotate-x));
+    transform: scale3d(
+        var(--neos-adaptive-scale),
+        var(--neos-adaptive-scale),
+        var(--neos-adaptive-scale)
+      )
+      translateX(0) translateY(0) translateZ(0) rotateX(var(--plane-rotate-x));
     width: fit-content;
   }
 }

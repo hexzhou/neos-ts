@@ -39,6 +39,8 @@
 }
 
 .card {
+  position: relative;
+  overflow: hidden;
   display: flex;
   align-items: flex-start;
   gap: 7px;
@@ -111,9 +113,29 @@
   }
 }
 
-.card[data-building="true"],
-.marker[data-building="true"] {
+.card[data-building="true"]::after,
+.marker[data-building="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
   animation: chain-built var(--chain-flash-duration) ease-out both;
+}
+
+.card[data-building="true"]::after {
+  border-radius: inherit;
+  background: rgba(255, 255, 255, 0.55);
+}
+
+.marker[data-building="true"]::after {
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(255, 255, 255, 0.8) 0%,
+    rgba(255, 240, 180, 0.45) 55%,
+    transparent 75%
+  );
 }
 
 .card[data-resolving="true"] {
@@ -132,10 +154,10 @@
 @keyframes chain-built {
   0%,
   100% {
-    filter: brightness(1);
+    opacity: 0;
   }
   45% {
-    filter: brightness(1.8);
+    opacity: 1;
   }
 }
 

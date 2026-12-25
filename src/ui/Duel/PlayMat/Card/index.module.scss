@@ -16,9 +16,8 @@
     pointer-events: none;
   }
   .img-wrap {
-    transform: translateZ(var(--card-depth))
-      var(--hand-rotation, var(--card-rotation));
-    transform-style: preserve-3d;
+    // 静止态单面渲染保持 flat，仅在翻转演出时切换 preserve-3d 减少一半合成层。
+    transform-style: flat;
     position: relative;
     margin: auto auto;
     top: 2%;
@@ -36,32 +35,53 @@
       top: 0;
       // border-radius: 2px; // 这里好像会导致卡片分辨率降低
       overflow: hidden;
-      // 正面和背面各自只向外绘制，避免翻转后显示镜像卡面。
-      backface-visibility: hidden;
     }
     .cover {
       z-index: 1;
-      transform: translateZ(0.5px);
     }
-    &.focusing .cover {
+    &.focusing .cover::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: 2;
+      pointer-events: none;
+      background: rgba(255, 255, 255, 0.45);
       animation: focus var(--focus-duration, 600ms) ease-in-out;
     }
     .back {
       z-index: 0;
-      transform: rotateY(180deg);
+      // 静止里侧态在 flat 容器内水平翻转抵消外层 rotateY(180deg)，保持卡背正向绘制。
+      transform: scaleX(-1);
     }
     .set-preview {
       // 叠在朝外的卡背上，保留盖放状态与卡套，卡面不会被反向绘制。
       z-index: 2;
-      transform: rotateY(180deg) translateZ(0.5px);
+      transform: scaleX(-1);
       pointer-events: none;
       opacity: 0.7;
-      filter: brightness(0.7);
-      // MDPro3 同时调制透明度和亮度，系数为 0.7 + 0.2 * sin(2t)。
+      // 仅对卡面叠层做纯 opacity 合成呼吸，消除每帧 filter 重绘。
       animation: set-card-reveal 3.14s ease-in-out infinite;
       > div {
         width: 100% !important;
         height: 100%;
+      }
+    }
+    &.flip-3d {
+      // 翻转/移动/确认/洗切期间挂载双面并开启 preserve-3d 与背面剔除。
+      transform-style: preserve-3d;
+      .cover,
+      .back,
+      .set-preview {
+        backface-visibility: hidden;
+      }
+      .cover {
+        transform: translateZ(0.5px);
+      }
+      .back {
+        transform: rotateY(180deg);
+      }
+      .set-preview {
+        transform: rotateY(180deg) translateZ(0.5px);
       }
     }
   }
@@ -121,6 +141,10 @@
 }
 
 .confirm-opponent-hand .img-wrap .cover {
+  transform: rotateZ(180deg);
+}
+
+.confirm-opponent-hand .img-wrap.flip-3d .cover {
   transform: translateZ(0.5px) rotateZ(180deg);
 }
 
@@ -128,11 +152,9 @@
   0%,
   100% {
     opacity: 0.5;
-    filter: brightness(0.5);
   }
   50% {
     opacity: 0.9;
-    filter: brightness(0.9);
   }
 }
 
@@ -151,7 +173,13 @@
 
 .mat-card.shining,
 .mat-card.glowing {
-  .img-wrap {
+  .img-wrap::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    // 外发光阴影静态绘制在伪元素上，动画仅调制合成器 opacity。
+    box-shadow: 0 0 6px var(--shadow-color);
     animation: card-glow 2s infinite ease-in-out;
   }
   .cover::after,
@@ -170,10 +198,10 @@
 @keyframes card-glow {
   0%,
   100% {
-    box-shadow: 0 0 6px var(--shadow-color);
+    opacity: 1;
   }
   50% {
-    box-shadow: 0 0 2px var(--shadow-color);
+    opacity: 0.35;
   }
 }
 
@@ -199,14 +227,12 @@
 }
 
 @keyframes focus {
-  0% {
-    filter: brightness(1) contrast(1);
+  0%,
+  100% {
+    opacity: 0;
   }
   50% {
-    filter: brightness(1.5) contrast(1.1);
-  }
-  100% {
-    filter: brightness(1) contrast(1);
+    opacity: 1;
   }
 }
 

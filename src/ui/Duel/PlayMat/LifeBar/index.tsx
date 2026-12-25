@@ -103,7 +103,8 @@ const LifeBarItem: React.FC<{
 }) => {
   const [player, setPlayer] = useState<HTMLDivElement | null>(null);
   usePanelBounds(player, isMe ? "--duel-me-height" : "--duel-op-height");
-  const animatedLife = useAnimatedLifeNumber(life);
+  const lifeValueRef = React.useRef<HTMLDivElement>(null);
+  const animatedLife = useAnimatedLifeNumber(life, lifeValueRef);
   const mm = Math.floor(timeLimit / 60);
   const ss = timeLimit % 60;
   const timeText =
@@ -136,6 +137,7 @@ const LifeBarItem: React.FC<{
           </div>
         )}
         <div
+          ref={lifeValueRef}
           className={styles.life}
           data-testid="duel-player-life-value"
           data-player={isMe ? "me" : "op"}
@@ -189,31 +191,50 @@ const LifeBarItem: React.FC<{
   );
 };
 
-const useAnimatedLifeNumber = (life: number) => {
+const useAnimatedLifeNumber = (
+  life: number,
+  nodeRef: React.RefObject<HTMLDivElement>,
+) => {
   const { enabled, speed } = useSnapshot(settingStore.animation);
-  const [displayLife, setDisplayLife] = useState(life);
+  const [settledLife, setSettledLife] = useState(life);
   const displayLifeRef = React.useRef(life);
 
   const { layoutRevision } = useSnapshot(connectionStore);
   const appliedRevision = React.useRef(layoutRevision);
   useLayoutEffect(() => {
+    const syncNode = (value: number) => {
+      displayLifeRef.current = value;
+      if (nodeRef.current) {
+        nodeRef.current.textContent = String(value);
+      }
+    };
+
     const caughtUp = appliedRevision.current !== layoutRevision;
     appliedRevision.current = layoutRevision;
     const from = displayLifeRef.current;
     const to = life;
 
-    if (from === to) return;
+    if (from === to) {
+      if (nodeRef.current && nodeRef.current.textContent !== String(to)) {
+        nodeRef.current.textContent = String(to);
+      }
+      setSettledLife(to);
+      return;
+    }
     if (caughtUp || document.hidden || !enabled || isRebuilding()) {
-      displayLifeRef.current = to;
-      setDisplayLife(to);
+      syncNode(to);
+      setSettledLife(to);
       return;
     }
 
     let frame = 0;
+    let finished = false;
     const finish = () => {
+      if (finished) return;
+      finished = true;
       cancelAnimationFrame(frame);
-      displayLifeRef.current = to;
-      setDisplayLife(to);
+      syncNode(to);
+      setSettledLife(to);
     };
     const finishWhenHidden = () => {
       if (document.hidden) finish();
@@ -221,15 +242,19 @@ const useAnimatedLifeNumber = (life: number) => {
     const start = performance.now();
     const duration = presentationDuration(duelAnimation.life.roll);
     const animate = (now: number) => {
-      const progress = Math.min(1, (now - start) / duration);
+      if (finished) return;
+      const progress = duration > 0 ? Math.min(1, (now - start) / duration) : 1;
       const easedProgress = 1 - Math.pow(1 - progress, 3);
       const next = Math.round(from + (to - from) * easedProgress);
 
-      displayLifeRef.current = next;
-      setDisplayLife(next);
+      // 动画滚动帧直接写入 DOM 文本节点，避免每帧 setState 触发 React 重渲染。
+      syncNode(next);
 
       if (progress < 1) {
         frame = requestAnimationFrame(animate);
+      } else {
+        finished = true;
+        setSettledLife(to);
       }
     };
 
@@ -240,7 +265,7 @@ const useAnimatedLifeNumber = (life: number) => {
       cancelAnimationFrame(frame);
       document.removeEventListener("visibilitychange", finishWhenHidden);
     };
-  }, [life, enabled, speed, layoutRevision]);
+  }, [life, enabled, speed, layoutRevision, nodeRef]);
 
-  return displayLife;
+  return settledLife;
 };
