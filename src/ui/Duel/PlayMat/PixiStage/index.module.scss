@@ -64,6 +64,7 @@
   top: 50%;
   width: 0;
   height: 0;
+  transform: scale(var(--neos-adaptive-scale, 1));
   pointer-events: none;
 }
 

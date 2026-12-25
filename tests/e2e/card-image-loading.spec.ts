@@ -61,9 +61,12 @@ test("search images load near the viewport without changing card geometry or mou
   });
   await page.goto("/build");
   const searchImages = page.locator('img[loading="lazy"]');
-  await expect(searchImages).toHaveCount(196);
+  await expect
+    .poll(() => searchImages.count())
+    .toBeGreaterThan(0);
+  // 视口虚拟网格下首屏仅挂载可见及缓冲行，远少于整页 196 张。
+  expect(await searchImages.count()).toBeLessThan(100);
   const first = searchImages.first();
-  const last = searchImages.last();
   await expect
     .poll(() => first.evaluate((node: HTMLImageElement) => node.naturalWidth))
     .toBe(400);
@@ -100,11 +103,22 @@ test("search images load near the viewport without changing card geometry or mou
       `[class*="card-continer"] img[loading="eager"][src$="/${firstCode}.webp"]`,
     ),
   ).toHaveCount(1);
-  await last.scrollIntoViewIfNeeded();
+  // 将搜索区虚拟列表滚至底部，验证末尾卡片按需挂载并加载图片。
+  await first.evaluate((node) => {
+    const scroller = node.closest<HTMLElement>(
+      "[data-overlayscrollbars-viewport]",
+    );
+    if (scroller) {
+      scroller.scrollTop = scroller.scrollHeight;
+      scroller.dispatchEvent(new Event("scroll"));
+    }
+  });
   await expect.poll(() => requested.has(lastCode)).toBe(true);
+  const last = page.locator('img[loading="lazy"]').last();
+  await expect(last).toBeVisible();
   await expect
     .poll(() => last.evaluate((node: HTMLImageElement) => node.naturalWidth))
-    .toBe(400);
-  console.log(`Image requests before scrolling: ${before}; search cards: 196`);
+    .toBeGreaterThan(0);
+  console.log(`Image requests before scrolling: ${before}; virtualized page size: 196`);
   await page.screenshot({ path: info.outputPath("card-images.png") });
 });

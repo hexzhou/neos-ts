@@ -868,7 +868,9 @@ export function selectAnchorCardBuckets<T extends AnchorBucketCardLike>(
         zone === DUEL_CARD_ZONE.EXTRA
           ? extraStackIndices.get(card.uuid) ?? sequence
           : sequence;
-      const isStackTop = stackSize > 0 && stackIndex >= stackSize - 1;
+      // 主卡组保留栈顶 3 张锚点（兼容连续多卡错峰抽卡与 3 层洗切动画不卸载节点），其余牌堆保留栈顶 1 张 + 可操作/动画卡。
+      const topWindow = zone === DUEL_CARD_ZONE.DECK ? 3 : 1;
+      const isStackTop = stackSize > 0 && stackIndex >= stackSize - topWindow;
       if (isStackTop || isActionable || isAnimating || isBadged) {
         interactive.push(card);
       } else {

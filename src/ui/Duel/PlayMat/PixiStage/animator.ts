@@ -29,7 +29,7 @@ import { appearanceStore, sleeveUrl } from "@/stores/appearanceStore";
 import { registerDuelDialogReset } from "@/stores/duelDialogs";
 import { settingStore } from "@/stores/settingStore";
 
-import { deckShuffleProgress } from "../Card/springs/deckShuffle";
+import { deckShuffleProgress, deckShuffleX } from "../Card/springs/deckShuffle";
 import { handShufflePath } from "../Card/springs/handShuffle";
 import { outsidePoint } from "../Card/springs/moveToOutside";
 import { setShufflePath } from "../Card/springs/setShuffle";
@@ -122,6 +122,7 @@ interface CardMotionEntry {
   activeTween: ActiveTween | null;
   activeHitTween: ActiveHitTween | null;
   activeAborts: Set<AbortController>;
+  lastZone: number;
   lastSequence: number;
 }
 
@@ -344,6 +345,7 @@ export class PixiDuelAnimator {
           activeTween: null,
           activeHitTween: null,
           activeAborts: new Set(),
+          lastZone: card.location.zone,
           lastSequence: card.location.sequence,
         };
         this.entries.set(card.uuid, entry);
@@ -355,6 +357,7 @@ export class PixiDuelAnimator {
           this.finishTweenImmediately(existing);
           this.finishHitTweenImmediately(existing);
           Object.assign(existing.pose, staticPose);
+          existing.lastZone = card.location.zone;
           this.applyDomAnchorTransform(card.uuid, existing);
         } else {
           const isIdle =
@@ -364,7 +367,8 @@ export class PixiDuelAnimator {
             !existing.flags.confirming &&
             !existing.flags.shuffling &&
             !existing.flags.attacking;
-          if (isIdle) {
+          // 仅对原本就位于目标区的静止卡同步层级/朝向，防止多卡错峰移卡尚未起飞前提前改动样式。
+          if (isIdle && existing.lastZone === card.location.zone) {
             const { zone, sequence, is_overlay } = card.location;
             if (!is_overlay && (zone === GRAVE || zone === REMOVED)) {
               existing.pose.zIndex = sequence;
@@ -606,6 +610,7 @@ export class PixiDuelAnimator {
         activeTween: null,
         activeHitTween: null,
         activeAborts: new Set(),
+        lastZone: card.location.zone,
         lastSequence: card.location.sequence,
       };
       this.entries.set(card.uuid, entry);
@@ -886,6 +891,7 @@ export class PixiDuelAnimator {
     if (options?.immediate) {
       this.finishTweenImmediately(entry);
       this.finishHitTweenImmediately(entry);
+      entry.lastZone = card.location.zone;
       this.setPoseImmediate(entry, this.computeRestingPose(card));
       return;
     }
@@ -893,6 +899,7 @@ export class PixiDuelAnimator {
     await this.enqueue(entry, async () => {
       const liveCard = cardStore.byUuid(uuid);
       if (!liveCard) return;
+      entry.lastZone = liveCard.location.zone;
       this.updateFlags(entry, { overlayAnimation: options?.overlayAnimation });
       try {
         if (options?.destruction && !shouldSkipAnimation()) {
@@ -1760,10 +1767,15 @@ export class PixiDuelAnimator {
     sequence: number,
   ): void {
     const quad = projectCardPose(pose, this.viewport, sequence, 1);
-    const scale = Math.max(0, quad.domScale);
-    const tx = quad.center.dx;
-    const ty = quad.center.dy;
-    element.style.transform = `translate(${tx}px, ${ty}px) rotateZ(${quad.rotationDeg}deg) scale(${scale})`;
+    const scale = Math.max(0, pose.height / MAT_METRICS.DECK_CARD_HEIGHT);
+    const cutX = pose.deckCut
+      ? deckShuffleX(pose.deckCut, sequence, pose.y, pose.height)
+      : 0;
+    // `.cardOrigin` 已同步应用 `--neos-adaptive-scale` 缩放，此处直接写入棋盘平面坐标，
+    // 兼顾热区点击精准重合与原版 `.mat-card` 平面位姿/受击/洗切偏移契约 100% 一致。
+    const tx = pose.x + pose.hitX + cutX;
+    const ty = pose.y + pose.hitY;
+    element.style.transform = `translate(${tx}px, ${ty}px) rotateZ(${pose.rz}deg) scale(${scale})`;
     element.style.zIndex = String(Math.round(pose.zIndex));
     element.dataset.cardFacing = quad.facingFront ? "front" : "back";
     element.dataset.cardDepth = String(

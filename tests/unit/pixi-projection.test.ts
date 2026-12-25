@@ -331,8 +331,10 @@ test("强制审计补丁 A：动态提权墓地第 2 张可操作卡，其余静
   assert.equal(interactiveIds.has("me-szone-0"), true);
   assert.equal(interactiveIds.has("me-hand-0"), true);
 
-  // 各牌堆栈顶代表卡必须为可见交互锚点
+  // 各牌堆栈顶代表卡必须为可见交互锚点（主卡组保留栈顶 3 张以平滑兼容连续抽卡/洗切）
   assert.equal(interactiveIds.has("me-deck-39"), true);
+  assert.equal(interactiveIds.has("me-deck-38"), true);
+  assert.equal(interactiveIds.has("me-deck-37"), true);
   assert.equal(interactiveIds.has("me-extra-14"), true);
   assert.equal(interactiveIds.has("me-grave-4-top"), true);
   assert.equal(interactiveIds.has("me-removed-2-top"), true);
@@ -347,12 +349,13 @@ test("强制审计补丁 A：动态提权墓地第 2 张可操作卡，其余静
   assert.equal(passiveIds.has("me-grave-3"), true);
   assert.equal(passiveIds.has("me-removed-1"), true);
   assert.equal(passiveIds.has("me-deck-0"), true);
+  assert.equal(passiveIds.has("me-deck-36"), true);
   assert.equal(passiveIds.has("me-extra-0"), true);
   assert.equal(passiveIds.has("me-overlay-0"), true);
   assert.equal(passiveIds.has("me-tzone-0"), true);
   assert.equal(interactive.length + passive.length, cards.length);
-  // 交互锚点总数严格受控（3 场上/手牌 + 4 栈顶 + 3 动态提权 = 10），绝不膨胀至 68
-  assert.equal(interactive.length, 10);
+  // 交互锚点总数严格受控（3 场上/手牌 + 6 牌堆顶窗 + 3 动态提权 = 12），绝不膨胀至 68
+  assert.equal(interactive.length, 12);
 
   // 墓地底卡 me-grave-0 若正在播放发动聚焦动画，则临时提权为可见锚点
   const duringFocus = selectAnchorCardBuckets(cards, {

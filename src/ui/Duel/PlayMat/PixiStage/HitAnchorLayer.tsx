@@ -111,20 +111,34 @@ export const HitAnchorLayer: React.FC<HitAnchorLayerProps> = ({
     extraStackIndices,
   ]);
 
-  // 收集带可见连锁标或关系角标的卡片 UUID
+  // 收集场上/手牌带可见连锁标或关系角标的卡片 UUID（牌堆底卡由栈顶聚合展示，仅在聚焦动画期临时提权）
   const badgedUuids = useMemo(() => {
     const set = new Set<string>();
+    const isFieldOrHand = (uuid: string) => {
+      const c = cardStore.byUuid(uuid);
+      if (!c || c.location.is_overlay) return false;
+      const z = c.location.zone;
+      return z === MZONE || z === SZONE || z === HAND;
+    };
     for (let i = 0; i < chainCards.length; i++) {
       // eslint-disable-next-line valtio/state-snapshot-rule -- 派生集合与当前快照版本严格同步。
       const entry = chainCards[i];
-      if (entry.cardUuid) set.add(entry.cardUuid);
+      if (entry.cardUuid && isFieldOrHand(entry.cardUuid)) {
+        set.add(entry.cardUuid);
+      }
       if (entry.targets?.length) {
-        for (const t of entry.targets) set.add(t);
+        for (const t of entry.targets) {
+          if (isFieldOrHand(t)) set.add(t);
+        }
       }
     }
     for (let i = 0; i < relations.length; i++) {
-      set.add(relations[i].source.uuid);
-      set.add(relations[i].target.uuid);
+      if (isFieldOrHand(relations[i].source.uuid)) {
+        set.add(relations[i].source.uuid);
+      }
+      if (isFieldOrHand(relations[i].target.uuid)) {
+        set.add(relations[i].target.uuid);
+      }
     }
     return set;
   }, [chainCards, relations]);
@@ -169,13 +183,17 @@ export const HitAnchorLayer: React.FC<HitAnchorLayerProps> = ({
         {interactive.map(({ uuid, index }) => {
           const card = cardStore.inner[index];
           if (!card || card.uuid !== uuid) return null;
+          const zoneStackSize =
+            stackSizes.get(
+              `${card.location.controller}-${card.location.zone}`,
+            ) ?? 0;
           return (
             <InteractiveCardAnchor
               key={uuid}
               card={card}
               animator={animator}
               relationActive={activeCards.has(uuid)}
-              stackSizes={stackSizes}
+              stackSize={zoneStackSize}
             />
           );
         })}
@@ -334,8 +352,8 @@ const InteractiveCardAnchor: React.FC<{
   card: CardType;
   animator: PixiDuelAnimator;
   relationActive: boolean;
-  stackSizes: ReadonlyMap<string, number>;
-}> = React.memo(({ card, animator, relationActive, stackSizes }) => {
+  stackSize: number;
+}> = React.memo(({ card, animator, relationActive, stackSize }) => {
   const container = getUIContainer();
   const snap = useSnapshot(card);
   const fieldClick = useSnapshot(fieldInteraction).click;
@@ -575,7 +593,7 @@ const InteractiveCardAnchor: React.FC<{
       <AnchorChainMarkers
         card={snap as CardType}
         focusing={flags.focusing}
-        stackSizes={stackSizes}
+        stackSize={stackSize}
       />
       {isFaceupField && <AnchorRelationButtons card={snap as CardType} />}
     </div>
@@ -586,8 +604,8 @@ const InteractiveCardAnchor: React.FC<{
 const AnchorChainMarkers: React.FC<{
   card: CardType;
   focusing: boolean;
-  stackSizes: ReadonlyMap<string, number>;
-}> = React.memo(({ card, focusing, stackSizes }) => {
+  stackSize: number;
+}> = React.memo(({ card, focusing, stackSize }) => {
   const { chainCards } = useSnapshot(matStore);
   if (chainCards.length === 0) return null;
   const { location } = card;
@@ -605,8 +623,7 @@ const AnchorChainMarkers: React.FC<{
   const coveredOutside =
     !focusing &&
     (location.zone === GRAVE || location.zone === REMOVED) &&
-    location.sequence <
-      (stackSizes.get(`${location.controller}-${location.zone}`) ?? 0) - 1;
+    location.sequence < stackSize - 1;
   if (coveredOutside) return null;
 
   return (
