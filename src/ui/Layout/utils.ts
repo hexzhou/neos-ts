@@ -9,11 +9,15 @@ import {
 } from "@/api";
 import { useConfig } from "@/config";
 import { reportInitializationError } from "@/infra/diagnostics";
+import { initGlassTier } from "@/infra/glassTier";
 import { readResourceVersion } from "@/infra/resourceVersion";
 import sqliteMiddleWare, { sqliteCmd } from "@/middleware/sqlite";
 import { accountStore, deckStore, initStore, type User } from "@/stores";
 
-const { releaseResource, preReleaseResource, env408Resource } = useConfig();
+const { assetsPath, releaseResource, preReleaseResource, env408Resource } =
+  useConfig();
+
+initGlassTier({ assetsPath });
 
 let sqliteTask: Promise<void> | undefined;
 let initialization: Promise<void> | undefined;
@@ -84,6 +88,7 @@ export const initSuper = async (version?: ResourceVersion) => {
 };
 
 export const initializeApp = (): Promise<void> => {
+  initGlassTier({ assetsPath });
   if (initStore.ready) return Promise.resolve();
   if (initialization) return initialization;
   initStore.loading = true;

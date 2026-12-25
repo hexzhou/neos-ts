@@ -19,8 +19,11 @@
   transform: translateY(-70%);
   width: 60vw;
   height: 100vh;
-  background: radial-gradient(#00814f, #1c0161);
-  background-size: contain;
-  background-repeat: repeat;
-  filter: blur(502px);
+  background: radial-gradient(
+    ellipse at center,
+    rgba(0, 129, 79, 0.36) 0%,
+    rgba(28, 1, 97, 0.28) 45%,
+    transparent 74%
+  );
+  background-repeat: no-repeat;
 }

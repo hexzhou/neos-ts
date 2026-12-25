@@ -425,3 +425,21 @@
     padding-inline: 8px;
   }
 }
+
+// 组卡主工作区在 baked / lite 档铺底预烘焙学院模糊图，保持深蓝通透层次且零实时模糊。
+:global(html[data-neos-glass="baked"]),
+:global(html[data-neos-glass="lite"]) {
+  .deck,
+  .select {
+    @include glass.baked-surface(
+      var(--arena-art-baked),
+      center,
+      rgba(9, 22, 47, 0.78),
+      rgba(7, 17, 38, 0.88)
+    );
+  }
+
+  .select {
+    border-top-color: #98eeff9e;
+  }
+}

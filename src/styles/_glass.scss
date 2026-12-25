@@ -1,14 +1,19 @@
 // One filtered layer per panel. Descendant wells and raised controls are painted
 // with gradients so that card grids never require per-card backdrop sampling.
+// 通过根元素 html[data-neos-glass="baked" | "lite" | "full"] 注入的 CSS 变量
+// 控制实时 backdrop-filter 与四层光学深蓝磨砂渐变的零冲突切换。
 @mixin pane($radius: 16px, $blur: 18px, $tint: var(--glass)) {
-  background-color: $tint;
-  background-image: var(--reflection);
+  background-color: var(--neos-pane-bg-color, #{$tint});
+  background-image: var(--neos-pane-bg-image, var(--reflection));
   border: 1px solid var(--rim);
-  border-color: #dbf8ff80 var(--rim) #8ac7ec38;
+  border-color: var(--neos-pane-border-top, #dbf8ff80) var(--rim) #8ac7ec38;
   border-radius: $radius;
   box-shadow: var(--panel-shadow);
-  -webkit-backdrop-filter: saturate(145%) blur($blur);
-  backdrop-filter: saturate(145%) blur($blur);
+  -webkit-backdrop-filter: var(
+    --neos-pane-backdrop,
+    saturate(145%) blur(#{$blur})
+  );
+  backdrop-filter: var(--neos-pane-backdrop, saturate(145%) blur(#{$blur}));
 
   @supports not (
     (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))
@@ -17,9 +22,48 @@
   }
   @media (prefers-reduced-transparency: reduce) {
     background-color: var(--panel);
+    background-image: var(--neos-baked-pane-image, var(--reflection));
+    border-color: #dbf8ff88 var(--rim) #8ac7ec38;
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
+}
+
+// 固定背景插画面板在 baked / lite 档使用的预烘焙深蓝磨砂层：
+// 叠加左上冰青 + 右下深紫 + 菲涅尔斜向反光 + 深蓝半透渐变 + 底部预烘焙模糊图按原背景对齐，
+// 配合 #dbf8ff88 顶部折射亮边与 var(--panel-shadow)，关闭实时 backdrop-filter。
+@mixin baked-surface(
+  $art-var,
+  $position: center,
+  $tint-start: rgba(8, 22, 47, 0.72),
+  $tint-end: rgba(7, 17, 38, 0.84)
+) {
+  background:
+    radial-gradient(
+      ellipse at 10% 8%,
+      rgba(115, 225, 255, 0.14),
+      transparent 56%
+    ),
+    radial-gradient(
+      ellipse at 92% 92%,
+      rgba(77, 56, 152, 0.16),
+      transparent 58%
+    ),
+    radial-gradient(ellipse at 1% 0%, #aeefff25, transparent 58%),
+    linear-gradient(
+      122deg,
+      #ffffff08 10%,
+      transparent 36% 67%,
+      #95b8ff0b 69%,
+      transparent 86%
+    ),
+    linear-gradient(145deg, $tint-start 0%, $tint-end 100%),
+    #{$art-var} #{$position} / cover no-repeat,
+    var(--panel);
+  border-color: #dbf8ff88 var(--rim) #8ac7ec38;
+  box-shadow: var(--panel-shadow);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 @mixin dial {

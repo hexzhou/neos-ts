@@ -22,6 +22,24 @@
       #95b8ff0b 69%,
       transparent 86%
     );
+  // 四层光学深蓝磨砂渐变（左上冰青漫射 + 右下深紫漫射 + 菲涅尔斜向反光 + 深蓝底色渐变）。
+  --neos-baked-pane-image: radial-gradient(
+      ellipse at 10% 8%,
+      rgba(115, 225, 255, 0.14),
+      transparent 56%
+    ),
+    radial-gradient(
+      ellipse at 92% 92%,
+      rgba(77, 56, 152, 0.16),
+      transparent 58%
+    ),
+    var(--reflection),
+    linear-gradient(
+      145deg,
+      rgba(13, 30, 62, 0.86) 0%,
+      rgba(8, 20, 44, 0.92) 55%,
+      rgba(7, 16, 36, 0.95) 100%
+    );
   --metal: linear-gradient(112deg, #82cfff39, #436ec724 65%, #9d8cff20);
   --trim: linear-gradient(160deg, #fff2c9 0%, #ffdf92 38%, #f2b961 100%);
   --panel-shadow: inset 0 1px 0 #f1ffff30, inset 0 -2px 5px #07112540,
@@ -1046,5 +1064,41 @@
   }
   .neos-btn-small {
     min-height: 30px;
+  }
+}
+
+// 硬件自适应三档深蓝磨砂分级：
+// - baked 档：全站零实时 backdrop-filter，统一走四层光学深蓝磨砂渐变 + 顶部亮边；
+// - lite 档：默认走 baked，仅当前顶层弹窗与下拉菜单开启轻量 blur(10px)；
+// - full 档：保留各面板原始实时 backdrop-filter。
+html[data-neos-glass="baked"],
+html[data-neos-glass="lite"] {
+  --neos-pane-backdrop: none;
+  --neos-pane-bg-color: #091731ee;
+  --neos-pane-bg-image: var(--neos-baked-pane-image);
+  --neos-pane-border-top: #dbf8ff88;
+}
+
+html[data-neos-glass="lite"] {
+  .neos-modal-content,
+  .neos-dropdown-menu,
+  .neos-select-dropdown:not(.neos-select-dropdown-hidden) {
+    --neos-pane-backdrop: saturate(135%) blur(10px);
+    --neos-pane-bg-color: var(--field-glass);
+    --neos-pane-bg-image: var(--reflection);
+    --neos-pane-border-top: #dbf8ff80;
+  }
+
+  .neos-modal-content {
+    --neos-pane-bg-color: var(--glass);
+  }
+
+  // 防止弹窗内部嵌套容器继承顶层实时模糊，避免多层合成叠加。
+  .neos-modal-body,
+  .neos-modal-footer {
+    --neos-pane-backdrop: none;
+    --neos-pane-bg-color: #091731ee;
+    --neos-pane-bg-image: var(--neos-baked-pane-image);
+    --neos-pane-border-top: #dbf8ff88;
   }
 }
