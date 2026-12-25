@@ -30,6 +30,10 @@ function loadSocketRuntime(): Promise<SocketRuntime> {
   return runtimePromise;
 }
 
+export function preloadSocketRuntime(): Promise<SocketRuntime> {
+  return loadSocketRuntime();
+}
+
 export default async function handleSocketMessage(
   container: Container,
   e: MessageEvent,

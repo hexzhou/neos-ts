@@ -6,6 +6,7 @@ import { useSnapshot } from "valtio";
 import { ygopro } from "@/api";
 import { useEnv } from "@/hook";
 import { AudioActionType, changeScene } from "@/infra/audio";
+import { preloadSocketRuntime } from "@/service/onSocketMessage";
 import {
   matStore,
   resetUniverse,
@@ -40,8 +41,9 @@ import { LifeChange } from "./PlayMat/LifeChange";
 import { PhaseBanner } from "./PlayMat/PhaseBanner";
 
 export const loader: LoaderFunction = async () => {
-  // 更新场景
+  // 更新场景并提前预热决斗协议分发运行时，消除进入对局首包的懒加载延迟。
   changeScene(AudioActionType.BGM_DUEL);
+  await preloadSocketRuntime();
   return null;
 };
 
