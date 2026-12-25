@@ -1,14 +1,19 @@
 import {
+  _CardDataEntry as CardDataEntry,
+  type CardReaderFn,
   createDuelFromYrp,
   createOcgcoreWrapper,
   type OcgcoreDuel,
   OcgcoreMessageType,
+  parseFieldCardQuery,
   type ScriptReaderFn,
-  SqljsCardReader,
-  ZipScriptReader,
 } from "koishipro-core.js";
 import ocgcoreWasmUrl from "koishipro-core-assets/libocgcore.wasm?url";
-import initSqlJs, { type SqlJsStatic } from "sql.js";
+import initSqlJs, {
+  type Database,
+  type SqlJsStatic,
+  type Statement,
+} from "sql.js";
 import {
   OcgcoreCommonConstants,
   YGOProMsgChainEnd,
@@ -37,6 +42,7 @@ import {
 } from "../releasedCardCodeMap";
 import { CardSources } from "./cardSources";
 import { requiresCoreResponse, splitCoreMessages } from "./coreMessages";
+import { LazyZipScriptReader } from "./lazyZipScriptReader";
 import { normalizeShuffleSetCard } from "./ocgAdapter/shuffleSetCard";
 import { createPreReleaseScriptReader } from "./preReleaseScripts";
 import type { ReplayDeck } from "./replayDecks";
@@ -49,12 +55,19 @@ import {
   yrpHasPossibleReleasedCard,
 } from "./replayReleasedCards";
 import { yrp1DuelSeed } from "./replaySeed";
-import type { ReplayResources } from "./replayWorker";
+import type { ReplayResources, ReplayWorkerResourceKeys } from "./replayWorker";
 import { yrpDecks } from "./yrp";
 
 interface LocalReplayPacket extends YGOProYrp3dRawPacket {
   chainSources?: YGOProMsgReloadField["chains"];
   shuffleUpdates?: Uint8Array[];
+}
+
+/** Worker 复用的只读演算基础设施缓存，跨多次重放避免重复初始化 SQLite 与解析 ZIP 目录。 */
+export interface ReplayEngineCache {
+  sql?: { key: string; instance: SqlJsStatic };
+  sources?: { key: string; instance: CardSources };
+  scripts?: { key: string; reader: ScriptReaderFn };
 }
 
 export function encodeLocalReplay(records: LocalReplayPacket[]) {
@@ -84,10 +97,210 @@ export interface RenderYrpOptions {
   }) => Promise<void>;
   game?: number;
   loadReleasedCardCodes?: () => Promise<ReleasedCardCodeMap>;
+  /** 可选 Worker 级复用缓存；存在时由 Worker 负责其跨任务生命周期。 */
+  cache?: ReplayEngineCache;
+  resourceKeys?: ReplayWorkerResourceKeys;
 }
 
 export interface RenderedYrp extends ReturnType<typeof encodeLocalReplay> {
   decks: ReplayDeck[];
+}
+
+const SELECT_CARD_DATAS_SQL =
+  "SELECT id, ot, alias, CAST(setcode AS TEXT) AS setcode, type, atk, def, level, race, attribute, category FROM datas WHERE id = ? LIMIT 1";
+const SELECT_ALIAS_RULE_SQL =
+  "SELECT id, alias, type FROM datas WHERE id = ? LIMIT 1";
+const CARD_ARTWORK_VERSIONS_OFFSET = 20;
+
+interface PreparedCardDb {
+  cardStmt: Statement;
+  aliasStmt: Statement;
+}
+
+function resolveRuleCodeFromRow(
+  code: number,
+  alias: number,
+  type: number,
+): number {
+  if (code === 5405695) return alias;
+  if (alias && !(type & OcgcoreCommonConstants.TYPE_TOKEN)) {
+    const isAlternative =
+      alias < code + CARD_ARTWORK_VERSIONS_OFFSET &&
+      code < alias + CARD_ARTWORK_VERSIONS_OFFSET;
+    if (!isAlternative) return alias;
+  }
+  return 0;
+}
+
+/**
+ * 直接复用 CardSources 已打开的 SQLite Database 实例构建内核读卡器：
+ * - 消除原 SqljsCardReader 重复打开额外 2 个 SQL.Database 的内存冗余；
+ * - 仅查询 datas 表（无需 INNER JOIN texts，亦不 DROP TABLE texts），保持与 noTexts 严格等价；
+ * - 使用预编译语句与单局内存缓存加速高频查卡。
+ */
+function createBorrowedDatabaseCardReader(dbs: readonly Database[]): {
+  apply: CardReaderFn;
+  finalize: () => void;
+} {
+  const prepared: Array<PreparedCardDb | null> = dbs.map((db) => {
+    try {
+      return {
+        cardStmt: db.prepare(SELECT_CARD_DATAS_SQL),
+        aliasStmt: db.prepare(SELECT_ALIAS_RULE_SQL),
+      };
+    } catch {
+      return null;
+    }
+  });
+  const cache = new Map<number, CardDataEntry | null>();
+
+  const queryOne = (
+    stmt: Statement,
+    id: number,
+  ): Record<string, unknown> | null => {
+    stmt.reset();
+    stmt.bind([id]);
+    try {
+      if (!stmt.step()) return null;
+      return stmt.getAsObject() as Record<string, unknown>;
+    } finally {
+      stmt.reset();
+    }
+  };
+
+  const apply: CardReaderFn = (cardId) => {
+    if (cache.has(cardId)) return cache.get(cardId) ?? null;
+    let entry: CardDataEntry | null = null;
+
+    for (let i = 0; i < prepared.length; i++) {
+      const pair = prepared[i];
+      if (!pair) continue;
+      try {
+        const row = queryOne(pair.cardStmt, cardId);
+        if (row) {
+          entry = new CardDataEntry().fromSqljsRow(row as never);
+          break;
+        }
+      } catch {
+        prepared[i] = null;
+      }
+    }
+
+    if (
+      entry &&
+      entry.alias &&
+      !entry.ruleCode &&
+      !(entry.type & OcgcoreCommonConstants.TYPE_TOKEN)
+    ) {
+      for (let i = 0; i < prepared.length; i++) {
+        const pair = prepared[i];
+        if (!pair) continue;
+        try {
+          const row = queryOne(pair.aliasStmt, entry.alias);
+          if (row) {
+            const ruleCode = resolveRuleCodeFromRow(
+              Number(row.id),
+              Number(row.alias ?? 0),
+              (Number(row.type ?? 0) >>> 0) as number,
+            );
+            if (ruleCode) {
+              entry.ruleCode = ruleCode;
+              break;
+            }
+          }
+        } catch {
+          prepared[i] = null;
+        }
+      }
+    }
+
+    cache.set(cardId, entry);
+    return entry;
+  };
+
+  return {
+    apply,
+    finalize() {
+      cache.clear();
+      for (let i = 0; i < prepared.length; i++) {
+        const pair = prepared[i];
+        if (!pair) continue;
+        prepared[i] = null;
+        try {
+          pair.cardStmt.free();
+        } catch {
+          // 语句已释放
+        }
+        try {
+          pair.aliasStmt.free();
+        } catch {
+          // 语句已释放
+        }
+      }
+    },
+  };
+}
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+async function resolveSqlInstance(
+  resources: ReplayResources,
+  cache?: ReplayEngineCache,
+  keys?: ReplayWorkerResourceKeys,
+): Promise<SqlJsStatic> {
+  const key = keys?.sqlWasmKey;
+  if (cache && key && cache.sql?.key === key) {
+    return cache.sql.instance;
+  }
+  const instance = await initSqlJs({ wasmBinary: resources.sqlWasm });
+  if (cache && key) {
+    cache.sql = { key, instance };
+  }
+  return instance;
+}
+
+function resolveCardSources(
+  SQL: SqlJsStatic,
+  resources: ReplayResources,
+  cache?: ReplayEngineCache,
+  keys?: ReplayWorkerResourceKeys,
+): { sources: CardSources; owned: boolean } {
+  const key =
+    keys?.sqlWasmKey && keys?.releaseDbKey && keys?.preReleaseDbKey
+      ? `${keys.sqlWasmKey}|${keys.releaseDbKey}|${keys.preReleaseDbKey}`
+      : undefined;
+  if (cache && key && cache.sources?.key === key) {
+    return { sources: cache.sources.instance, owned: false };
+  }
+  const sources = new CardSources(SQL, resources.databases);
+  if (cache && key) {
+    cache.sources?.instance.close();
+    cache.sources = { key, instance: sources };
+    return { sources, owned: false };
+  }
+  return { sources, owned: true };
+}
+
+function resolveScriptReader(
+  resources: ReplayResources,
+  cache?: ReplayEngineCache,
+  keys?: ReplayWorkerResourceKeys,
+): ScriptReaderFn {
+  const key = keys?.scriptsKey;
+  if (cache && key && cache.scripts?.key === key) {
+    return cache.scripts.reader;
+  }
+  const reader = LazyZipScriptReader(...resources.scripts);
+  if (cache && key) {
+    cache.scripts = { key, reader };
+  }
+  return reader;
 }
 
 /** 每个 process 批次结束后刷新场地，避免在批次中提前显示最终状态。 */
@@ -99,10 +312,17 @@ export async function renderYrp(
   options: RenderYrpOptions = {},
 ): Promise<RenderedYrp> {
   const [SQL, scripts] = await Promise.all([
-    initSqlJs({ wasmBinary: resources.sqlWasm }),
-    ZipScriptReader(...resources.scripts),
+    resolveSqlInstance(resources, options.cache, options.resourceKeys),
+    Promise.resolve(
+      resolveScriptReader(resources, options.cache, options.resourceKeys),
+    ),
   ]);
-  const sources = new CardSources(SQL, resources.databases);
+  const { sources, owned: ownsSources } = resolveCardSources(
+    SQL,
+    resources,
+    options.cache,
+    options.resourceKeys,
+  );
   try {
     let releasedCardCodes = resources.releasedCardCodes;
     const ensureReleasedCardCodes = async (): Promise<ReleasedCardCodeMap> => {
@@ -168,7 +388,6 @@ export async function renderYrp(
           yrp,
           original,
           progress,
-          SQL,
           sources,
           reader.read,
           reader.assertReady,
@@ -182,7 +401,7 @@ export async function renderYrp(
       }
     }
   } finally {
-    sources.close();
+    if (ownsSources) sources.close();
   }
 }
 
@@ -190,7 +409,6 @@ async function renderWithScripts(
   yrp: YGOProYrp,
   original: ArrayBuffer,
   progress: (text: string) => void,
-  SQL: SqlJsStatic,
   sources: CardSources,
   scripts: ScriptReaderFn,
   assertScriptsReady: () => void,
@@ -205,7 +423,9 @@ async function renderWithScripts(
   wrapper.setMessageHandler((_duel, message, type) => {
     if (type === OcgcoreMessageType.ScriptError) scriptError ||= message;
   });
-  const baseCardReader = SqljsCardReader(SQL, ...sources.coreBuffers());
+  // 直接借用 CardSources 已打开的正式/超先行两个 SQL.Database 实例，避免重复开库。
+  const borrowedDbs = sources.search((db) => [db]);
+  const baseCardReader = createBorrowedDatabaseCardReader(borrowedDbs);
   try {
     const cardReader = createReleasedCardReader(
       baseCardReader.apply,
@@ -277,16 +497,35 @@ async function renderWithScripts(
         : [[yrp.hostName], [yrp.clientName]];
       const activeTag = [false, true];
       records.push({ type: 235, payload: encodeReplayNames(teams, activeTag) });
+      const rawSnapshots = new Map<string, Uint8Array>();
       const snapshots = new Map<string, Uint8Array>();
+      const invalidateSnapshot = (key: string) => {
+        rawSnapshots.delete(key);
+        snapshots.delete(key);
+      };
+      const clearSnapshots = () => {
+        rawSnapshots.clear();
+        snapshots.clear();
+      };
       const refresh = (shuffle?: LocalReplayPacket) => {
         for (const player of [0, 1])
           for (const location of [1, 2, 4, 8, 16, 32, 64]) {
-            const { cards } = duel.queryFieldCard({
-              player,
-              location,
-              queryFlag: 0xefffff,
-              useCache: 0,
-            });
+            // 先比对内核原始查询字节，无变化区域直接跳过 CardQuery 反序列化与重编码。
+            const { raw: queryRaw, length } = duel.queryFieldCard(
+              {
+                player,
+                location,
+                queryFlag: 0xefffff,
+                useCache: 0,
+              },
+              { noParse: true },
+            );
+            const key = `${player}:${location}`;
+            const previousRaw = rawSnapshots.get(key);
+            if (previousRaw && bytesEqual(queryRaw, previousRaw)) continue;
+            rawSnapshots.set(key, queryRaw);
+
+            const cards = parseFieldCardQuery(queryRaw, length);
             const update = new YGOProMsgUpdateData();
             update.player = player;
             update.location = location;
@@ -299,13 +538,8 @@ async function renderWithScripts(
                 card.flags |= OcgcoreCommonConstants.QUERY_EQUIP_CARD;
             }
             const raw = update.toPayload();
-            const key = `${player}:${location}`;
             const previous = snapshots.get(key);
-            if (
-              !previous ||
-              raw.length !== previous.length ||
-              raw.some((byte, i) => byte !== previous[i])
-            ) {
+            if (!previous || !bytesEqual(raw, previous)) {
               append(raw, shuffle);
               snapshots.set(key, raw);
             }
@@ -351,7 +585,7 @@ async function renderWithScripts(
           // Shuffling resets card data even when the order repeats.
           const shuffled = shuffleLocations.get(id);
           if (shuffled !== undefined) {
-            snapshots.delete(`${message[1]}:${shuffled}`);
+            invalidateSnapshot(`${message[1]}:${shuffled}`);
             observeSources = true;
           }
           if (id === YGOProMsgShuffleSetCard.identifier) {
@@ -360,7 +594,7 @@ async function renderWithScripts(
               normalizeShuffleSetCard(message),
             );
             for (const { oldLocation } of cards)
-              snapshots.delete(
+              invalidateSnapshot(
                 `${oldLocation.controller}:${oldLocation.location}`,
               );
             observeSources = true;
@@ -369,7 +603,7 @@ async function renderWithScripts(
             const { code, current } = new YGOProMsgMove().fromPayload(message);
             // Sorting in place clears hidden card data even if the deck query is unchanged.
             if (code === 0 && current.location === LOCATION_DECK)
-              snapshots.delete(`${current.controller}:${LOCATION_DECK}`);
+              invalidateSnapshot(`${current.controller}:${LOCATION_DECK}`);
             // Materials include their host's zone alongside LOCATION_OVERLAY.
             if (current.location & (LOCATION_DECK | LOCATION_EXTRA))
               observeSources = true;
@@ -387,7 +621,7 @@ async function renderWithScripts(
             type: 235,
             payload: encodeReplayNames(teams, activeTag),
           });
-          snapshots.clear();
+          clearSnapshots();
         }
         // Only a final shuffle can show the batch query before the player steps again.
         const tail =
@@ -461,7 +695,7 @@ async function renderWithScripts(
       duel.endDuel();
     }
   } finally {
-    baseCardReader.finalize?.();
+    baseCardReader.finalize();
     wrapper.finalize();
   }
 }

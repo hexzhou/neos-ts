@@ -7,25 +7,39 @@ import { AudioActionType } from "../type";
 const AUDIO_DB_NAME = "audio";
 const sourceDb = createStore(AUDIO_DB_NAME, "sources");
 
-const { assetsPath } = useConfig();
+/** 获取音频资源基础路径，避免重复斜杠。 */
+function getSoundPrefix() {
+  const { assetsPath } = useConfig();
+  return `${assetsPath.replace(/\/+$/, "")}/sound/`;
+}
+
+/** 构造音频资源的完整请求地址，供流式 BGM 与短音效共用。 */
+export function getAudioUrl(name: string) {
+  return `${getSoundPrefix()}${name}`;
+}
 
 /** 从网络加载音频资源 */
 async function loadFromNet(name: string) {
-  const prefix = `${assetsPath}/sound/`;
-  const response = await fetch(`${prefix}${name}`);
+  const response = await fetch(getAudioUrl(name));
+  if (!response.ok) {
+    throw new Error(`音频资源加载失败：${name} (HTTP ${response.status})`);
+  }
   const fileBlob = await response.arrayBuffer();
-  cacheResource(name, fileBlob);
+  // 拷贝副本写入 IndexedDB，避免后续 decodeAudioData 分离原始缓冲。
+  cacheResource(name, fileBlob.slice(0));
   return fileBlob;
 }
 
 /** 从缓存中加载音频资源 */
 function loadFromCache(name: string) {
-  return get(name, sourceDb);
+  return get<ArrayBuffer>(name, sourceDb);
 }
 
 /** 缓存资源 */
 function cacheResource(name: string, fileBlob: ArrayBuffer) {
-  set(name, fileBlob, sourceDb);
+  void set(name, fileBlob, sourceDb).catch(() => {
+    // IndexedDB 不可用时不影响当前会话播放。
+  });
 }
 
 /** 加载音频资源 */
