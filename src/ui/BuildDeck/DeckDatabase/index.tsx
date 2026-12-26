@@ -32,6 +32,7 @@ import {
   type MenuProps,
 } from "@/ui/controls";
 import { DeckCardDragItem, ScrollableArea, Select } from "@/ui/Shared";
+import { useRequireLogin } from "@/ui/Shared/useRequireLogin";
 
 import { Filter } from "../Filter";
 import styles from "../index.module.scss";
@@ -41,7 +42,12 @@ import { CardResults } from "./CardResults";
 import { DeckResults } from "./DeckResults";
 
 /** 卡片库，选择卡片加入正在编辑的卡组 */
-export const DeckDatabase: React.FC = () => {
+export const DeckDatabase: React.FC<{
+  showMdproDecks: boolean;
+  setShowMdproDecks: (show: boolean) => void;
+  guideAdd: boolean;
+}> = ({ showMdproDecks, setShowMdproDecks, guideAdd }) => {
+  const requireLogin = useRequireLogin();
   const [filterOpen, setFilterOpen] = useState(false);
   const filterButton = useRef<HTMLButtonElement>(null);
   const closeFilter = () => {
@@ -91,7 +97,6 @@ export const DeckDatabase: React.FC = () => {
   const searchSeqRef = useRef(0);
   const [sortEdited, setSortEdited] = useState(false);
 
-  const [showMdproDecks, setShowMdproDecks] = useState(false);
   const { onlyMine, total } = useSnapshot(mdproDeckStore.state);
   const searchWord = showMdproDecks ? deckQuery : cardQuery;
   const setSearchWord = showMdproDecks ? setDeckQuery : setCardQuery;
@@ -224,22 +229,27 @@ export const DeckDatabase: React.FC = () => {
       >
         <button
           type="button"
+          data-tour="cards"
           aria-pressed={!showMdproDecks}
           onClick={() => setShowMdproDecks(false)}
         >
-          <AppstoreOutlined />
+          <AppstoreOutlined aria-hidden />
           {i18n("CardDatabase")}
         </button>
         <button
           type="button"
+          data-tour="decks"
           aria-pressed={showMdproDecks}
           onClick={() => setShowMdproDecks(true)}
         >
-          <CloudOutlined />
+          <CloudOutlined aria-hidden />
           {i18n("MDProOnlineDeck")}
         </button>
       </div>
-      <div className={`${styles.title} ${styles["database-title"]}`}>
+      <div
+        data-tour="query"
+        className={`${styles.title} ${styles["database-title"]}`}
+      >
         <Input
           ref={keywordInput}
           data-testid="deck-search-input"
@@ -279,15 +289,17 @@ export const DeckDatabase: React.FC = () => {
           <Select
             title=""
             data-testid="mdpro-deck-scope"
+            data-tour={onlyMine ? "mine" : undefined}
             style={{ width: "100%" }}
             value={onlyMine ? "mine" : "all"}
             options={[
               { value: "mine", label: i18n("OnlyShowDecksIUploaded") },
               { value: "all", label: i18n("ShowAllOnlineDecks") },
             ]}
-            onChange={(value) =>
-              void mdproDeckStore.search(searchWord, value === "mine")
-            }
+            onChange={(value) => {
+              if (value === "mine" && !requireLogin("EditorCloud")) return;
+              void mdproDeckStore.search(searchWord, value === "mine");
+            }}
           />
         ) : (
           <Button
@@ -296,6 +308,7 @@ export const DeckDatabase: React.FC = () => {
                 ? "text"
                 : "primary"
             }
+            data-tour="filter"
             ref={filterButton}
             icon={<FilterOutlined />}
             onClick={() => setFilterOpen(true)}
@@ -368,6 +381,7 @@ export const DeckDatabase: React.FC = () => {
             }}
           >
             <CardResults
+              guideAdd={guideAdd}
               results={searchCardResult}
               scrollToTop={scrollToTop}
               getScrollElement={getScrollElement}

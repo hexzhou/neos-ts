@@ -28,6 +28,7 @@ import { deckShuffleProgress, deckShuffleX } from "../Card/springs/deckShuffle";
 import { handShufflePath } from "../Card/springs/handShuffle";
 import { outsidePoint } from "../Card/springs/moveToOutside";
 import { setShufflePath } from "../Card/springs/setShuffle";
+import { confirmStackPose } from "../confirmGeometry";
 import { directAttackPoint, fieldPoint } from "../fieldGeometry";
 import { computeBoardStackMetrics } from "../ZoneCounts/perfHelpers";
 import {
@@ -99,6 +100,7 @@ interface ActiveHitTween extends TweenClock {
 export interface CardAnimationFlags {
   presenting: boolean;
   confirming: boolean;
+  confirmSpread: boolean;
   focusing: boolean;
   shuffling: boolean;
   attacking: boolean;
@@ -145,6 +147,7 @@ interface CardMotionEntry {
 const DEFAULT_FLAGS: Readonly<CardAnimationFlags> = Object.freeze({
   presenting: false,
   confirming: false,
+  confirmSpread: false,
   focusing: false,
   shuffling: false,
   attacking: false,
@@ -1486,7 +1489,10 @@ export class PixiDuelAnimator {
           return;
         }
 
-        const timing = forActivation
+        const spread = options?.spread;
+        const timing = spread
+          ? duelAnimation.confirmSpread
+          : forActivation
           ? duelAnimation.reveal
           : duelAnimation.confirm;
         if (forActivation) {
@@ -1503,7 +1509,9 @@ export class PixiDuelAnimator {
         }
         this.updateFlags(
           entry,
-          forActivation ? { focusing: true } : { confirming: true },
+          forActivation
+            ? { focusing: true }
+            : { confirming: true, confirmSpread: Boolean(spread) },
         );
         const distance =
           liveCard.location.zone === HAND ||
@@ -1511,28 +1519,28 @@ export class PixiDuelAnimator {
           liveCard.location.zone === EXTRA
             ? current.height * 0.45
             : current.height * 0.12;
+        const mine = matStore.isMe(liveCard.location.controller);
+        const raised = spread
+          ? confirmStackPose(spread, mine)
+          : { y: current.y + (mine ? -1 : 1) * distance, z: current.z + 18 };
 
         try {
           this.setPoseImmediate(entry, { zIndex: 100 });
+          // A face-up pile card makes a full turn, then returns face-up.
+          if (spread && current.ry === 0)
+            this.setPoseImmediate(entry, { ry: 360 });
           await this.tweenPose(
             entry,
-            {
-              y:
-                current.y +
-                (matStore.isMe(liveCard.location.controller) ? -1 : 1) *
-                  distance,
-              z: current.z + 18,
-              ry: 0,
-            },
+            { ...raised, ry: 0 },
             duelDuration(timing.enter),
-            EASINGS.easeOutCubic,
+            spread ? EASINGS.easeInOutSine : EASINGS.easeOutCubic,
           );
           if (controller.signal.aborted) return;
           if (this.renderingAvailable)
             await presentationDelay(
               timing.hold,
               controller.signal,
-              forActivation ? "animation" : "reading",
+              forActivation || spread ? "animation" : "reading",
             );
           if (controller.signal.aborted) return;
           options?.onReturnStart?.();
@@ -1556,7 +1564,9 @@ export class PixiDuelAnimator {
           this.setPoseImmediate(entry, resting);
           this.updateFlags(
             entry,
-            forActivation ? { focusing: false } : { confirming: false },
+            forActivation
+              ? { focusing: false }
+              : { confirming: false, confirmSpread: false },
           );
         }
       },
@@ -1844,6 +1854,17 @@ export class PixiDuelAnimator {
             );
           } finally {
             entry.deckShuffling = false;
+            if (options.onCovered) {
+              // 断线中止或跳帧提前退出时先完成手牌暗面归位，再按最新手牌张数与槽位计算落点以闭合空隙。
+              coverOnce();
+              const latestCard = cardStore.byUuid(uuid);
+              if (latestCard) {
+                resting = {
+                  ...resting,
+                  ...this.computeRestingPose(latestCard),
+                };
+              }
+            }
             this.setPoseImmediate(entry, { ...resting, deckCut: 0 });
             this.updateFlags(entry, { shuffling: false });
           }

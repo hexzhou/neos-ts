@@ -12,12 +12,15 @@ export interface CardMoveOptions {
   overlayAnimation?: "prepare" | "attach" | "summon";
 }
 
-export interface CardConfirmOptions {
+export interface CardFocusOptions {
   signal?: AbortSignal;
   onReturnStart?: () => void;
 }
 
-export type CardFocusOptions = CardConfirmOptions;
+export interface CardConfirmOptions extends CardFocusOptions {
+  /** 同组牌堆卡片在协议消息中的序号和总数。 */
+  spread?: { index: number; count: number };
+}
 
 export interface SetShuffleSlot {
   slots: readonly { x: number; y: number }[];

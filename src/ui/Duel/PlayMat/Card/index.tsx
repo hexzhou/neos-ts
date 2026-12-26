@@ -36,6 +36,7 @@ import { fieldInspection } from "@/stores/fieldInspection";
 import { settingStore } from "@/stores/settingStore";
 import { Dropdown, type MenuProps } from "@/ui/controls";
 import { showCardModal as displayCardModal } from "@/ui/Duel/Message/CardModal";
+import i18next from "@/ui/I18N/resources";
 import { YgoCard } from "@/ui/Shared";
 
 import { displayCardListModal } from "../../Message";
@@ -153,7 +154,8 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
   }, [api, outsideSequence, classFocus]);
 
   const [glowing, setGrowing] = useState(false);
-  const [confirming, setConfirming] = useState(false);
+  const [confirmation, setConfirmation] = useState<ConfirmOptions>();
+  const confirming = !!confirmation;
   const [shuffling, setShuffling] = useState(false);
   const [overlayAnimation, setOverlayAnimation] =
     useState<MoveOptions["overlayAnimation"]>();
@@ -255,11 +257,11 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
       register(Task.Confirm, async (options?: ConfirmOptions) => {
         await addToAnimation(async () => {
           if (options?.signal?.aborted) return;
-          setConfirming(true);
+          setConfirmation(options ?? {});
           try {
             await confirm({ card, api, options });
           } finally {
-            setConfirming(false);
+            setConfirmation(undefined);
           }
         });
       }),
@@ -376,7 +378,19 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
     // A new question may own this same slot before React renders it.
     if (fieldClick !== fieldInteraction.click) return;
     fieldInspection.pinned = card.uuid;
-    if (fieldClick) return fieldClick(card, displayCardModal);
+    const { zone, controller } = card.location;
+    const inspectZone = () =>
+      displayCardListModal({ isZone: true, zone, controller });
+    if (fieldClick) {
+      // The Extra Deck is a pile, never an individual field target.
+      if (
+        zone === EXTRA &&
+        matStore.isMe(controller) &&
+        document.documentElement.hasAttribute("data-duel-desktop")
+      )
+        return inspectZone();
+      return fieldClick(card, displayCardModal);
+    }
     const onCardClick = (card: CardType) => {
       // 中央弹窗展示选中卡牌信息
       // TODO: 同一张卡片，是否重复点击会关闭CardModal？
@@ -397,21 +411,11 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
       }
     };
 
-    const onFieldClick = (card: CardType) => {
-      displayCardListModal({
-        isZone: true,
-        zone: card.location.zone,
-        controller: card.location.controller,
-      });
-      // 收集这个zone的所有交互，并且在下拉菜单之中显示
-      const cards = cardStore.at(card.location.zone, card.location.controller);
-      handleDropdownMenu(cards);
-    };
-
-    if ([MZONE, SZONE, HAND].includes(card.location.zone)) {
+    if ([MZONE, SZONE, HAND].includes(zone)) {
       onCardClick(card);
-    } else if ([EXTRA, GRAVE, REMOVED].includes(card.location.zone)) {
-      onFieldClick(card);
+    } else if ([EXTRA, GRAVE, REMOVED].includes(zone)) {
+      inspectZone();
+      handleDropdownMenu(cardStore.at(zone, controller));
     }
   };
   // <<< 效果 <<<
@@ -496,7 +500,7 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
           fieldButton
             ? [
                 describeLocation(location),
-                snap.meta.text.name || "未知卡片",
+                snap.meta.text.name || i18next.t("Duel:UnknownCard"),
               ].join(" · ")
             : undefined
         }
@@ -541,12 +545,15 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
         data-card-attack-directable={attackInteractivity?.directAttackAble}
         className={classnames(styles["mat-card"], {
           /* 有可操作选项或者已被选中*/
-          [styles.glowing]: glowing || snap.selectInfo.selected,
+          [styles.glowing]:
+            snap.selectInfo.selected ||
+            (glowing && !snap.selectInfo.selectable),
           [styles.shining]: snap.selectInfo.selectable, // 可以被选中
-          [styles["confirm-opponent-hand"]]:
-            (confirming || classFocus || knownHand) &&
-            location.zone === HAND &&
-            !container.context.matStore.isMe(location.controller),
+          [styles["confirm-opponent"]]:
+            !container.context.matStore.isMe(location.controller) &&
+            ((location.zone === HAND &&
+              (confirming || classFocus || knownHand)) ||
+              !!confirmation?.spread),
         })}
         style={
           {

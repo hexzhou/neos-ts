@@ -6,6 +6,7 @@ import {
   getUIContainer,
   hasUIConnection,
 } from "@/container/compat";
+import { allowsAgent } from "@/container/sessionSource";
 import { registerDuelAgentBridge } from "@/infra/duelPresentationBus";
 import { receivedDuelEnd, receivedWinner } from "@/middleware/socket";
 import { replayStore, RoomStage } from "@/stores";
@@ -86,7 +87,8 @@ export function duelResult() {
   const container = currentUIContainer();
   if (
     location.pathname !== "/duel" ||
-    !container?.context.roomStore.requestedAI ||
+    !container ||
+    !allowsAgent(container.source) ||
     replayStore.isReplay
   )
     return null;
@@ -117,7 +119,7 @@ let session: ReturnType<typeof createSession> | undefined;
 function eligible(container: Container) {
   const { matStore: mat, roomStore: room } = container.context;
   return (
-    room.requestedAI &&
+    allowsAgent(container.source) &&
     supportsAgent() &&
     location.pathname === "/duel" &&
     !location.search &&

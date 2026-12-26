@@ -2,6 +2,7 @@ import { fetchCard, ygopro } from "@/api";
 import { Container } from "@/container";
 import { AudioActionType, playEffect } from "@/infra/audio";
 import { callCardFocus } from "@/infra/duelPresentationBus";
+import i18next from "@/infra/i18n";
 import { registerDuelDialogReset } from "@/stores/duelDialogs";
 
 import { fetchEsHintMeta } from "./util";
@@ -15,7 +16,7 @@ export default async (
   const context = container.context;
   fetchEsHintMeta({
     context,
-    originMsg: "「[?]」被发动时",
+    originMsg: i18next.t("Hint:Chain"),
     cardID: chaining.code,
   });
 

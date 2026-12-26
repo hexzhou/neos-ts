@@ -184,13 +184,13 @@ class CardDbWorkerClient {
     return res.meta;
   }
 
-  async resetSqlError(): Promise<void> {
+  async resetSqlError(language: string): Promise<void> {
     // 首次模块加载被拦截时，部分浏览器可能既不回包也不触发错误事件。
     const timer = this.worker
       ? undefined
       : setTimeout(() => this.fail("卡库线程启动超时"), 10000);
     try {
-      await this.send({ type: "RESET_SQL_ERROR" });
+      await this.send({ type: "RESET_SQL_ERROR", language });
     } finally {
       clearTimeout(timer);
     }
@@ -258,12 +258,13 @@ class CardDbWorkerClient {
     return { coreBuffer: res.coreBuffer, stats: res.stats };
   }
 
-  async search(params: FtsParams): Promise<CardMeta[]> {
+  async search(params: FtsParams, cacheKey: string): Promise<CardMeta[]> {
     const res = await this.send<
       Extract<CardDbWorkerResponse, { results: CardMeta[] }>
     >({
       type: "SEARCH",
       params,
+      cacheKey,
     });
     return res.results;
   }

@@ -1,7 +1,13 @@
 import { useConfig } from "@/config";
 
 import { CDN_ORIGIN, CDN_PROXY_HEADER, matchCdnResource } from "./cdnRules";
-import { type FetchOptions, pfetch, ResourceHttpError } from "./pfetch";
+import i18next from "./i18n.ts";
+import {
+  type CardResourceFetcher,
+  type FetchOptions,
+  pfetch,
+  ResourceHttpError,
+} from "./pfetch";
 
 export { CDN_PROXY_HEADER };
 
@@ -65,17 +71,17 @@ async function withCdnFallback(
   signal: AbortSignal | null | undefined,
   request: (url: string, proxy: boolean) => Promise<Response>,
 ) {
-  if (signal?.aborted) throw new Error("资源加载已取消");
+  if (signal?.aborted) throw new Error(i18next.t("Errors:CancelLoad"));
   const proxyUrl = !proxyUnavailable && resolveCdnProxyUrl(rawUrl);
   if (proxyUrl) {
     try {
       const response = await request(proxyUrl, true);
-      if (signal?.aborted) throw new Error("资源加载已取消");
+      if (signal?.aborted) throw new Error(i18next.t("Errors:CancelLoad"));
       if (!response.ok || !isProxyResponse(response))
         throw new ResourceHttpError(response.status, response.headers);
       return response;
     } catch (error) {
-      if (signal?.aborted) throw new Error("资源加载已取消");
+      if (signal?.aborted) throw new Error(i18next.t("Errors:CancelLoad"));
       if (error instanceof ResourceHttpError && error.status < 500) {
         // 带标记的错误和调用方拒收的响应都不应改用直连绕过检查。
         if (error.headers?.get(CDN_PROXY_HEADER) === "1") throw error;
@@ -87,7 +93,11 @@ async function withCdnFallback(
   return request(rawUrl, false);
 }
 
-export function fetchCdnResource(rawUrl: string, options?: FetchOptions) {
+export function fetchCdnResource(
+  rawUrl: string,
+  options?: FetchOptions,
+  direct: CardResourceFetcher | typeof pfetch = pfetch,
+) {
   let maxProgress = 0;
   const progressCallback = (value: number) => {
     if (value <= maxProgress) return;
@@ -95,7 +105,7 @@ export function fetchCdnResource(rawUrl: string, options?: FetchOptions) {
     options?.progressCallback?.(value);
   };
   return withCdnFallback(rawUrl, options?.init?.signal, (url, proxy) => {
-    if (!proxy) return pfetch(url, { ...options, progressCallback });
+    if (!proxy) return direct(url, { ...options, progressCallback });
     const headers = new Headers(options?.init?.headers);
     headers.delete("Range");
     return pfetch(url, {
@@ -103,9 +113,16 @@ export function fetchCdnResource(rawUrl: string, options?: FetchOptions) {
       init: { ...options?.init, headers },
       chunkSize: undefined,
       progressCallback,
-      acceptResponse: (response) =>
-        isProxyResponse(response) &&
-        (options?.acceptResponse?.(response) ?? true),
+      acceptResponse: (response) => {
+        if (!isProxyResponse(response)) return false;
+        if (response.status !== 200 || response.headers.has("content-range"))
+          throw new ResourceHttpError(
+            response.status,
+            response.headers,
+            i18next.t("Errors:PartialResponse"),
+          );
+        return options?.acceptResponse?.(response) ?? true;
+      },
     });
   });
 }

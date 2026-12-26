@@ -31,7 +31,9 @@ test.beforeAll(async () => {
   db.run("INSERT INTO texts VALUES (1000020, '候选衍生物', '')");
   db.run("INSERT INTO datas (id, type) VALUES (27204311, 33)");
   db.run("INSERT INTO texts VALUES (27204311, '原始生命态 尼比鲁', ?)", [
-    "对方把怪兽召唤或特殊召唤合计五只以上的回合，自己或对方的主要阶段才能发动。把双方场上的表侧表示怪兽尽可能解放，这张卡从手卡特殊召唤。".repeat(10),
+    "对方把怪兽召唤或特殊召唤合计五只以上的回合，自己或对方的主要阶段才能发动。把双方场上的表侧表示怪兽尽可能解放，这张卡从手卡特殊召唤。".repeat(
+      10,
+    ),
   ]);
   for (let code = 1000201; code <= 1000261; code++) {
     db.run("INSERT INTO datas (id, type) VALUES (?, 33)", [code]);
@@ -246,6 +248,10 @@ test("chain choices describe granted effects while retaining the activating card
   await expect(
     page.getByRole("tooltip", { name: "破坏卡片并提升攻击力", exact: true }),
   ).toBeVisible({ timeout: 3000 });
+  await options.last().click();
+  await expect(
+    options.last().getByTestId("duel-select-card-mark"),
+  ).toBeInViewport({ ratio: 1 });
   await options.last().dblclick();
   await expect.poll(() => page.evaluate(() => window.__sent.length)).toBe(1);
   expect(await page.evaluate(() => window.__sent[0].slice(-4))).toEqual([
@@ -504,9 +510,10 @@ test("incremental selection keeps one scrollable list on tablet and short wide w
       selected_cards: cards.slice(28),
     });
   });
-  const groups = page.getByTestId("duel-select-card-groups");
-  const dialog = page.getByRole("dialog").filter({ has: groups });
-  const options = groups.getByTestId("duel-select-card-option");
+  const row = page.getByTestId("field-selection-choices");
+  const dialog = page.getByRole("dialog").filter({ has: row });
+  const options = row.getByTestId("duel-select-card-option");
+  await expect(dialog).toBeVisible();
   await expect(options).toHaveCount(30);
   for (const [width, height] of [
     [1080, 720],
@@ -514,11 +521,13 @@ test("incremental selection keeps one scrollable list on tablet and short wide w
     [1280, 520],
   ]) {
     await page.setViewportSize({ width, height });
-    await groups.evaluate((node) => node.scrollTo(0, 0));
-    await expectDialogScroll(dialog, "list", groups);
+    await row.evaluate((node) => node.scrollTo(0, 0));
+    expect(
+      await row.evaluate((node) => node.scrollWidth > node.clientWidth),
+    ).toBe(true);
+    await options.last().scrollIntoViewIfNeeded();
     await expect(options.last()).toBeInViewport({ ratio: 0.95 });
-    await expect(options.last()).toHaveAccessibleName(/已选，可撤销/);
-    await expect(options.last()).toHaveCSS("width", "96px");
+    await expect(options.last()).toHaveAccessibleName(/可撤销/);
   }
   await options.last().click();
   await page.getByTestId("duel-select-card-submit").click();
@@ -1338,7 +1347,16 @@ test("incremental selection retains highlighted frames across requests and sends
   };
 
   await openSelection([]);
-  await expect(surface.getByTestId("duel-select-card-group")).toHaveCount(2);
+  const row = surface.getByTestId("field-selection-choices");
+  await expect(row.getByRole("button")).toHaveCount(5);
+  await expect(row.locator("img")).toHaveCount(5);
+  expect(
+    await options.evaluateAll(
+      (cards) =>
+        new Set(cards.map((card) => card.getBoundingClientRect().top)).size,
+    ),
+  ).toBe(1);
+
   await ownGrave(0).click();
   await submit.click();
   await expectResponse([1, 0]);
@@ -1490,7 +1508,9 @@ test("off-field tribute progress uses the same contribution as confirmation", as
   await page.evaluate(async () => {
     const { ygopro } = await import("/src/api/index.ts");
     const { getUIContainer } = await import("/src/container/compat.ts");
-    const { default: selectTribute } = await import("/src/service/duel/selectTribute.ts");
+    const { default: selectTribute } = await import(
+      "/src/service/duel/selectTribute.ts"
+    );
     void selectTribute(getUIContainer(), {
       min: 2,
       max: 2,
@@ -1518,7 +1538,9 @@ test("off-field tribute progress uses the same contribution as confirmation", as
   await expect(progress).toHaveText("2 / 2");
   await expect(submit).toBeEnabled();
   await submit.click();
-  expect(await page.evaluate(() => window.__sent.at(-1).slice(3))).toEqual([1, 1]);
+  expect(await page.evaluate(() => window.__sent.at(-1).slice(3))).toEqual([
+    1, 1,
+  ]);
 });
 
 test("mobile sorting keeps every card clickable after opening the detail panel", async ({
@@ -2662,16 +2684,29 @@ test.describe("touch duel decisions", () => {
             const picker = box(".neos-modal-content");
             const chain = box('[data-testid="duel-chain-cards"]');
             const toolbar = box('[data-testid="duel-toolbar"]');
-            const phase = box('[data-testid="duel-phase-select"]');
+            // The centered gallery covers the disabled phase disc. Active
+            // chain and toolbar controls remain beside or below it.
+            const clear = (rect: DOMRect) =>
+              rect.top >= picker.bottom - 1 ||
+              rect.right <= picker.left + 1 ||
+              rect.left >= picker.right - 1 ||
+              rect.bottom <= picker.top + 1;
             return (
-              chain.height >= 48 &&
-              (chain.top >= picker.bottom - 1 || chain.right <= picker.left) &&
-              chain.bottom <= toolbar.top + 1 &&
-              (picker.bottom < phase.top || picker.left > phase.right)
+              (innerWidth < innerHeight
+                ? chain.height >= 40 &&
+                  chain.right <= toolbar.left &&
+                  Math.abs(chain.top - toolbar.top) < 1
+                : chain.height >= 48 && chain.bottom <= toolbar.top + 1) &&
+              clear(chain) &&
+              clear(toolbar) &&
+              Math.abs(picker.left + picker.width / 2 - innerWidth / 2) < 2 &&
+              Math.abs(picker.top + picker.height / 2 - innerHeight / 2) < 2
             );
           }),
         )
         .toBe(true);
+      await expect(page.getByTestId("duel-phase-select")).toBeDisabled();
+      await expect(candidate).toBeInViewport({ ratio: 0.98 });
       if (width > height) {
         await page.evaluate(
           async (message) => {
@@ -2741,5 +2776,172 @@ test.describe("touch duel decisions", () => {
     expect(
       await page.evaluate(() => window.__sent.map((packet) => packet.slice(3))),
     ).toEqual([[1, 23]]);
+  });
+});
+
+test.describe("add-to-hand dialog scrollbar", () => {
+  test.use({
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 390, height: 797 },
+  });
+
+  test("drags the bottom scrollbar to reveal a deck card without changing the selection", async ({
+    page,
+  }, info) => {
+    await setup(page);
+    await page.evaluate(async () => {
+      const { default: selectCard } = await import(
+        "/src/service/duel/selectCard.ts"
+      );
+      const { getUIContainer } = await import("/src/container/compat.ts");
+      const { ygopro } = await import("/src/api/index.ts");
+      const { matStore } = await import("/src/stores/index.ts");
+      matStore.hint.esSelectHint = "请选择要加入手卡的卡";
+      void selectCard(getUIContainer(), {
+        cancelable: true,
+        min: 1,
+        max: 1,
+        cards: Array.from({ length: 8 }, (_, response) => ({
+          code: 1000001 + response,
+          response,
+          location: new ygopro.CardLocation({
+            zone: ygopro.CardZone.DECK,
+            controller: 0,
+            sequence: response,
+          }),
+        })),
+      });
+    });
+    const dialog = page.getByRole("dialog").filter({
+      has: page.getByTestId("duel-select-cards-modal"),
+    });
+    await expect(dialog.locator(".neos-modal-title")).toContainText(
+      "请选择要加入手卡的卡",
+    );
+    const row = dialog.getByTestId("field-selection-choices");
+    const options = dialog.getByTestId("duel-select-card-option");
+    const track = dialog.getByTestId("field-selection-scroll-track");
+    const progress = dialog.getByTestId("duel-select-card-progress");
+    const submit = dialog.getByTestId("duel-select-card-submit");
+    await expect(options).toHaveCount(8);
+    await expect(options.nth(2)).toBeInViewport({ ratio: 1 });
+    await expect(options.nth(3)).not.toBeInViewport({ ratio: 0.8 });
+    await expect(track).toBeVisible();
+    expect((await track.boundingBox())!.height).toBe(8);
+    const measureHitBand = () =>
+      track.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const x = box.left + box.width / 2;
+        let top = Number.NaN;
+        let bottom = Number.NaN;
+        for (let y = box.top - 10; y <= box.bottom + 10; y += 0.25) {
+          if (document.elementFromPoint(x, y) !== el) continue;
+          if (Number.isNaN(top)) top = y;
+          bottom = y;
+        }
+        return {
+          top,
+          bottom,
+          height: bottom - top + 0.25,
+          boxTop: box.top,
+          boxBottom: box.bottom,
+        };
+      });
+    const initialBand = await measureHitBand();
+    expect(initialBand.height).toBeGreaterThanOrEqual(15.5);
+    expect(initialBand.top).toBeLessThanOrEqual(initialBand.boxTop - 3.5);
+    expect(initialBand.bottom).toBeGreaterThanOrEqual(
+      initialBand.boxBottom + 3.5,
+    );
+    await expect(progress).toHaveText("0 / 1");
+    await expect(submit).toBeDisabled();
+
+    const range = await row.evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(range).toBeGreaterThan(0);
+    const scrollLeft = () => row.evaluate((el) => el.scrollLeft);
+    for (const [width, height] of [
+      [390, 600],
+      [390, 560],
+      [320, 480],
+    ]) {
+      await page.setViewportSize({ width, height });
+      const optionBox = (await options.first().boundingBox())!;
+      const band = await measureHitBand();
+      expect(band.height).toBeGreaterThanOrEqual(15.5);
+      expect(band.top).toBeGreaterThanOrEqual(optionBox.y + optionBox.height);
+      expect(
+        await page.evaluate(
+          ({ x, y }) =>
+            Boolean(
+              document
+                .elementFromPoint(x, y)
+                ?.closest('[data-testid="duel-select-card-option"]'),
+            ),
+          {
+            x: optionBox.x + optionBox.width / 2,
+            y: optionBox.y + optionBox.height - 1,
+          },
+        ),
+      ).toBe(true);
+    }
+    await page.setViewportSize({ width: 390, height: 797 });
+    await expect.poll(scrollLeft).toBe(0);
+    const thumbProgress = () =>
+      track.evaluate((el) => {
+        const thumb = el.firstElementChild!.getBoundingClientRect();
+        const bar = el.getBoundingClientRect();
+        return (thumb.left - bar.left) / (bar.width - thumb.width);
+      });
+
+    const drag = async (direction: 1 | -1) => {
+      const bar = (await track.boundingBox())!;
+      const thumb = (await track.locator(":scope > div").boundingBox())!;
+      const y = bar.y - 3;
+      const startX = thumb.x + thumb.width / 2;
+      const travel = bar.width - thumb.width;
+      await page.mouse.move(startX, y);
+      await page.mouse.down();
+      await page.mouse.move(startX + (direction * travel) / 2, y, {
+        steps: 4,
+      });
+      await expect.poll(thumbProgress).toBeCloseTo(0.5, 1);
+      await page.mouse.move(startX + direction * travel, y, { steps: 4 });
+      await expect.poll(scrollLeft).toBe(direction === 1 ? range : 0);
+      await page.mouse.up();
+    };
+
+    await drag(1);
+    await expect.poll(thumbProgress).toBeCloseTo(1);
+    await expect(options.last()).toBeInViewport({ ratio: 1 });
+    await expect(progress).toHaveText("0 / 1");
+    await expect(
+      dialog.locator(
+        '[data-testid="duel-select-card-option"][aria-pressed="true"]',
+      ),
+    ).toHaveCount(0);
+    await page.screenshot({
+      path: info.outputPath("add-to-hand-scrolled.png"),
+    });
+    await drag(-1);
+    await expect.poll(thumbProgress).toBeCloseTo(0);
+    await expect(options.nth(3)).not.toBeInViewport({ ratio: 0.8 });
+    await drag(1);
+    await expect(options.last()).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => window.__sent.length)).toBe(0);
+
+    await options.last().tap();
+    await expect(progress).toHaveText("1 / 1");
+    await expect(submit).toBeEnabled();
+    await drag(-1);
+    await expect(progress).toHaveText("1 / 1");
+    await expect(options.last()).toHaveAttribute("aria-pressed", "true");
+    await drag(1);
+    await expect(options.last()).toBeInViewport({ ratio: 1 });
+    await submit.tap();
+    expect(await page.evaluate(() => window.__sent.length)).toBe(1);
+    expect(await page.evaluate(() => window.__sent[0].slice(3))).toEqual([
+      1, 7,
+    ]);
   });
 });

@@ -1,12 +1,11 @@
-import { ArrowRightOutlined, LoadingOutlined } from "@ant-design/icons";
+import { ArrowRightOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import { LoaderFunction, useNavigate } from "react-router-dom";
 import { useSnapshot } from "valtio";
 
-import { getSSOSignInUrl } from "@/api";
 import { useConfig } from "@/config";
 import { AudioActionType, changeScene } from "@/infra/audio";
-import { accountStore, initStore } from "@/stores";
+import { initStore } from "@/stores";
 
 import styles from "./index.module.scss";
 
@@ -19,9 +18,9 @@ export const loader: LoaderFunction = () => {
 
 export const Component: React.FC = () => {
   const { t } = useTranslation("Start");
-  const { user } = useSnapshot(accountStore);
-  const { progress } = useSnapshot(initStore.sqlite);
   const navigate = useNavigate();
+  const { progress } = useSnapshot(initStore.sqlite);
+  const loadingCards = progress > 0 && progress < 1;
 
   return (
     <div className={styles.page}>
@@ -38,28 +37,21 @@ export const Component: React.FC = () => {
           <img
             className={styles.wordmark}
             src={`${assetsPath}/neos-logo.svg`}
-            alt="NEOS"
+            alt={t("Header:Brand")}
           />
           <h1>{t("Title")}</h1>
           <button
             type="button"
             className={styles.enter}
-            disabled={progress !== 1}
-            aria-busy={progress !== 1}
-            onClick={() =>
-              user
-                ? navigate("/match")
-                : location.replace(getSSOSignInUrl(`${location.origin}/match/`))
-            }
+            onClick={() => navigate("/match")}
           >
-            {user ? t("StartGame") : t("LoginToGame")}
-            {progress === 1 ? (
-              <ArrowRightOutlined aria-hidden="true" />
-            ) : (
-              <span className={styles.progress}>
-                <LoadingOutlined aria-hidden="true" />
-                {Math.floor(progress * 100)}%
+            {t("StartGame")}
+            {loadingCards ? (
+              <span className={styles.progress} aria-hidden="true">
+                {Math.max(1, Math.floor(progress * 100))}%
               </span>
+            ) : (
+              <ArrowRightOutlined aria-hidden="true" />
             )}
           </button>
         </div>

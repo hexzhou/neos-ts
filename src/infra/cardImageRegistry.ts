@@ -16,7 +16,7 @@ export type CardImagePriority = "high" | "low";
 
 export const DEFAULT_CARD_IMAGE_REGISTRY_CAPACITY = 360;
 export const DEFAULT_HIGH_IMAGE_CONCURRENCY = 12;
-export const DEFAULT_LOW_IMAGE_CONCURRENCY = 4;
+export const DEFAULT_LOW_IMAGE_CONCURRENCY = 2;
 /** 当高优在途任务达到该阈值时，暂停派发新的低优后台预热请求，全力保障在屏渲染与当前弹窗。 */
 const HIGH_BUSY_YIELD_THRESHOLD = 4;
 
@@ -329,12 +329,28 @@ export class CardImageRegistry {
     };
   }
 
-  /** 只撤销尚未发出的低优任务，在途或已提权的请求继续完成。 */
+  /** 撤销尚未发出的低优任务，并释放已脱离该会话标签的挂起低优请求占用的并发名额。 */
   cancelLowPriorityQueue(sessionTag?: string): void {
     for (let i = this.lowQueue.length - 1; i >= 0; i--) {
       const entry = this.lowQueue[i];
       if (!sessionTag || entry.sessionTag === sessionTag) {
         this.cancelEntry(entry, "低优预热队列已清理");
+      }
+    }
+    if (sessionTag) {
+      for (const entry of this.inFlight.values()) {
+        if (
+          entry.started &&
+          !entry.cancelled &&
+          entry.priority === "low" &&
+          entry.sessionTag === sessionTag
+        ) {
+          entry.sessionTag = undefined;
+          if (entry.countedBucket === "low") {
+            this.activeLowCount = Math.max(0, this.activeLowCount - 1);
+            entry.countedBucket = null;
+          }
+        }
       }
     }
     this.pump();

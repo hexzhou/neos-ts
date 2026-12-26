@@ -3,6 +3,7 @@ import { useSnapshot } from "valtio";
 
 import { ygopro } from "@/api";
 import { cardStore, matStore } from "@/stores";
+import i18next from "@/ui/I18N/resources";
 
 import { directAttackPoint, fieldPoint } from "../fieldGeometry";
 import styles from "./index.module.scss";
@@ -46,7 +47,7 @@ export const AttackDeclaration = () => {
       width="1"
       height="1"
       role="img"
-      aria-label={target ? "攻击目标" : "直接攻击"}
+      aria-label={target ? i18next.t("Duel:Target") : i18next.t("Duel:Direct")}
       data-testid="duel-attack-declaration"
       data-attacker={attacker.uuid}
       data-target={target?.uuid ?? "direct"}
@@ -74,7 +75,7 @@ export const AttackDeclaration = () => {
           textAnchor="middle"
           className={styles.label}
         >
-          直接攻击
+          {i18next.t("Duel:Direct")}
         </text>
       )}
     </svg>

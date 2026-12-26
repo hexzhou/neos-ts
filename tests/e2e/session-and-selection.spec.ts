@@ -14,10 +14,10 @@ import {
   YGOProStocTypeChange,
 } from "ygopro-msg-encode";
 
-import type { Decision } from "../../src/service/duel/agent/session";
 import { buildAttachedRequest } from "../../agent/src/duel/attachedRequest";
-import { prepareMainPhase } from "./helpers/duel-agent";
+import type { Decision } from "../../src/service/duel/agent/session";
 import { expectCardFace } from "./helpers/card-geometry";
+import { prepareMainPhase } from "./helpers/duel-agent";
 import { serverReplayPayload } from "./helpers/serverReplay";
 
 let database: Buffer;
@@ -50,29 +50,32 @@ async function resources(page: Page) {
     route.fulfill({ json: [] }),
   );
 }
-async function setup(page: Page) {
+async function setup(page: Page, source = "custom") {
   await resources(page);
   await page.goto("/match");
   await expect(page.getByTestId("match-deck-select")).toBeVisible();
-  await page.evaluate(async () => {
+  await page.evaluate(async (source) => {
     const { initializeApp } = await import("/src/ui/Layout/utils.ts");
     await initializeApp();
     const { initUIContainer } = await import("/src/container/compat.ts");
     const { matStore } = await import("/src/stores/index.ts");
     window.__sent = [];
-    initUIContainer({
-      isClosed: () => false,
-      close: () => {},
-      ws: {
-        readyState: WebSocket.OPEN,
-        send: (data: Uint8Array) => window.__sent.push([...data]),
+    initUIContainer(
+      {
+        isClosed: () => false,
+        close: () => {},
+        ws: {
+          readyState: WebSocket.OPEN,
+          send: (data: Uint8Array) => window.__sent.push([...data]),
+        },
       },
-    });
+      source,
+    );
     matStore.selfType = 1;
     matStore.currentPlayer = 0;
     history.pushState({}, "", "/duel");
     dispatchEvent(new PopStateEvent("popstate"));
-  });
+  }, source);
   await expect(page.getByTestId("duel-toolbar")).toBeVisible();
   await page.waitForTimeout(1100);
 }
@@ -232,9 +235,7 @@ test("single selection replaces the previous card within and across zones", asyn
   await expect(options.nth(0).locator(".neos-choice")).not.toHaveClass(
     /checked/,
   );
-  await expect(options.nth(1).locator(".neos-choice")).toHaveClass(
-    /checked/,
-  );
+  await expect(options.nth(1).locator(".neos-choice")).toHaveClass(/checked/);
   await expect(
     page.locator('[data-testid="duel-select-card-submit"]:visible'),
   ).toBeEnabled();
@@ -443,7 +444,7 @@ for (const viewport of [
     ).toBeInViewport();
     await expect.poll(distanceFromBottom).toBeLessThanOrEqual(1);
 
-    await drawer.getByRole("button", { name: "Close" }).click();
+    await drawer.getByRole("button", { name: "关闭" }).click();
     await expect(drawer).toBeHidden();
     await page.evaluate(async () => {
       const { getUIContainer } = await import("/src/container/compat.ts");
@@ -612,7 +613,7 @@ test("right drawers leave the toolbar visible and clickable after resizing", asy
     await page.getByTestId("duel-surrender").click();
     await expect(page.getByTestId("duel-surrender-confirm")).toBeVisible();
     await page.keyboard.press("Escape");
-    await drawer.getByRole("button", { name: "Close" }).click();
+    await drawer.getByRole("button", { name: "关闭" }).click();
   }
   await page.evaluate(async () => {
     const { displayActionHistory } = await import(
@@ -773,7 +774,9 @@ test("connection timeout and retry, background return and server disconnect have
   );
   await page.screenshot({ path: info.outputPath("connecting.png") });
   await page.clock.fastForward(15_001);
-  await expect(page.getByTestId("connection-status")).toContainText("O tempo limite da conexão foi atingido");
+  await expect(page.getByTestId("connection-status")).toContainText(
+    "O tempo limite da conexão foi atingido",
+  );
   await page.screenshot({ path: info.outputPath("timeout.png") });
   await page.evaluate(() => {
     void window.__connect();
@@ -834,7 +837,7 @@ test("connection timeout and retry, background return and server disconnect have
     })
     .toBe(true);
   await notification.hover();
-  const closeChat = notification.getByLabel("Close", { exact: true });
+  const closeChat = notification.getByLabel("Fechar", { exact: true });
   await expect(closeChat).toBeInViewport({ ratio: 1 });
   await expect(closeChat).toHaveCSS("height", "44px");
   await page.screenshot({ path: info.outputPath("chat-phone.png") });
@@ -863,8 +866,12 @@ test("connection timeout and retry, background return and server disconnect have
     "data-phase",
     "disconnected",
   );
-  await expect(status).toContainText("A conexão foi interrompida. Não é mais possível enviar ações neste duelo.");
-  await expect(page.getByRole("button", { name: "Voltar ao lobby" })).toBeVisible();
+  await expect(status).toContainText(
+    "A conexão foi interrompida. Não é mais possível enviar ações neste duelo.",
+  );
+  await expect(
+    page.getByRole("button", { name: "Voltar ao lobby" }),
+  ).toBeVisible();
   await expect(
     page.getByText("断线前的选择", { exact: true }),
   ).not.toBeVisible();
@@ -892,7 +899,7 @@ test("duel feedback remains readable and closable over the board", async ({
     .filter({ hasText: "欢迎带截图来社区举报" });
   await expect(toast).toHaveCSS("background-color", "rgb(16, 31, 50)");
   await expect(chat).toHaveCSS("background-color", "rgb(16, 31, 50)");
-  await expect(chat.getByText("System", { exact: true })).toBeVisible();
+  await expect(chat.getByText("系统", { exact: true })).toBeVisible();
   await expect(chat.locator(".neos-notification-notice-message")).toHaveCSS(
     "background-color",
     "rgb(25, 51, 76)",
@@ -903,7 +910,7 @@ test("duel feedback remains readable and closable over the board", async ({
     animations: "disabled",
   });
   await chat.screenshot({ path: info.outputPath("system-chat.png") });
-  const close = chat.getByLabel("Close", { exact: true });
+  const close = chat.getByLabel("关闭", { exact: true });
   await close.focus();
   await close.press("Enter");
   await expect(chat).toBeHidden();
@@ -914,7 +921,7 @@ test("duel feedback remains readable and closable over the board", async ({
   });
   const error = page
     .getByRole("alert")
-    .filter({ hasText: "Unimplemented message" });
+    .filter({ hasText: "暂不支持的决斗消息（编号 254）" });
   await expect(error).toHaveCSS("background-color", "rgb(66, 38, 50)");
   await page.screenshot({ path: info.outputPath("duel-error.png") });
   await error.getByRole("button").click();
@@ -1218,8 +1225,12 @@ test("spectators exit locally without sending a surrender packet", async ({
     roomStore.selfType = 100;
   });
   await page.getByRole("button", { name: "Histórico de ações" }).click();
-  await expect(page.getByTestId("duel-history-drawer")).toContainText("Histórico de ações");
-  await expect(page.getByTestId("duel-leave")).toHaveText("Sair do modo espectador");
+  await expect(page.getByTestId("duel-history-drawer")).toContainText(
+    "Histórico de ações",
+  );
+  await expect(page.getByTestId("duel-leave")).toHaveText(
+    "Sair do modo espectador",
+  );
   await expect(page.getByTestId("duel-surrender")).toHaveCount(0);
   await page.getByTestId("duel-leave").click();
   await expect(page.getByTestId("match-deck-select")).toBeVisible();
@@ -1324,7 +1335,9 @@ test("server close preserves the result and a downloadable replay after returnin
   for await (const chunk of stream!) chunks.push(chunk);
   expect([...Buffer.concat(chunks)]).toEqual([5, 2, 0, 0, 0, 0, 0]);
   await expect(page.getByTestId("match-deck-select")).toBeVisible();
-  await expect(page.getByTestId("save-replay")).toHaveText("Salvar replay do último duelo");
+  await expect(page.getByTestId("save-replay")).toHaveText(
+    "Salvar replay do último duelo",
+  );
   const secondDownload = page.waitForEvent("download");
   await page.getByTestId("save-replay").click();
   expect((await secondDownload).suggestedFilename()).toBe(
@@ -1966,7 +1979,9 @@ test("spectator names stay with their decks when first turn changes seats", asyn
         .filter({ hasText: name })
         .getAttribute("data-player");
       await expect(
-        page.locator(`[data-testid="duel-player-life-value"][data-player="${side}"]`),
+        page.locator(
+          `[data-testid="duel-player-life-value"][data-player="${side}"]`,
+        ),
       ).toHaveText(String(life));
       const decks = page.locator(
         `[data-player="${side}"] [data-testid="duel-zone-count"]:is([data-zone="DECK"], [data-zone="EXTRA"])`,
@@ -2020,7 +2035,6 @@ test("spectator life bars show both seats and keep player names in participant v
 
   // 名称晚于观战身份到达时，也应更新对应席位。
   await page.evaluate(async () => {
-    const { ygopro } = await import("/src/api/index.ts");
     const { getUIContainer } = await import("/src/container/compat.ts");
     const { default: enter } = await import(
       "/src/service/room/hsPlayerEnter.ts"
@@ -2040,7 +2054,6 @@ test("spectator life bars show both seats and keep player names in participant v
 
   // 名称消息也必须分别更新两位玩家，避免覆盖同一个席位。
   await page.evaluate(async () => {
-    const { ygopro } = await import("/src/api/index.ts");
     const { getUIContainer } = await import("/src/container/compat.ts");
     const { default: names } = await import("/src/service/duel/sibylName.ts");
     names(getUIContainer(), {
@@ -2145,6 +2158,8 @@ test("effect confirmation is translucent and movable with quoted card names", as
 }, info) => {
   await setup(page);
   for (const description of [0, 221, 222]) {
+    if (description === 222)
+      await page.setViewportSize({ width: 3072, height: 1728 });
     await page.evaluate(async (description) => {
       const { default: selectEffectYn } = await import(
         "/src/service/duel/selectEffectYn.ts"
@@ -2162,7 +2177,7 @@ test("effect confirmation is translucent and movable with quoted card names", as
         effect_description: description,
         location: new ygopro.CardLocation({
           controller: 0,
-          zone: 4,
+          zone: ygopro.CardZone.MZONE,
           sequence: 0,
         }),
       });
@@ -2191,7 +2206,7 @@ test("effect confirmation is translucent and movable with quoted card names", as
     await handle.press("ArrowRight");
     await expect
       .poll(async () => (await surface.boundingBox())!.x - before.x)
-      .toBeGreaterThan(10);
+      .toBeCloseTo(16, 0);
     if (description === 0)
       await page.screenshot({
         path: info.outputPath("effect-confirmation.png"),
@@ -2398,11 +2413,16 @@ test("card-name formatting covers effect descriptions and hints without nesting 
   });
 });
 
-test("a touch swipe reads a long question without moving the window", async ({page, context}) => {
-  await page.setViewportSize({width: 390, height: 844});
+test("a touch swipe reads a long question without moving the window", async ({
+  page,
+  context,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   await setup(page);
   await page.evaluate(async () => {
-    const { displayYesNoModal } = await import("/src/ui/Duel/Message/YesNoModal/index.tsx");
+    const { displayYesNoModal } = await import(
+      "/src/ui/Duel/Message/YesNoModal/index.tsx"
+    );
     void displayYesNoModal("请核对以下效果条件。".repeat(100) + "是否发动？");
   });
   const prompt = page.getByTestId("duel-selection-prompt");
@@ -2412,19 +2432,31 @@ test("a touch swipe reads a long question without moving the window", async ({pa
   const start = (await surface.boundingBox())!;
   const box = (await prompt.boundingBox())!;
   const touch = await context.newCDPSession(page);
-  const dispatch = (type: "touchStart"|"touchMove"|"touchEnd", x: number, y: number) =>
-    touch.send("Input.dispatchTouchEvent", {type, touchPoints: type === "touchEnd" ? [] : [{x,y}]});
-  const swipe = async (x:number, y:number, dy:number) => {
+  const dispatch = (
+    type: "touchStart" | "touchMove" | "touchEnd",
+    x: number,
+    y: number,
+  ) =>
+    touch.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: type === "touchEnd" ? [] : [{ x, y }],
+    });
+  const swipe = async (x: number, y: number, dy: number) => {
     await dispatch("touchStart", x, y);
-    for (let step=1; step<=6; step++) await dispatch("touchMove", x, y + dy*step/6);
+    for (let step = 1; step <= 6; step++)
+      await dispatch("touchMove", x, y + (dy * step) / 6);
     await dispatch("touchEnd", x, y + dy);
   };
-  await swipe(box.x + box.width/2, box.y + box.height - 10, 20 - box.height);
-  await expect.poll(() => prompt.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  await swipe(box.x + box.width / 2, box.y + box.height - 10, 20 - box.height);
+  await expect
+    .poll(() => prompt.evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(0);
   expect((await surface.boundingBox())!.y).toBeCloseTo(start.y, 0);
   const grip = (await surface.locator("[data-drag-grip]").boundingBox())!;
-  await swipe(grip.x+grip.width/2, grip.y+grip.height/2, 34);
-  await expect.poll(async () => (await surface.boundingBox())!.y).toBeGreaterThan(start.y+20);
+  await swipe(grip.x + grip.width / 2, grip.y + grip.height / 2, 34);
+  await expect
+    .poll(async () => (await surface.boundingBox())!.y)
+    .toBeGreaterThan(start.y + 20);
   await page.getByTestId("duel-yesno-yes").click();
   await expect(surface).toBeHidden();
 });
@@ -2536,6 +2568,62 @@ async function standaloneDuel(page: Page) {
     "8000",
   );
   return packet;
+}
+
+for (const failure of ["timeout", "wrong seat"]) {
+  test(`foreground resume requires a click and returns to the lobby after ${failure}`, async ({
+    page,
+    context,
+  }) => {
+    await standaloneDuel(page);
+    await page.clock.install();
+    const banner = page.getByTestId("connection-status");
+    const resume = banner.getByRole("button", { name: "恢复原对局" });
+    await context.setOffline(true);
+    await page.evaluate(() => {
+      window.__old = window.__socket;
+      window.__socket.onerror(new Event("error"));
+    });
+    await expect(page.getByTestId("session-unavailable")).toBeVisible();
+    await expect(resume).toBeHidden();
+    await context.setOffline(false);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(resume).toBeVisible();
+    expect(await page.evaluate(() => window.__sent)).toEqual([]);
+    await resume.click();
+    await expect(banner).toHaveAttribute("data-phase", "resuming");
+    await page.evaluate(() => {
+      window.__old.onerror(new Event("error"));
+      window.dispatchEvent(new Event("online"));
+    });
+    await expect(banner).toHaveAttribute("data-phase", "resuming");
+    if (failure === "timeout") await page.clock.fastForward(20_001);
+    else {
+      await page.evaluate(
+        (bytes) => {
+          window.__socket.onmessage(
+            new MessageEvent("message", {
+              data: Uint8Array.from(bytes).buffer,
+            }),
+          );
+        },
+        [
+          ...new YGOProStocTypeChange()
+            .fromPartial({ type: 1 })
+            .toFullPayload(),
+        ],
+      );
+    }
+    await expect(banner).toContainText("无法恢复原对局");
+    await expect(resume).toBeHidden();
+    await expect(page.getByTestId("session-unavailable")).toBeVisible();
+    expect(
+      await page.evaluate(() => window.__sent.map((bytes) => bytes[2])),
+    ).toEqual([16, 18]);
+    await banner.getByRole("button", { name: "返回大厅" }).click();
+    await expect(page).toHaveURL(/\/match/);
+    await expect(banner).toBeHidden();
+  });
 }
 
 for (const event of ["close", "error"]) {
@@ -2837,13 +2925,15 @@ for (const kind of ["time limit", "reset time"]) {
 
 const stopButton = (page: Page) => page.getByTestId("agent-stop");
 const active = (page: Page) => expect(stopButton(page)).toBeVisible();
-const stopped = (page: Page) => expect(stopButton(page)).toHaveCount(0, {timeout: 6000});
+const stopped = (page: Page) =>
+  expect(stopButton(page)).toHaveCount(0, { timeout: 6000 });
 const exposed = (page: Page) => page.evaluate(() => !!window.neosDuelAgent);
-const observe = (page: Page) => page.evaluate(() => window.neosDuelAgent.observe());
+const observe = (page: Page) =>
+  page.evaluate(() => window.neosDuelAgent.observe());
 const idle = (page: Page) => page.evaluate(() => window.__idle());
 
 async function setupBridge(page: Page) {
-  await setup(page);
+  await setup(page, "practice");
   await page.evaluate(prepareMainPhase);
   await idle(page);
   expect(await exposed(page)).toBe(true);
@@ -2894,37 +2984,55 @@ bridgeTest("direct calls across evaluations", async (page) => {
         window.neosDuelAgent.act(a),
         window.__sent.length,
       ],
-      { requestId: first.requestId, revision: first.revision, actionId: first.actions[0].id },
+      {
+        requestId: first.requestId,
+        revision: first.revision,
+        actionId: first.actions[0].id,
+      },
     ),
   ).toEqual([null, null, null, "rejected", 1]);
   await stopped(page);
 });
 
 bridgeTest("live names, stats and Link cards", async (page) => {
-  const [original, changed, renamed, special] = await page.evaluate(async () => {
-    const { cardStore } = window.__stores;
-    const { TYPE_MONSTER, TYPE_LINK } = await import("/src/common.ts");
-    const { default: update } = await import("/src/service/duel/updateData.ts");
-    const { MZONE } = window.__protocol.CardZone;
-    const { IdleType } = window.__protocol.StocGameMessage.MsgSelectIdleCmd.IdleCmd;
-    cardStore.inner = [TYPE_MONSTER, TYPE_MONSTER | TYPE_LINK].map((type, sequence) => ({
-      ...window.__card(MZONE, sequence, 1000002),
-      meta: { id: 1000002, data: { type, atk: 1000, def: 2, alias: 0 }, text: {name: "original"} },
-    }));
-    const prompt = (type) => window.__command(type, MZONE);
-    await prompt(IdleType.ACTIVATE);
-    const api = window.neosDuelAgent;
-    const original = api.observe();
-    const apply = (values) => update(window.__duel, {
-      player: 0, zone: MZONE, actions: [{location: {sequence: 0}, ...values}],
-    });
-    await apply({attack: 2400, defense: 1900});
-    const changed = api.observe();
-    await apply({alias: 1000001});
-    const renamed = api.observe();
-    await prompt(IdleType.SPSUMMON);
-    return [original, changed, renamed, api.observe().actions[0].description];
-  });
+  const [original, changed, renamed, special] = await page.evaluate(
+    async () => {
+      const { cardStore } = window.__stores;
+      const { TYPE_MONSTER, TYPE_LINK } = await import("/src/common.ts");
+      const { default: update } = await import(
+        "/src/service/duel/updateData.ts"
+      );
+      const { MZONE } = window.__protocol.CardZone;
+      const { IdleType } =
+        window.__protocol.StocGameMessage.MsgSelectIdleCmd.IdleCmd;
+      cardStore.inner = [TYPE_MONSTER, TYPE_MONSTER | TYPE_LINK].map(
+        (type, sequence) => ({
+          ...window.__card(MZONE, sequence, 1000002),
+          meta: {
+            id: 1000002,
+            data: { type, atk: 1000, def: 2, alias: 0 },
+            text: { name: "original" },
+          },
+        }),
+      );
+      const prompt = (type) => window.__command(type, MZONE);
+      await prompt(IdleType.ACTIVATE);
+      const api = window.neosDuelAgent;
+      const original = api.observe();
+      const apply = (values) =>
+        update(window.__duel, {
+          player: 0,
+          zone: MZONE,
+          actions: [{ location: { sequence: 0 }, ...values }],
+        });
+      await apply({ attack: 2400, defense: 1900 });
+      const changed = api.observe();
+      await apply({ alias: 1000001 });
+      const renamed = api.observe();
+      await prompt(IdleType.SPSUMMON);
+      return [original, changed, renamed, api.observe().actions[0].description];
+    },
+  );
   expect(original.cards[1].attack).toBe(1000);
   expect(original.cards[1]).not.toHaveProperty("defense");
   expect(changed.cards[0]).toMatchObject({ attack: 2400, defense: 1900 });
@@ -2947,11 +3055,14 @@ bridgeTest("shuffle retires identical cards", async (page) => {
     const read = () => window.neosDuelAgent.observe().cards;
     const before = read();
     await window.__game("shuffle_hand_extra", {
-      player: 0, zone: HAND, cards: [1000002, 1000001, 1000001],
+      player: 0,
+      zone: HAND,
+      cards: [1000002, 1000001, 1000001],
     });
     const after = read();
     Object.assign(cardStore.inner[2].location, {
-      zone: MZONE, position: window.__protocol.CardPosition.FACEUP_ATTACK,
+      zone: MZONE,
+      position: window.__protocol.CardPosition.FACEUP_ATTACK,
     });
     return { before, after, moved: read() };
   });
@@ -3007,8 +3118,11 @@ bridgeTest("exclusive access and stale prompts", async (page) => {
 
 bridgeTest("exclude mobile and non-Chrome", async (page) => {
   for (const userAgent of ["Chrome/150 Mobile", "Mozilla/5.0 Safari/605"]) {
-    await page.evaluate(value => {
-      Object.defineProperty(navigator, "userAgent", { configurable: true, value });
+    await page.evaluate((value) => {
+      Object.defineProperty(navigator, "userAgent", {
+        configurable: true,
+        value,
+      });
     }, userAgent);
     await idle(page);
     expect(await exposed(page)).toBe(false);
@@ -3021,14 +3135,14 @@ bridgeTest("reject ineligible or busy players", async (page) => {
       const { replayStore, roomStore, matStore } = window.__stores;
       replayStore.isReplay = reason === "replay";
       matStore.selfType = reason === "observer" ? 3 : 1;
-      roomStore.requestedAI = reason !== "room";
+      roomStore.mode = reason === "room" ? 1 : 0;
       await window.__idle();
     }, reason);
     expect(await exposed(page)).toBe(false);
   }
   const duplicate = await page.evaluate(async () => {
     const { roomStore } = window.__stores;
-    roomStore.requestedAI = true;
+    roomStore.mode = 0;
     roomStore.players.push({ name: "other", isMe: true, state: 1 });
     await window.__idle();
     const duplicate = !!window.neosDuelAgent;
@@ -3100,7 +3214,10 @@ bridgeTest("switching to a terminal keeps control", async (page) => {
 
 async function rejected(page: Page, sent = 0) {
   await stopped(page);
-  const late = await page.evaluate(() => [window.__late(), window.__sent.length]);
+  const late = await page.evaluate(() => [
+    window.__late(),
+    window.__sent.length,
+  ]);
   expect(late).toEqual(["rejected", sent]);
 }
 
@@ -3114,12 +3231,10 @@ bridgeTest("late answers after takeover or reset", async (page) => {
   await page.getByTestId("duel-phase-main1").click();
   await attach(page);
   await idle(page);
-  expect(await page.evaluate(()=>window.__late())).toBe("rejected");
+  expect(await page.evaluate(() => window.__late())).toBe("rejected");
   await active(page);
   await page.evaluate(async () => {
-    const { connectionStore } = await import(
-      "/src/stores/connectionStore.ts"
-    );
+    const { connectionStore } = await import("/src/stores/connectionStore.ts");
     connectionStore.set("resuming");
     connectionStore.generation++;
     connectionStore.set("connected");
@@ -3129,9 +3244,13 @@ bridgeTest("late answers after takeover or reset", async (page) => {
   await idle(page);
   await attach(page);
   await page.evaluate(() =>
-    window.__game("select_battle_cmd", { player: 0, battle_cmds: [], enable_ep: true }),
+    window.__game("select_battle_cmd", {
+      player: 0,
+      battle_cmds: [],
+      enable_ep: true,
+    }),
   );
-  expect(await page.evaluate(()=>window.__late())).toBe("rejected");
+  expect(await page.evaluate(() => window.__late())).toBe("rejected");
   await active(page);
 });
 
@@ -3148,11 +3267,14 @@ bridgeTest("manual input retires pending choices", async (page) => {
 });
 
 function setClock(page: Page, limit: number, player = 0, seconds = limit) {
-  return page.evaluate(([limit, player, seconds]) => {
-    const { roomStore, matStore } = window.__stores;
-    roomStore.timeLimit = limit;
-    matStore.timeLimits.set(player, seconds);
-  }, [limit, player, seconds]);
+  return page.evaluate(
+    ([limit, player, seconds]) => {
+      const { roomStore, matStore } = window.__stores;
+      roomStore.timeLimit = limit;
+      matStore.timeLimits.set(player, seconds);
+    },
+    [limit, player, seconds],
+  );
 }
 
 bridgeTest("read once with no running clock", async (page) => {
@@ -3179,11 +3301,11 @@ bridgeTest("read once with no running clock", async (page) => {
 
 bridgeTest("the server clock alone does not revoke control", async (page) => {
   await attach(page);
-  for(const player of [0,1]) {
-    await setClock(page,120,player,1);
+  for (const player of [0, 1]) {
+    await setClock(page, 120, player, 1);
     await active(page);
   }
-  await setClock(page,120,0,0);
+  await setClock(page, 120, 0, 0);
   await active(page);
   await page.keyboard.press("Escape");
   await rejected(page);
@@ -3239,46 +3361,72 @@ bridgeTest("roll back only the failed placement", async (page) => {
         placeStore.of(container.context, places[i])?.interactivity,
       );
     const pick = (i) => [
-      choose(i), window.__sent.length, placeStore.selectPlaceResponses.map(p => p.sequence),
+      choose(i),
+      window.__sent.length,
+      placeStore.selectPlaceResponses.map((p) => p.sequence),
     ];
     const first = pick(0);
-    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      value: false,
+    });
     const failed = pick(1);
     Reflect.deleteProperty(navigator, "onLine");
     return [first, failed, pick(2)];
   });
-  expect(result).toEqual([[true, 0, [0]], [false, 0, [0]], [true, 1, []]]);
+  expect(result).toEqual([
+    [true, 0, [0]],
+    [false, 0, [0]],
+    [true, 1, []],
+  ]);
 });
 
 for (const player of [0, 1]) {
   bridgeTest("hand disclosures for seat " + player, async (page) => {
     const { shown, hidden, returned } = await page.evaluate(async (player) => {
       const { cardStore, matStore } = window.__stores;
-      const { default: confirm } = await import("/src/service/duel/confirmCards.ts");
-      const { settingStore } = await import("/src/stores/settingStore/index.ts");
+      const { default: confirm } = await import(
+        "/src/service/duel/confirmCards.ts"
+      );
+      const { settingStore } = await import(
+        "/src/stores/settingStore/index.ts"
+      );
       settingStore.animation.enabled = false;
       window.__perspective(player);
       const { HAND, DECK } = window.__protocol.CardZone;
       const controller = 1 - player;
       const { default: draw } = await import("/src/service/duel/draw.ts");
-      const { default: update } = await import("/src/service/duel/updateData.ts");
-      cardStore.inner = [window.__card(HAND, 0, 0, controller), window.__card(DECK, 0, 98765432, controller)];
-      const { replayPresentation } = await import("/src/infra/replayPresentation.ts");
+      const { default: update } = await import(
+        "/src/service/duel/updateData.ts"
+      );
+      cardStore.inner = [
+        window.__card(HAND, 0, 0, controller),
+        window.__card(DECK, 0, 98765432, controller),
+      ];
+      const { replayPresentation } = await import(
+        "/src/infra/replayPresentation.ts"
+      );
       matStore.deckReserved = true;
       replayPresentation.seeking = true;
-      await draw(window.__duel, {player: controller, cards: [0]});
+      await draw(window.__duel, { player: controller, cards: [0] });
       replayPresentation.seeking = false;
       await window.__idle(player);
       const api = window.neosDuelAgent;
-      const reveal = () => confirm(window.__duel, {
-        cards: [{ controller, location: HAND, sequence: 0, code: 1000001 }],
-      });
+      const reveal = () =>
+        confirm(window.__duel, {
+          cards: [{ controller, location: HAND, sequence: 0, code: 1000001 }],
+        });
       await reveal();
       const card = cardStore.inner[0];
-      matStore.chainCards = [{ controller, cardUuid: card.uuid, solved: false }];
-      const clear = (clear) => update(window.__duel, {
-        player: controller, zone: HAND, actions: [{clear, code: 0, location: {sequence: 0}}],
-      });
+      matStore.chainCards = [
+        { controller, cardUuid: card.uuid, solved: false },
+      ];
+      const clear = (clear) =>
+        update(window.__duel, {
+          player: controller,
+          zone: HAND,
+          actions: [{ clear, code: 0, location: { sequence: 0 } }],
+        });
       await clear(true);
       const shown = api.observe();
       card.location.zone = DECK;
@@ -3287,8 +3435,12 @@ for (const player of [0, 1]) {
       await clear(false);
       if (api.observe().cards.length) throw Error("explicit hide ignored");
       await reveal();
-      await window.__game("shuffle_hand_extra", { player: controller, zone: HAND, cards: [0, 0] });
-      return {shown, hidden: api.observe(), returned};
+      await window.__game("shuffle_hand_extra", {
+        player: controller,
+        zone: HAND,
+        cards: [0, 0],
+      });
+      return { shown, hidden: api.observe(), returned };
     }, player);
     expect(shown.counts.opponent.hand).toBe(2);
     expect(shown.cards).toHaveLength(1);
@@ -3296,7 +3448,9 @@ for (const player of [0, 1]) {
     expect(shown.chains[0].cardId).toBe(shown.cards[0].id);
     expect(returned.cards[0].id).not.toBe(shown.cards[0].id);
     expect(hidden.cards).toEqual([]);
-    expect(JSON.stringify(buildAttachedRequest(hidden))).not.toMatch(/98765432|1000001/);
+    expect(JSON.stringify(buildAttachedRequest(hidden))).not.toMatch(
+      /98765432|1000001/,
+    );
   });
 
   bridgeTest("public Xyz materials for seat " + player, async (page) => {
@@ -3307,7 +3461,11 @@ for (const player of [0, 1]) {
       cardStore.inner = [33, 55, 0].map((code, i) => {
         const card = window.__card(CardZone.MZONE, 2, code, player);
         card.uuid += i;
-        if (i) Object.assign(card.location, { is_overlay: true, overlay_sequence: i - 1 });
+        if (i)
+          Object.assign(card.location, {
+            is_overlay: true,
+            overlay_sequence: i - 1,
+          });
         return card;
       });
       await window.__idle(player);
@@ -3318,7 +3476,7 @@ for (const player of [0, 1]) {
       const hidden = read();
       host.position = CardPosition.FACEUP_ATTACK;
       cardStore.inner.pop();
-      for (const card of cardStore.inner) card.location.controller = 1-player;
+      for (const card of cardStore.inner) card.location.controller = 1 - player;
       return [visible, hidden, read()];
     }, player);
     expect(buildAttachedRequest(visible).gameState.cards).toMatchObject([
@@ -3333,31 +3491,49 @@ for (const player of [0, 1]) {
   });
 
   bridgeTest("grave restriction for seat " + player, async (page) => {
-    const { visible, blocked, restored, late } = await page.evaluate(async (player) => {
-      const { cardStore, matStore } = window.__stores;
-      const { default: event } = await import("/src/service/duel/duelEvent.ts");
-      const hint = (type) => event(window.__duel, {
-        kind: "player-hint", player, type, value: 38723936,
-      });
-      window.__perspective(player);
-      const card = window.__card(window.__protocol.CardZone.GRAVE, 0, 98765432, player);
-      card.meta.text = { name: "secret name", desc: "secret text" };
-      cardStore.inner = [card];
-      matStore.chainCards = [{ controller: player, cardUuid: card.uuid, solved: false }];
-      await window.__idle(player);
-      const api = window.neosDuelAgent;
-      const visible = api.observe();
-      await hint(6);
-      const blocked = api.observe();
-      await hint(7);
-      const restored = api.observe();
-      const late = api.act({ ...visible, actionId: visible.actions[0].id });
-      return { visible, blocked, restored, late };
-    }, player);
+    const { visible, blocked, restored, late } = await page.evaluate(
+      async (player) => {
+        const { cardStore, matStore } = window.__stores;
+        const { default: event } = await import(
+          "/src/service/duel/duelEvent.ts"
+        );
+        const hint = (type) =>
+          event(window.__duel, {
+            kind: "player-hint",
+            player,
+            type,
+            value: 38723936,
+          });
+        window.__perspective(player);
+        const card = window.__card(
+          window.__protocol.CardZone.GRAVE,
+          0,
+          98765432,
+          player,
+        );
+        card.meta.text = { name: "secret name", desc: "secret text" };
+        cardStore.inner = [card];
+        matStore.chainCards = [
+          { controller: player, cardUuid: card.uuid, solved: false },
+        ];
+        await window.__idle(player);
+        const api = window.neosDuelAgent;
+        const visible = api.observe();
+        await hint(6);
+        const blocked = api.observe();
+        await hint(7);
+        const restored = api.observe();
+        const late = api.act({ ...visible, actionId: visible.actions[0].id });
+        return { visible, blocked, restored, late };
+      },
+      player,
+    );
     expect(visible.cards[0].code).toBe(98765432);
     expect(blocked.cards).toEqual([]);
     expect(blocked.chains[0].cardId).toBeUndefined();
-    expect(JSON.stringify(buildAttachedRequest(blocked))).not.toMatch(/98765432|secret/);
+    expect(JSON.stringify(buildAttachedRequest(blocked))).not.toMatch(
+      /98765432|secret/,
+    );
     expect(blocked.revision).toBeGreaterThan(visible.revision);
     expect(restored.cards[0].id).not.toBe(visible.cards[0].id);
     expect(late).toBe("rejected");
@@ -3381,7 +3557,12 @@ bridgeTest("redact all paths to the model", async (page) => {
     historyStore.historys = [
       { card: 98765432, opponent: true, operation: 9, text: "secret history" },
     ];
-    await window.__command(6, SZONE, { effect_description: 98765432, response: 123456789 }, true);
+    await window.__command(
+      6,
+      SZONE,
+      { effect_description: 98765432, response: 123456789 },
+      true,
+    );
     const api = window.neosDuelAgent.attach("play");
     const state = api.observe();
     api.stop();
@@ -3389,9 +3570,7 @@ bridgeTest("redact all paths to the model", async (page) => {
   });
   expect(state.counts.opponent).toMatchObject({ hand: 1, deck: 1 });
   expect(state.cards).toHaveLength(2);
-  expect(state.actions[0].description).toBe(
-    "ACTIVATE set card self SZONE[0]",
-  );
+  expect(state.actions[0].description).toBe("ACTIVATE set card self SZONE[0]");
   expect(
     JSON.stringify([state, buildAttachedRequest(state), state.actions]),
   ).not.toMatch(/secret|98765432|123456789|response|uuid|local|http/i);
@@ -3446,7 +3625,12 @@ async function fullGame(page: Page) {
         event.stage !== (sends ? "submit" : "edit") ||
         extra.length
       )
-        throw Error("Wrong attribution for " + prefix + ": " + JSON.stringify([event, ...extra]));
+        throw Error(
+          "Wrong attribution for " +
+            prefix +
+            ": " +
+            JSON.stringify([event, ...extra]),
+        );
       log.push([decision.prompt, prefix]);
     };
     window.__play = { ask, act, next, api, log };
@@ -3546,7 +3730,7 @@ bridgeTest(
   async (page) => {
     await fullGame(page);
     const result = await page.evaluate(async () => {
-      const { ask, act, next, api, log } = window.__play;
+      const { ask, act, next, log } = window.__play;
       const { cardStore } = window.__stores;
       const { MZONE } = window.__protocol.CardZone;
       const code = 1000001;
@@ -3902,7 +4086,7 @@ for (const [packet, practice, phase] of [
     page,
   }) => {
     await setup(page);
-    await page.evaluate(async () => {
+    await page.evaluate(async (practice) => {
       const { initSocket } = await import("/src/middleware/socket.ts");
       const { initUIContainer } = await import("/src/container/compat.ts");
       const Socket = window.WebSocket;
@@ -3930,14 +4114,14 @@ for (const [packet, practice, phase] of [
               interrupted: false,
             },
           }),
+          practice ? "practice" : "custom",
         );
       } finally {
         window.WebSocket = Socket;
       }
-    });
+    }, practice);
     await page.evaluate(prepareMainPhase);
-    await page.evaluate(async (practice) => {
-      window.__duel.context.roomStore.requestedAI = practice;
+    await page.evaluate(async () => {
       const { pollSocketLooper } = await import("/src/service/executor.ts");
       const { YgoProPacket } = await import(
         "/src/api/ocgcore/ocgAdapter/packet.ts"
@@ -3959,7 +4143,7 @@ for (const [packet, practice, phase] of [
           ? receive(STOC_GAME_MSG, MSG_WIN, 1, 1)
           : receive(STOC_DUEL_END);
       receive(STOC_GAME_MSG, 13, 0, 187, 4, 0, 0);
-    }, practice);
+    });
     await expect(page.getByTestId("duel-yesno-yes")).toBeVisible();
     if (phase) {
       const result = await page.evaluate(async (packet) => {
@@ -4027,10 +4211,10 @@ bridgeTest(
       const prompt = await page.evaluate(async (prefix) => {
         const { api, act } = window.__play;
         const { cardStore } = window.__stores;
-        const { HAND, GRAVE, DECK } = window.__protocol.CardZone;
+        const { GRAVE, DECK } = window.__protocol.CardZone;
         const chain = ["CHAIN", "PASS"].includes(prefix);
         const card = window.__card(
-          chain ? HAND : prefix === "PICK" ? GRAVE : DECK,
+          chain ? GRAVE : prefix === "PICK" ? GRAVE : DECK,
           0,
           1000001,
         );
@@ -4295,17 +4479,12 @@ for (const kind of ["card", "chain", "toggle"]) {
         selected: [],
       });
       await stopped(page);
-      if (kind === "card") {
-        await page.getByTestId("duel-select-card-option").nth(1).click();
-        await page.getByTestId("duel-select-card-submit").click();
-      } else {
-        await page
-          .locator('[data-testid="duel-card"][data-card-selectable="true"]')
-          .nth(1)
-          .click();
-        if (kind === "chain")
-          await page.getByTestId("field-selection-submit").click();
-      }
+      await page
+        .locator('[data-testid="duel-card"][data-card-selectable="true"]')
+        .nth(1)
+        .click();
+      if (kind !== "toggle")
+        await page.getByTestId("field-selection-submit").click();
       expect(await page.evaluate(() => window.__sent.length)).toBe(1);
       expect(
         await page.evaluate(() =>
@@ -4646,7 +4825,7 @@ bridgeTest(
       onDuelAction((event) => window.__actions.push(event));
       const { cardStore } = window.__stores;
       cardStore.inner = [0, 1].map((i) =>
-        window.__card(window.__protocol.CardZone.HAND, i, 1000001),
+        window.__card(window.__protocol.CardZone.DECK, i, 1000001),
       );
       void window.__game("select_card", {
         player: 0,
@@ -4741,7 +4920,11 @@ for (const kind of ["card", "chain"]) {
             special_count: 0,
           });
         } else {
-          const card = window.__card(window.__protocol.CardZone.HAND, 0, 1000001);
+          const card = window.__card(
+            window.__protocol.CardZone.DECK,
+            0,
+            1000001,
+          );
           cardStore.inner = [card];
           void window.__game("select_card", {
             player: 0,
@@ -4814,21 +4997,27 @@ bridgeTest(
 
 for (const automatic of [false, true]) {
   bridgeTest(
-    `synchronous replacement keeps its own hints after ${automatic ? "automatic" : "manual"} selection`,
+    `synchronous replacement keeps its own hints after ${
+      automatic ? "automatic" : "manual"
+    } selection`,
     async (page) => {
       await page.evaluate(async (automatic) => {
         const { displayOptionModal } = await import(
           "/src/service/duel/decisions.ts"
         );
         const { cardStore, matStore } = window.__stores;
-        const card = window.__card(window.__protocol.CardZone.HAND, 0, 1000001);
+        const card = window.__card(window.__protocol.CardZone.DECK, 0, 1000001);
         cardStore.inner = [card];
         const socket = window.__duel.conn.ws;
         const send = socket.send.bind(socket);
         socket.send = (data) => {
           socket.send = send;
           send(data);
-          void displayOptionModal("replacement", [{ info: "new", response: 2 }], 1);
+          void displayOptionModal(
+            "replacement",
+            [{ info: "new", response: 2 }],
+            1,
+          );
           matStore.hint.esHint = "next";
           matStore.hint.esSelectHint = "new choice";
         };
@@ -4894,7 +5083,7 @@ for (const mode of ["next", "hint", "disconnect"]) {
         const { matStore, cardStore } = window.__stores;
         matStore.hint.esHint = "old title";
         matStore.hint.esSelectHint = "old instructions";
-        const card = window.__card(window.__protocol.CardZone.HAND, 0, 1000001);
+        const card = window.__card(window.__protocol.CardZone.DECK, 0, 1000001);
         cardStore.inner = [card];
         window.__original = window.__game("select_card", {
           player: 0,
@@ -4912,7 +5101,11 @@ for (const mode of ["next", "hint", "disconnect"]) {
         if (mode === "disconnect") resetDuelDialogs(true);
         else await window.__game("wait", {});
         await window.__original;
-        return [matStore.hint.esHint, matStore.hint.esSelectHint, window.__sent];
+        return [
+          matStore.hint.esHint,
+          matStore.hint.esSelectHint,
+          window.__sent,
+        ];
       }, mode);
       expect(state).toEqual([
         mode === "hint" ? "new title" : undefined,
@@ -4931,7 +5124,9 @@ bridgeTest(
         "/src/service/duel/counters.ts"
       );
       const { MZONE, GRAVE } = window.__protocol.CardZone;
-      const cards = [MZONE, GRAVE].map((zone) => window.__card(zone, 0, 1000001));
+      const cards = [MZONE, GRAVE].map((zone) =>
+        window.__card(zone, 0, 1000001),
+      );
       window.__stores.cardStore.inner = cards;
       const options = cards.map(({ code, location }) => ({
         code,
@@ -4952,11 +5147,14 @@ bridgeTest(
     });
     const bar = page.getByTestId("field-counter");
     await expect(bar).toBeVisible();
-    const focused = await bar.getByRole("button").first().evaluate((old) => {
-      const state = window.__replaceCounter();
-      old.click();
-      return state.focused;
-    });
+    const focused = await bar
+      .getByRole("button")
+      .first()
+      .evaluate((old) => {
+        const state = window.__replaceCounter();
+        old.click();
+        return state.focused;
+      });
     expect(focused).toBe(-1);
     await expect(bar.getByRole("button")).toHaveCount(1);
     await page.evaluate(async () => {

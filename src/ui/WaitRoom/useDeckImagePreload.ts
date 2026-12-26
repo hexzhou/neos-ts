@@ -5,7 +5,7 @@ import {
   stopDuelDeckWarmup,
   warmDuelDeckSession,
 } from "@/infra/duelImageWarmup";
-import { getCardResourceLocale } from "@/infra/language";
+import { getCardImageLocale } from "@/infra/language";
 import { type IDeck, replayStore, RoomStage, roomStore } from "@/stores";
 import { connectionStore } from "@/stores/connectionStore";
 
@@ -25,7 +25,7 @@ function subscribe(listener: () => void) {
 }
 
 function preloadLocale() {
-  return network?.saveData ? undefined : getCardResourceLocale();
+  return network?.saveData ? undefined : getCardImageLocale();
 }
 
 export function useDeckImagePreload(

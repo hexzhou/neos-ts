@@ -3,7 +3,6 @@ import {
   ArrowRightOutlined,
   CoffeeOutlined,
   ControlOutlined,
-  EditOutlined,
   EyeOutlined,
   LoadingOutlined,
   PlaySquareOutlined,
@@ -17,7 +16,6 @@ import { LoaderFunction, useNavigate } from "react-router-dom";
 import { useSnapshot } from "valtio";
 
 import {
-  getCardImgUrl,
   getCreateRoomPasswd,
   getJoinRoomPasswd,
   getPrivateRoomID,
@@ -28,17 +26,15 @@ import {
 import { useConfig } from "@/config";
 import { type AIBot, getAIPassword } from "@/config/aiBots";
 import { AudioActionType, changeScene } from "@/infra/audio";
-import {
-  cardImageRegistry,
-  shouldUseAnonymousCrossOrigin,
-} from "@/infra/cardImageRegistry";
-import { accountStore, resetUniverse, roomStore } from "@/stores";
+import { accountStore, initStore, resetUniverse, roomStore } from "@/stores";
 import { connectionStore } from "@/stores/connectionStore";
 import { deckLibraryStore } from "@/stores/deckLibraryStore";
 import { Button, useFeedback } from "@/ui/controls";
 import { DeckLibraryPicker } from "@/ui/Shared/DeckLibraryPicker";
+import { DeckEditButton, DeckShelf } from "@/ui/Shared/DeckShelf";
 import { LobbyDialog } from "@/ui/Shared/LobbyDialog";
 import { SaveReplayButton } from "@/ui/Shared/SaveReplayButton";
+import { useRequireLogin } from "@/ui/Shared/useRequireLogin";
 
 import { Appearance } from "./Appearance";
 import { CustomRoomContent } from "./CustomRoomContent";
@@ -62,8 +58,10 @@ export const loader: LoaderFunction = () => {
 
 export const Component: React.FC = () => {
   const { message } = useFeedback();
-  const { selectedDeck } = useSnapshot(deckLibraryStore);
+  const requireLogin = useRequireLogin();
+  const { selectedEntry } = useSnapshot(deckLibraryStore);
   const { joined } = useSnapshot(roomStore);
+  const { ready, loading } = useSnapshot(initStore);
   const { phase: connectionPhase } = useSnapshot(connectionStore);
   useEffect(() => {
     if (["idle", "error", "disconnected"].includes(connectionPhase)) {
@@ -95,13 +93,13 @@ export const Component: React.FC = () => {
   const { t: privateI18n } = useTranslation("CustomRoomContent");
   const { t: roomI18n } = useTranslation("MatchModal");
 
-  // 匹配
+  // 服务器一旦分配房间就开始等待入场，必须先完成资源初始化。
+  const queueStatus = ready
+    ? undefined
+    : i18n(loading ? "PreparingDuel" : "ReloadResources");
   const onMatch = async (arena: "athletic" | "entertain") => {
-    const user = accountStore.user;
-    if (!user) {
-      message.error(i18n("SignInFirst"));
-      return;
-    }
+    const user = requireLogin("Matchmaking");
+    if (!user) return;
 
     try {
       arena === "athletic"
@@ -114,6 +112,7 @@ export const Component: React.FC = () => {
 
       if (matchInfo) {
         await connectSrvpro({
+          source: arena,
           ip: matchInfo.address + ":" + (matchInfo.port + 1), // 分配给Neos的Websocket端口是TCP端口+1
           player: user.username,
           passWd: matchInfo.password,
@@ -169,6 +168,7 @@ export const Component: React.FC = () => {
       if (request !== mcRequest.current || accountStore.user?.id !== user.id)
         return;
       await connectSrvpro({
+        source: mode,
         ip: server.ip + ":" + server.port,
         player: user.username,
         passWd: encode(secret),
@@ -201,7 +201,8 @@ export const Component: React.FC = () => {
       if (!server) throw new Error(i18n("CheckServerConfiguration"));
       await connectSrvpro({
         ip: `${server.ip}:${server.port}`,
-        player: accountStore.user?.username ?? "Guest",
+        player: accountStore.user?.username ?? roomI18n("Guest"),
+        source: "ai",
         passWd: getAIPassword(selectedAI),
         singlePlayer: true,
       });
@@ -240,33 +241,39 @@ export const Component: React.FC = () => {
             <div className={styles.deckTools}>
               <DeckLibraryPicker
                 testId="match-deck-select"
+                onGuestCloud={() => requireLogin("Cloud")}
                 title={i18n("Deck")}
                 style={{ width: "clamp(140px, 17vw, 240px)" }}
               />
-              <Button
-                icon={<EditOutlined />}
-                onClick={() => navigate("/build")}
-              >
-                {i18n("DeckEdit")}
-              </Button>
+              <DeckEditButton deckId={selectedEntry?.id} />
               <SaveReplayButton previous />
             </div>
           </header>
           <div className={styles.queues}>
             <Mode
               title={i18n("MCCompetitiveMatchmakingTitle")}
-              desc={i18n("MCCompetitiveMatchmakingDesc")}
+              desc={queueStatus ?? i18n("MCCompetitiveMatchmakingDesc")}
+              disabled={!ready}
               icon={
-                athleticMatchLoading ? <LoadingOutlined /> : <TrophyOutlined />
+                loading || athleticMatchLoading ? (
+                  <LoadingOutlined />
+                ) : (
+                  <TrophyOutlined />
+                )
               }
               art="duel-arena.webp"
               onClick={onCompetitiveMatch}
             />
             <Mode
               title={i18n("MCCasualMatchmakingTitle")}
-              desc={i18n("MCCasualMatchmakingDesc")}
+              desc={queueStatus ?? i18n("MCCasualMatchmakingDesc")}
+              disabled={!ready}
               icon={
-                entertainMatchLoading ? <LoadingOutlined /> : <CoffeeOutlined />
+                loading || entertainMatchLoading ? (
+                  <LoadingOutlined />
+                ) : (
+                  <CoffeeOutlined />
+                )
               }
               art="duel-academy.webp"
               onClick={onEntertainMatch}
@@ -322,55 +329,11 @@ export const Component: React.FC = () => {
               onClick={() => setAppearanceOpen(true)}
             />
           </div>
-          {selectedDeck && (
-            <section
-              className={styles.deckShelf}
-              aria-label={i18n("SelectedDeck")}
-            >
-              <div className={styles.deckIdentity}>
-                <h2>{selectedDeck.deckName}</h2>
-              </div>
-              <dl className={styles.counts}>
-                {(["main", "extra", "side"] as const).map((section) => (
-                  <div key={section}>
-                    <dt>{section.toUpperCase()}</dt>
-                    <dd>{selectedDeck[section].length}</dd>
-                  </div>
-                ))}
-              </dl>
-              <div className={styles.cards} aria-hidden="true">
-                {[...new Set([...selectedDeck.extra, ...selectedDeck.main])]
-                  .slice(0, 4)
-                  .map((code) => {
-                    const cardUrl = getCardImgUrl(code);
-                    return (
-                      <img
-                        key={code}
-                        src={cardUrl}
-                        crossOrigin={
-                          shouldUseAnonymousCrossOrigin(cardUrl)
-                            ? "anonymous"
-                            : undefined
-                        }
-                        loading="lazy"
-                        decoding="async"
-                        alt=""
-                        onLoad={(e) => {
-                          cardImageRegistry.adopt(cardUrl, e.currentTarget);
-                        }}
-                        onError={(e) => {
-                          if (
-                            e.currentTarget.getAttribute("src") !==
-                            getCardImgUrl(0, true)
-                          )
-                            e.currentTarget.src = getCardImgUrl(0, true);
-                        }}
-                      />
-                    );
-                  })}
-              </div>
-            </section>
-          )}
+          {selectedEntry && selectedEntry.deck ? (
+            <DeckShelf
+              entry={{ id: selectedEntry.id, deck: selectedEntry.deck }}
+            />
+          ) : null}
         </div>
       </div>
       <LobbyDialog
@@ -477,13 +440,24 @@ interface ModeProps {
   onClick: () => void;
   testId?: string;
   art?: string;
+  disabled?: boolean;
 }
 
-const Mode = ({ title, desc, icon, onClick, testId, art }: ModeProps) => (
+const Mode = ({
+  title,
+  desc,
+  icon,
+  onClick,
+  testId,
+  art,
+  disabled,
+}: ModeProps) => (
   <button
     type="button"
     className={styles.mode}
     aria-description={desc}
+    title={disabled ? desc : undefined}
+    disabled={disabled}
     data-testid={testId}
     onClick={onClick}
   >

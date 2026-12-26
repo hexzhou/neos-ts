@@ -1,5 +1,5 @@
 import { useConfig } from "@/config";
-import { fetchCdnResource } from "@/infra/cdnProxy";
+import { fetchCardResource } from "@/infra/cardResource";
 import { getCardResourceLocale } from "@/infra/language";
 
 import { fetchCard, getCardStr } from "./cards";
@@ -7,21 +7,22 @@ import { DESCRIPTION_LIMIT } from "./releasedCardCodeMap";
 
 export { DESCRIPTION_LIMIT };
 
-const strings = new Map<Region, Map<string, string>>();
+const stringsByLocale = new Map<string, Map<string, string>>();
 const { stringsUrl } = useConfig();
 
 export async function initStrings() {
-  const url = stringsUrl.replace("zh-CN", getCardResourceLocale());
-  const text = await (await fetchCdnResource(url)).text();
-  strings.clear();
+  const locale = getCardResourceLocale();
+  const url = stringsUrl.replace("zh-CN", locale);
+  const text = await (await fetchCardResource(url)).text();
+  const strings = new Map<string, string>();
   for (const line of text.split(/\r?\n/)) {
-    const match = /^(!system|!victory|!counter) (\S+) (.*)$/.exec(line);
+    const match = /^(!system|!victory|!counter)\s+(\S+)\s+(.+)$/.exec(
+      line.trim(),
+    );
     if (!match) continue;
-    const region = match[1] as Region;
-    let entries = strings.get(region);
-    if (!entries) strings.set(region, (entries = new Map()));
-    entries.set(match[2], match[3]);
+    strings.set(match[1] + "_" + match[2], match[3]);
   }
+  stringsByLocale.set(locale, strings);
 }
 
 export enum Region {
@@ -31,9 +32,13 @@ export enum Region {
 }
 
 export function fetchStrings(region: Region, id: string | number): string {
+  const locale = getCardResourceLocale();
+  const key = region + "_" + id;
+  // Legacy entries are only consulted within the active resource locale.
+  const prefix = locale === "zh-CN" ? "" : locale + ":";
   return (
-    strings.get(region)?.get(String(id)) ??
-    localStorage.getItem(`${region}_${id}`) ??
+    stringsByLocale.get(locale)?.get(key) ??
+    localStorage.getItem(prefix + key) ??
     "?"
   );
 }

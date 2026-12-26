@@ -10,6 +10,7 @@ import { resolveGameMessageCardCodes } from "@/api/ocgcore/replayReleasedCards";
 import { resolveReleasedCardCode } from "@/api/releasedCardCode";
 import { Container } from "@/container";
 import { advanceSpectatorResult } from "@/infra/duelPresentationBus";
+import i18next from "@/infra/i18n";
 import { ReplayGameEvent } from "@/infra/localReplayStream";
 import { detachLookahead, getLookahead } from "@/infra/packetLookahead";
 import { resultHandled } from "@/middleware/socket";
@@ -153,7 +154,7 @@ async function handlePacket(
       container.context.historyStore.putHint(
         container.context,
         0,
-        "队友已请求投降",
+        i18next.t("Hint:Surrender"),
       );
       break;
     case "stoc_field_finish":

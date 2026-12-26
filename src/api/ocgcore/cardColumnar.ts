@@ -66,6 +66,8 @@ export interface ColumnarCoreRow {
 }
 
 export interface ColumnarFingerprint {
+  releaseUrl?: string;
+  preReleaseUrl?: string;
   releaseFingerprint: string;
   preReleaseFingerprint: string;
   preReleaseVersion?: string;
@@ -76,13 +78,15 @@ export interface ReplayCardDatabases extends CardDatabaseResources {
   columnarFingerprint?: ColumnarFingerprint;
 }
 
-/** 同语种的不同卡库版本也必须分别命中。 */
+/** 同语种的快照须同时匹配来源地址、内容指纹与超先行版本。 */
 export function columnarCacheKey(
   locale: string,
   fingerprint: ColumnarFingerprint,
 ) {
   return JSON.stringify([
     locale,
+    fingerprint.releaseUrl ?? "",
+    fingerprint.preReleaseUrl ?? "",
     fingerprint.releaseFingerprint,
     fingerprint.preReleaseFingerprint,
     fingerprint.preReleaseVersion ?? "",

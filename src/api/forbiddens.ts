@@ -1,6 +1,6 @@
 import { YGOProLFList, type YGOProLFListItem } from "ygopro-lflist-encode";
 
-import { fetchCdnResource } from "@/infra/cdnProxy";
+import type { CardResourceFetcher } from "@/infra/pfetch";
 import { banlistStore, type DeckEnvironment } from "@/stores/banlistStore";
 
 import type { CardMeta } from "./cards";
@@ -46,8 +46,8 @@ export class Forbidden {
     return this.selected?.name ?? "?";
   }
 
-  async init(url: string): Promise<void> {
-    this.load(await (await fetchCdnResource(url)).text());
+  async init(url: string, download: CardResourceFetcher): Promise<void> {
+    this.load(await (await download(url)).text());
   }
 
   load(text: string) {

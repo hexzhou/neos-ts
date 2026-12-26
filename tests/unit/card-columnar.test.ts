@@ -11,6 +11,7 @@ import initSqlJs, { type Database } from "sql.js";
 import {
   COLUMNAR_FORMAT_VERSION,
   COLUMNAR_MAGIC,
+  columnarCacheKey,
   compileCardColumnarBlob,
   CoreColumnarView,
   extractCoreColumnarSlice,
@@ -24,7 +25,10 @@ import {
   constructCardMeta,
 } from "../../src/api/ocgcore/cardSources.ts";
 import { parseYrp } from "../../src/api/ocgcore/yrp.ts";
-import type { FtsConditions, FtsParams } from "../../src/middleware/sqlite/fts.ts";
+import type {
+  FtsConditions,
+  FtsParams,
+} from "../../src/middleware/sqlite/fts.ts";
 import {
   finishedReplayFixture,
   localReplayResources,
@@ -127,7 +131,9 @@ function insertSeedCards(db: Database, cards: readonly SeedCard[]) {
   }
 }
 
-function normalizeMetaForComparison(meta: ReturnType<CardSources["searchFts"]>[number]) {
+function normalizeMetaForComparison(
+  meta: ReturnType<CardSources["searchFts"]>[number],
+) {
   // 去掉值为 undefined 的可选键，确保结构比对只关注真实有效值
   const clean = (obj: Record<string, unknown>) => {
     const out: Record<string, unknown> = {};
@@ -400,14 +406,46 @@ test("CardColumnarBlob 在复杂边界卡库上与原 CardSources 保持 100% �
         const expected = baseline.readDisplayCard(id, superPre);
         const actualCore = coreView.readDisplayCard(id, superPre);
         const actualFull = fullView.readDisplayCard(id, superPre);
-        assert.equal(actualCore.data.atk, expected.data.atk, `atk id=${id} pre=${superPre}`);
-        assert.equal(actualCore.data.def, expected.data.def, `def id=${id} pre=${superPre}`);
-        assert.equal(actualCore.data.type, expected.data.type, `type id=${id} pre=${superPre}`);
-        assert.equal(actualCore.data.alias, expected.data.alias, `alias id=${id} pre=${superPre}`);
-        assert.equal(actualCore.text.name, expected.text.name, `name id=${id} pre=${superPre}`);
-        assert.equal(actualCore.text.desc, expected.text.desc, `desc id=${id} pre=${superPre}`);
-        assert.deepEqual(actualCore.text, expected.text, `text id=${id} pre=${superPre}`);
-        assert.deepEqual(actualFull.text, expected.text, `full text id=${id} pre=${superPre}`);
+        assert.equal(
+          actualCore.data.atk,
+          expected.data.atk,
+          `atk id=${id} pre=${superPre}`,
+        );
+        assert.equal(
+          actualCore.data.def,
+          expected.data.def,
+          `def id=${id} pre=${superPre}`,
+        );
+        assert.equal(
+          actualCore.data.type,
+          expected.data.type,
+          `type id=${id} pre=${superPre}`,
+        );
+        assert.equal(
+          actualCore.data.alias,
+          expected.data.alias,
+          `alias id=${id} pre=${superPre}`,
+        );
+        assert.equal(
+          actualCore.text.name,
+          expected.text.name,
+          `name id=${id} pre=${superPre}`,
+        );
+        assert.equal(
+          actualCore.text.desc,
+          expected.text.desc,
+          `desc id=${id} pre=${superPre}`,
+        );
+        assert.deepEqual(
+          actualCore.text,
+          expected.text,
+          `text id=${id} pre=${superPre}`,
+        );
+        assert.deepEqual(
+          actualFull.text,
+          expected.text,
+          `full text id=${id} pre=${superPre}`,
+        );
       }
     }
 
@@ -446,7 +484,11 @@ test("CardColumnarBlob 在复杂边界卡库上与原 CardSources 保持 100% �
       { query: "青眼白龙", conditions: EMPTY_CONDITIONS, namesOnly: true },
       { query: "Éclair", conditions: EMPTY_CONDITIONS, namesOnly: false },
       { query: "éclair", conditions: EMPTY_CONDITIONS, namesOnly: false },
-      { query: "destroy then draw", conditions: EMPTY_CONDITIONS, namesOnly: false },
+      {
+        query: "destroy then draw",
+        conditions: EMPTY_CONDITIONS,
+        namesOnly: false,
+      },
       // 跨 name + desc 边界匹配（"边界前缀A" + "B边界后缀" -> "AB"）
       { query: "AB", conditions: EMPTY_CONDITIONS, namesOnly: false },
       { query: "AB", conditions: EMPTY_CONDITIONS, namesOnly: true },
@@ -455,7 +497,11 @@ test("CardColumnarBlob 在复杂边界卡库上与原 CardSources 保持 100% �
       { query: "_all_", conditions: EMPTY_CONDITIONS, namesOnly: false },
       { query: "甲_乙", conditions: EMPTY_CONDITIONS, namesOnly: true },
       { query: "cards._Then", conditions: EMPTY_CONDITIONS, namesOnly: false },
-      { query: "%%blue%%hero%%", conditions: EMPTY_CONDITIONS, namesOnly: true },
+      {
+        query: "%%blue%%hero%%",
+        conditions: EMPTY_CONDITIONS,
+        namesOnly: true,
+      },
       { query: "_", conditions: EMPTY_CONDITIONS, namesOnly: true },
       { query: "%", conditions: EMPTY_CONDITIONS, namesOnly: true },
       // 数值与多条件组合位掩码过滤
@@ -511,9 +557,15 @@ test("CardColumnarBlob 在复杂边界卡库上与原 CardSources 保持 100% �
     ];
 
     for (const params of searchCases) {
-      const expected = baseline.searchFts(params).map(normalizeMetaForComparison);
-      const actualCore = coreView.search(params).map(normalizeMetaForComparison);
-      const actualFull = fullView.search(params).map(normalizeMetaForComparison);
+      const expected = baseline
+        .searchFts(params)
+        .map(normalizeMetaForComparison);
+      const actualCore = coreView
+        .search(params)
+        .map(normalizeMetaForComparison);
+      const actualFull = fullView
+        .search(params)
+        .map(normalizeMetaForComparison);
       assert.deepEqual(
         actualCore,
         expected,
@@ -581,7 +633,10 @@ test("CardColumnarBlob 在复杂边界卡库上与原 CardSources 保持 100% �
           conditions: { ...EMPTY_CONDITIONS, ots: [1] },
         })
         .map((m) => m.id),
-      [1001, 1002, 1003, 1005, 1006, 89631139, 89631139, 100000001, 100000002, 100000003],
+      [
+        1001, 1002, 1003, 1005, 1006, 89631139, 89631139, 100000001, 100000002,
+        100000003,
+      ],
     );
     assert.deepEqual(
       fullView
@@ -620,7 +675,10 @@ test("CardColumnarBlob 在复杂边界卡库上与原 CardSources 保持 100% �
   assert.equal(secondRead.data.atk, 1500);
   assert.equal(secondRead.text.name, "Blue-Eyes Hero");
   assert.equal(secondRead.text.str1, "发动效果①");
-  assert.equal(constructCardMeta(1001, secondRead.data, secondRead.text).data.lscale, 8);
+  assert.equal(
+    constructCardMeta(1001, secondRead.data, secondRead.text).data.lscale,
+    8,
+  );
 });
 
 test("极简 schema（缺失可选列）与空超先行库正确编译且指纹检测单字节篡改", async () => {
@@ -720,7 +778,7 @@ test("仓库内置测试夹具全表对拍与 15,000 卡规模紧凑体积/检�
       (i % 30) * 100,
       (i % 12) + 1,
       isDragon ? 0x2000 : 0x1,
-      1 << (i % 6),
+      1 << i % 6,
     ]);
     insertText.run([id, name, desc, i % 5 === 0 ? `发动效果 ${i}` : null]);
   }
@@ -749,7 +807,9 @@ test("仓库内置测试夹具全表对拍与 15,000 卡规模紧凑体积/检�
   // 15,000 张中文卡的 CoreColumnarSlice 应紧凑控制在 10 MiB 以内（真实卡库约 5~7 MiB）
   assert.ok(
     coreBuffer.byteLength < 10 * 1024 * 1024,
-    `CoreColumnarSlice 过大: ${(coreBuffer.byteLength / 1024 / 1024).toFixed(2)} MiB`,
+    `CoreColumnarSlice 过大: ${(coreBuffer.byteLength / 1024 / 1024).toFixed(
+      2,
+    )} MiB`,
   );
 
   // 触发超过 512 槽位的读取以验证 LRU 淘汰与二分定位正确性
@@ -792,7 +852,9 @@ test("仓库内置测试夹具全表对拍与 15,000 卡规模紧凑体积/检�
 
   // 输出实测指标，便于汇总校验
   console.log(
-    `[columnar-bench 15k] core=${(coreBuffer.byteLength / 1024 / 1024).toFixed(2)}MiB ` +
+    `[columnar-bench 15k] core=${(coreBuffer.byteLength / 1024 / 1024).toFixed(
+      2,
+    )}MiB ` +
       `full=${(fullBuffer.byteLength / 1024 / 1024).toFixed(2)}MiB ` +
       `compile=${compileMs.toFixed(1)}ms ` +
       `fetchAvg=${fetchAvgUs.toFixed(2)}us ` +
@@ -842,7 +904,8 @@ test("本地 YRP 录像重演在零 SQLite 占位资源下无缝通过列式卡�
   (
     mod as unknown as { _compile: (code: string, name: string) => void }
   )._compile(outputFiles[0].text, filename);
-  const { renderYrp } = mod.exports as typeof import("../../src/api/ocgcore/localReplayEngine.ts");
+  const { renderYrp } =
+    mod.exports as typeof import("../../src/api/ocgcore/localReplayEngine.ts");
 
   const resources = await localReplayResources();
   const yrpBytes = await finishedReplayFixture(resources);
@@ -868,7 +931,7 @@ test("本地 YRP 录像重演在零 SQLite 占位资源下无缝通过列式卡�
     coreByteLength: extractCoreColumnarSlice(fullBlob).byteLength,
     totalByteLength: fullBlob.byteLength,
   };
-  const makeRequest = <T,>(result: T) => {
+  const makeRequest = <T>(result: T) => {
     const req: {
       result?: T;
       onsuccess?: () => void;
@@ -1151,7 +1214,7 @@ test("CoreColumnarView 与 FullColumnarView 完整支持回放引擎全部卡片
     ["zh-CN", clonedCoreBuf],
     ["en-US", fullBlob],
   ]);
-  const makeReq = <T,>(fn: () => T) => {
+  const makeReq = <T>(fn: () => T) => {
     const req: { result?: T; onsuccess?: () => void; onerror?: () => void } =
       {};
     queueMicrotask(() => {
@@ -1189,9 +1252,7 @@ test("CoreColumnarView 与 FullColumnarView 完整支持回放引擎全部卡片
                     },
             };
             queueMicrotask(() =>
-              queueMicrotask(() =>
-                queueMicrotask(() => tx.oncomplete?.()),
-              ),
+              queueMicrotask(() => queueMicrotask(() => tx.oncomplete?.())),
             );
             return tx;
           },
@@ -1210,6 +1271,20 @@ test("CoreColumnarView 与 FullColumnarView 完整支持回放引擎全部卡片
     const exactZh = await readLatestColumnarCacheBlob("zh-CN");
     assert.equal(exactZh?.meta.locale, "zh-CN");
     assert.equal(exactZh?.blob, clonedCoreBuf);
+    assert.ok(exactZh);
+    const key = columnarCacheKey("zh-CN", exactZh.meta);
+    assert.equal(
+      (await readLatestColumnarCacheBlob("zh-CN", { expectedKey: key }))?.blob,
+      clonedCoreBuf,
+    );
+    const otherSource = columnarCacheKey("zh-CN", {
+      ...exactZh.meta,
+      releaseUrl: "https://other.example.test/zh-CN/cards.cdb",
+    });
+    assert.equal(
+      await readLatestColumnarCacheBlob("zh-CN", { expectedKey: otherSource }),
+      null,
+    );
 
     // 请求尚未缓存的 ja-JP 时，exactLocaleOnly: true 严格返回 null（供回放引擎优先拉取主线程最新同语种 CoreColumnarView），默认模式则按 savedAt 降序回退至 en-US (5000)
     const exactMissJa = await readLatestColumnarCacheBlob("ja-JP", {
@@ -1257,11 +1332,8 @@ test("isSuperReleaseCard 使用 O(1) Set 索引准确匹配并支持版本记录
   (
     mod as unknown as { _compile: (code: string, name: string) => void }
   )._compile(outputFiles[0].text, filename);
-  const {
-    initSuperPrerelease,
-    isSuperReleaseCard,
-    getSuperPrereleaseVersion,
-  } = mod.exports as typeof import("../../src/api/superPreRelease.ts");
+  const { initSuperPrerelease, isSuperReleaseCard, getSuperPrereleaseVersion } =
+    mod.exports as typeof import("../../src/api/superPreRelease.ts");
 
   const payload = JSON.stringify(
     Array.from({ length: 10_000 }, (_, i) => ({ id: 100_000_000 + i })),

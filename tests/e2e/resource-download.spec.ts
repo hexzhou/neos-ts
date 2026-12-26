@@ -3,6 +3,9 @@ import { createHash } from "node:crypto";
 import { expect, type Page, type Route, test } from "@playwright/test";
 import initSqlJs from "sql.js";
 
+import config from "../../neos.config.json";
+import { returningDeckEditor } from "./helpers/deckTour";
+
 const resourceUrl = "/download-test.bin";
 
 async function download(page: Page, chunkSize = 4) {
@@ -38,6 +41,7 @@ async function download(page: Page, chunkSize = 4) {
 }
 
 test.beforeEach(async ({ page }) => {
+  await returningDeckEditor({ page });
   await page.route("**/download-test-page", (route) =>
     route.fulfill({ contentType: "text/html", body: "<html></html>" }),
   );
@@ -449,7 +453,7 @@ test.describe("home resource loading", () => {
       return route.fulfill({ body: preRelease });
     });
     await page.goto("/");
-    await expect(startButton(page)).toBeEnabled();
+    await waitForResources(page);
     expect(await cardName(page)).toBe("分段下载测试");
     expect(ranges).toEqual([
       "bytes=0-4999999",
@@ -458,7 +462,7 @@ test.describe("home resource loading", () => {
     expect(small).toEqual([undefined]);
   });
 
-  test("small resources finish at 14% on the button until release ranges arrive", async ({
+  test("the home button stays usable and reports weighted card download progress", async ({
     page,
   }) => {
     const first = Promise.withResolvers<void>();
@@ -472,7 +476,7 @@ test.describe("home resource loading", () => {
       });
       await page.goto("/", { waitUntil: "domcontentloaded" });
       const start = startButton(page);
-      await expect(start).toBeDisabled();
+      await expect(start).toBeEnabled();
       await expect(start).toContainText(/\D14%$/);
       expect(ranges).toEqual(["bytes=0-4999999"]);
       first.resolve();
@@ -481,9 +485,9 @@ test.describe("home resource loading", () => {
         (0.15 + 0.85 * (5_000_000 / largeRelease.length)) * 95,
       );
       await expect(start).toContainText(afterFirst + "%");
-      await expect(start).toBeDisabled();
-      second.resolve();
       await expect(start).toBeEnabled();
+      second.resolve();
+      await waitForResources(page);
       await expect(start).not.toContainText("%");
     } finally {
       first.resolve();
@@ -522,7 +526,7 @@ test.describe("home resource loading", () => {
       expect(seen).not.toContain("test-release.cdb");
       expect(seen).not.toContain("test-release-v2.json");
       version.resolve();
-      await expect(startButton(page)).toBeEnabled();
+      await waitForResources(page);
       expect(seen.filter((name) => name === "version.txt")).toHaveLength(1);
     } finally {
       version.resolve();
@@ -556,11 +560,11 @@ test.describe("home resource loading", () => {
       await expect(page.getByTestId("connection-status")).toContainText(
         "卡片数据库格式无效",
       );
-      await expect(startButton(page)).toBeDisabled();
+      await expect(startButton(page)).toBeEnabled();
       await page.getByRole("button", { name: "重新加载资源" }).click();
       await expect(startButton(page)).toContainText(/\D14%$/);
       retry.resolve();
-      await expect(startButton(page)).toBeEnabled();
+      await waitForResources(page);
       expect([attempts, wasm, versions]).toEqual([2, 1, 1]);
     } finally {
       first.resolve();
@@ -570,7 +574,7 @@ test.describe("home resource loading", () => {
 
   async function primeExpiredCache(page: Page) {
     await page.goto("/");
-    await expect(startButton(page)).toBeEnabled();
+    await waitForResources(page);
     expect(await releaseCache(page, true)).toMatchObject({
       etag: '"v1"',
       lastModified: modified,
@@ -595,7 +599,7 @@ test.describe("home resource loading", () => {
         });
       });
       await page.reload({ waitUntil: "domcontentloaded" });
-      await expect(startButton(page)).toBeEnabled();
+      await waitForResources(page);
       expect(await cardName(page)).toBe("分段下载测试");
       await expect.poll(() => requests).toEqual(["HEAD"]);
       expect((await releaseCache(page)).savedAt).toBe(0);
@@ -631,7 +635,7 @@ test.describe("home resource loading", () => {
       });
       await page.reload({ waitUntil: "domcontentloaded" });
       await expect.poll(() => requests).toEqual(["HEAD", "GET"]);
-      await expect(startButton(page)).toBeEnabled();
+      await waitForResources(page);
       expect(await cardName(page)).toBe("分段下载测试");
       expect((await releaseCache(page)).savedAt).toBe(0);
       download.resolve();
@@ -641,7 +645,7 @@ test.describe("home resource loading", () => {
       expect(await cardName(page)).toBe("分段下载测试");
       expect(await cardName(page, 456)).toBe("超先行测试");
       await page.reload();
-      await expect(startButton(page)).toBeEnabled();
+      await waitForResources(page);
       expect(await cardName(page)).toBe("更新后的卡片");
       expect(requests).toEqual(["HEAD", "GET"]);
     } finally {
@@ -663,7 +667,7 @@ test.describe("home resource loading", () => {
       await fulfillRange(route, missingTable, '"broken"');
     });
     await page.reload();
-    await expect(startButton(page)).toBeEnabled();
+    await waitForResources(page);
     await expect.poll(() => requests).toEqual(["HEAD", "GET"]);
     await expect
       .poll(async () => {
@@ -790,6 +794,162 @@ async function databaseRoutes(page: Page) {
     route.fulfill({ path: "neos-assets/card_back.webp" }),
   );
   return { state, requests, release };
+}
+
+test("starts the release download before the prerelease version resolves", async ({
+  page,
+}) => {
+  const { requests } = await databaseRoutes(page);
+  const version = Promise.withResolvers<void>();
+  await page.route("**/version.txt", async (route) => {
+    await version.promise;
+    await route.fallback();
+  });
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await expect
+    .poll(() => requests.some(({ file }) => file === "cards.cdb"))
+    .toBe(true);
+  expect(requests.some(({ file }) => file === "test-release.cdb")).toBe(false);
+  expect((await initializationState(page)).ready).toBe(false);
+  version.resolve();
+  await expect
+    .poll(async () => (await initializationState(page)).ready)
+    .toBe(true);
+  expect(
+    requests.find(({ file }) => file === "test-release.cdb")?.url,
+  ).toContain("?v=1792173550");
+});
+
+test("card database and configuration requests use the mirror selected by the active environment", async ({
+  page,
+}) => {
+  const { requests } = await databaseRoutes(page);
+  const source = new URL(config.releaseResource.cdb).origin;
+  const target = "https://test-mirror.example.test";
+  const resourceMirrors = { [source + "/"]: target + "/" };
+  await page.route("**/neos.config.json*", (route) =>
+    route.fulfill({
+      contentType: "application/javascript",
+      body: "export default " + JSON.stringify({ ...config, resourceMirrors }),
+    }),
+  );
+  const paths = new Set<string>();
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.origin === target) paths.add(url.pathname + url.search);
+  });
+  await page.route(source + "/**", (route) => route.abort("failed"));
+  await page.goto("/match");
+  await expect
+    .poll(async () => (await initializationState(page)).ready)
+    .toBe(true);
+  expect(requests).toHaveLength(3);
+  for (const { url } of requests) expect(new URL(url).origin).toBe(target);
+  for (const url of [
+    config.stringsUrl,
+    config.releaseResource.lflist,
+    config.env408Resource.lflist,
+    config.preReleaseResource.version,
+    config.preReleaseResource.config + "?v=1792173550",
+  ]) {
+    const { pathname, search } = new URL(url);
+    expect(paths.has(pathname + search)).toBe(true);
+  }
+});
+
+test("a cold lobby can initialize and search with the primary card CDN offline", async ({
+  page,
+}) => {
+  const { requests } = await databaseRoutes(page);
+  const source = new URL(config.releaseResource.cdb).origin;
+  await page.route(source + "/**", (route) => route.abort("failed"));
+  await page.goto("/match");
+  await expect
+    .poll(async () => (await initializationState(page)).ready)
+    .toBe(true);
+  expect(requests).toHaveLength(3);
+  for (const { url } of requests)
+    expect(new URL(url).origin).toBe("https://cdncf.moecube.com");
+  await searchReleaseCard(page);
+  await page.reload();
+  await expect
+    .poll(async () => (await initializationState(page)).ready)
+    .toBe(true);
+  expect(requests).toHaveLength(3);
+});
+
+test("neither MC queue accepts a match before recovery, and recovery never queues automatically", async ({
+  page,
+}) => {
+  const { state } = await databaseRoutes(page);
+  state.mismatch = "etag";
+  const queues: string[] = [];
+  await page.route("**/accounts/authUser", (route) =>
+    route.fulfill({ json: { u16Secret: 123 } }),
+  );
+  await page.route("**/ygopro/match?*", (route) => {
+    queues.push(new URL(route.request().url()).searchParams.get("arena")!);
+    return route.fulfill({ status: 503 });
+  });
+  const login = Buffer.from(
+    "id=42&external_id=42&username=Test&token=fixture",
+  ).toString("base64");
+  await page.goto("/match/?sso=" + encodeURIComponent(login));
+  const retry = page.getByRole("button", { name: "重新加载资源" });
+  await expect(retry).toBeVisible();
+  const athletic = page.getByRole("button", { name: /MC竞技匹配/ });
+  const entertain = page.getByRole("button", { name: /MC娱乐匹配/ });
+  for (const button of [athletic, entertain]) {
+    await expect(button).toBeDisabled();
+    await button.evaluate((element: HTMLButtonElement) => element.click());
+  }
+  expect(queues).toEqual([]);
+  state.mismatch = false;
+  await retry.click();
+  await expect(athletic).toBeEnabled();
+  await expect(entertain).toBeEnabled();
+  expect(queues).toEqual([]);
+  await athletic.click();
+  await expect.poll(() => queues).toEqual(["athletic"]);
+  await entertain.click();
+  await expect.poll(() => queues).toEqual(["athletic", "entertain"]);
+});
+
+test("initializes the app from release ranges and a complete prerelease database", async ({
+  page,
+}) => {
+  const { requests, release } = await databaseRoutes(page);
+  await page.goto("/");
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const modulePath = "/src/api/cards.ts";
+        const { fetchCard } = await import(modulePath);
+        return fetchCard(123).text.name;
+      }),
+    )
+    .toBe("分段下载测试");
+  expect(
+    requests
+      .filter(({ file }) => file === "cards.cdb")
+      .map(({ range }) => range),
+  ).toEqual(["bytes=0-4999999", `bytes=5000000-${release.length - 1}`]);
+  expect(
+    requests
+      .filter(({ file }) => file === "test-release.cdb")
+      .map(({ range }) => range),
+  ).toEqual([undefined]);
+});
+
+async function waitForResources(page: Page) {
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const { initStore } = await import("/src/stores/index.ts");
+        return initStore.ready;
+      }),
+    )
+    .toBe(true);
 }
 
 async function initializationState(page: Page) {
@@ -1048,7 +1208,7 @@ test("a failed room initialization can be dismissed and retried without a second
   await expect(banner).toHaveAttribute("data-phase", "idle");
   await dismiss.click();
   await expect(banner).toHaveCount(0);
-  await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "关闭" }).click();
   await expect(page.getByTestId("match-modal-join")).toBeHidden();
   state.mismatch = false;
   await page.getByRole("button", { name: "账号菜单" }).hover();

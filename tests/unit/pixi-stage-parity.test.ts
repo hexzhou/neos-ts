@@ -812,6 +812,68 @@ it("栈顶确认时底座固定且保留次顶牌，确认结束后恢复单张�
   assert.equal(draw().length, 1);
 });
 
+it("对方牌堆五张牌并发铺开供正向阅读，结束和取消后都恢复牌堆", async () => {
+  const cards = Array.from({ length: 7 }, (_, i) => {
+    const card = testCard(GRAVE, i, 1000001 + i);
+    card.location.controller = 1;
+    return card;
+  });
+  const { animator, bus, stage, tick, draw } = setup(cards);
+  const resting = cards.map(({ uuid }) => ({ ...animator.getPose(uuid)! }));
+  const confirm = (group: CardType[], signal?: AbortSignal) =>
+    Promise.all(
+      group.map(({ uuid }, index) =>
+        bus.callCardConfirm(uuid, {
+          spread: { index, count: group.length },
+          signal,
+        }),
+      ),
+    );
+
+  const group = cards.slice(-5).reverse();
+  const done = confirm(group);
+  await tick(200);
+  assert.deepEqual(
+    [...animator.getActiveAnimationUuids()],
+    group.map(({ uuid }) => uuid),
+  );
+  for (const { uuid } of group) {
+    assert.ok(animator.getFlags(uuid).confirmSpread);
+    assert.ok(Math.abs(animator.getPose(uuid)!.ry - 180) < 1e-6);
+  }
+  assert.equal(
+    stage["collectPiles"](cards).values().next().value?.top,
+    cards[1],
+  );
+  await tick(200);
+  const revealed = draw().slice(1).reverse();
+  assert.equal(revealed.length, 5);
+  for (const [index, { sprite }] of revealed.entries()) {
+    assert.ok(sprite.visible);
+    assert.ok(Math.cos(sprite.rotation) > 0.999);
+    if (index > 0) {
+      const previous = revealed[index - 1].sprite;
+      assert.ok(sprite.x - sprite.width / 2 > previous.x + previous.width / 2);
+    }
+  }
+  await tick(220);
+  await done;
+  assert.equal(draw().length, 1);
+
+  const controller = new AbortController();
+  const cancelled = confirm(cards.slice(0, 2).reverse(), controller.signal);
+  await tick(200);
+  assert.equal(animator.getActiveAnimationUuids().size, 2);
+  controller.abort();
+  await cancelled;
+  assert.equal(animator.getActiveAnimationUuids().size, 0);
+  assert.deepEqual(
+    cards.map(({ uuid }) => animator.getPose(uuid)),
+    resting,
+  );
+  assert.equal(draw().length, 1);
+});
+
 it("盖卡预览随反面网格收窄，独立呼吸，关闭动画后静止", async () => {
   const card = testCard(SZONE);
   card.location.position = DUEL_CARD_POSITION.FACEDOWN;

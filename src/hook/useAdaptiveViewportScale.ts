@@ -2,7 +2,8 @@ import { useLayoutEffect } from "react";
 
 import {
   fitViewport,
-  TOUCH_DUEL_DESIGN_HEIGHT,
+  FULL_HAND_DESIGN_HEIGHT,
+  PORTRAIT_STACKED_SPACE,
   type ViewportLayout,
 } from "./viewportScale";
 
@@ -33,6 +34,7 @@ const setViewportScale = ({
   const landscapeDuel = layout === "landscapeDuel";
   const root = document.documentElement;
   root.toggleAttribute("data-duel-stage", duelStage);
+  root.toggleAttribute("data-duel-desktop", layout === "desktopDuel");
   root.toggleAttribute("data-duel-landscape", landscapeDuel);
   root.toggleAttribute("data-duel-portrait", layout === "portraitDuel");
   const visual = window.visualViewport;
@@ -61,7 +63,7 @@ const setViewportScale = ({
           getComputedStyle(root).getPropertyValue("--duel-bottom-inset"),
         ) || 0
       : 0;
-  const { rail, scale, offsetY } = fitViewport(
+  const { rail, scale, uiScale, offsetY } = fitViewport(
     viewportWidth,
     viewportHeight,
     designWidth,
@@ -70,21 +72,20 @@ const setViewportScale = ({
     layout,
     bottomInset,
   );
-  // A separate chain row needs 64px beyond the hand gap (4), action
-  // (44 + 4) and toolbar (40). Use viewport geometry only, never text.
+  // Larger menus such as replay can use a separate chain row.
   const lowerSpace =
-    (viewportHeight - TOUCH_DUEL_DESIGN_HEIGHT * scale) / 2 -
+    (viewportHeight - FULL_HAND_DESIGN_HEIGHT * scale) / 2 -
     offsetY -
     Math.max(8, bottomInset);
   root.toggleAttribute(
     "data-duel-compact-tools",
-    layout === "portraitDuel" && lowerSpace < 156,
+    layout === "portraitDuel" && lowerSpace < PORTRAIT_STACKED_SPACE,
   );
   if (layout === "portraitDuel") {
     root.style.setProperty("--duel-board-offset-y", `${offsetY}px`);
     root.style.setProperty(
       "--duel-scaled-height",
-      `${TOUCH_DUEL_DESIGN_HEIGHT * scale}px`,
+      `${FULL_HAND_DESIGN_HEIGHT * scale}px`,
     );
   }
   if (landscapeDuel) {
@@ -96,6 +97,7 @@ const setViewportScale = ({
     );
   }
 
+  root.style.setProperty("--duel-ui-scale", String(uiScale));
   root.style.setProperty("--neos-adaptive-scale", `${scale}`);
   // 决斗页不逆向撑大 #root，直接采用真实视口尺寸，由 .duel-mat-plane 内部承担等比 3D 缩放。
   root.style.setProperty(
@@ -117,6 +119,7 @@ export const useAdaptiveViewportScale = (
   const duel = options?.duel;
 
   useLayoutEffect(() => {
+    const touch = window.matchMedia("(any-pointer: coarse)");
     const landscape = window.matchMedia(
       "(orientation: landscape) and (any-pointer: coarse)",
     );
@@ -125,6 +128,7 @@ export const useAdaptiveViewportScale = (
     );
     const update = () => {
       let layout: ViewportLayout = "default";
+      if (duel && !touch.matches) layout = "desktopDuel";
       if (duel && portrait.matches) layout = "portraitDuel";
       if (
         duel &&
@@ -147,6 +151,7 @@ export const useAdaptiveViewportScale = (
     };
 
     update();
+    touch.addEventListener("change", scheduleUpdate);
     portrait.addEventListener("change", scheduleUpdate);
     landscape.addEventListener("change", scheduleUpdate);
     const observer = new ResizeObserver(scheduleUpdate);
@@ -158,12 +163,15 @@ export const useAdaptiveViewportScale = (
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
+      document.documentElement.style.removeProperty("--duel-ui-scale");
       document.documentElement.style.removeProperty("--duel-board-offset-y");
+      touch.removeEventListener("change", scheduleUpdate);
       portrait.removeEventListener("change", scheduleUpdate);
       landscape.removeEventListener("change", scheduleUpdate);
       document.documentElement.style.removeProperty("--duel-scaled-height");
       document.documentElement.removeAttribute("data-duel-stage");
       document.documentElement.removeAttribute("data-duel-reader");
+      document.documentElement.removeAttribute("data-duel-desktop");
       document.documentElement.removeAttribute("data-duel-landscape");
       document.documentElement.removeAttribute("data-duel-portrait");
       document.documentElement.removeAttribute("data-duel-short-viewport");

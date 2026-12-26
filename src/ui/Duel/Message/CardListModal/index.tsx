@@ -6,6 +6,7 @@ import { isGraveInspectionBlocked } from "@/api/duelHints";
 import { cardStore, CardType, matStore } from "@/stores";
 import { registerDuelDialogReset } from "@/stores/duelDialogs";
 import { Drawer } from "@/ui/controls";
+import i18next from "@/ui/I18N/resources";
 import { YgoCard } from "@/ui/Shared";
 
 import { cancelOnRightClick } from "../../cancelOnRightClick";
@@ -92,7 +93,9 @@ export const CardListModal = () => {
           {node}
         </div>
       )}
-      title={isZone ? "区域卡片" : "超量素材"}
+      title={
+        isZone ? i18next.t("Duel:ZoneCards") : i18next.t("Menu:HistoryMaterial")
+      }
       width={DRAWER_WIDTH}
       style={{ maxHeight: "100%" }}
       mask={false}
@@ -115,7 +118,9 @@ const CardListModalContent = () => {
     : collectOverlayCards(inner as readonly CardType[], monster.location);
 
   return graveBlocked ? (
-    <p data-testid="grave-inspection-blocked">暂不能查看自己的墓地</p>
+    <p data-testid="grave-inspection-blocked">
+      {i18next.t("Duel:GraveBlocked")}
+    </p>
   ) : (
     <div className={styles.entries}>
       {cardList.map((card) => {

@@ -1,5 +1,6 @@
 import type { CardData, CardMeta } from "../api/cards.ts";
 import type { ygopro } from "../api/ocgcore/protocol.ts";
+import i18next from "../infra/i18n.ts";
 import type { CardType } from "./cardStore.ts";
 import type { History } from "./historyStore.ts";
 import type {
@@ -99,6 +100,13 @@ interface HintHistory extends History {
   rawHint?: RawHint;
 }
 
+const playerSide = (mine: boolean) =>
+  i18next.t(mine ? "Menu:HistoryOwn" : "Menu:HistoryOther");
+
+export function formatPlayerHint(mine: boolean, text: string) {
+  return i18next.t("Hint:ByPlayer", { side: playerSide(mine), text });
+}
+
 /** 额外怪兽区的两个协议位置对应同一格，优先显示当前视角一侧的编号。 */
 export function formatZoneHint(
   locations: NonNullable<HintState["zones"]>,
@@ -117,20 +125,20 @@ export function formatZoneHint(
       ),
   );
   const names = zones.map(({ controller, zone, sequence }) => {
-    const side = isMe(controller) ? "我方" : "对方";
+    const side = playerSide(isMe(controller));
     const name =
       zone === ZONE_MZONE
         ? sequence < 5
-          ? `怪兽区 ${sequence + 1}`
-          : `额外怪兽区 ${sequence - 4}`
+          ? i18next.t("Hint:Monster") + " " + (sequence + 1)
+          : i18next.t("Menu:HistoryExtraZone") + " " + (sequence - 4)
         : sequence < 5
-        ? `魔陷区 ${sequence + 1}`
+        ? i18next.t("Hint:Spell") + " " + (sequence + 1)
         : sequence === 5
-        ? "场地区"
-        : `灵摆区 ${sequence - 5}`;
-    return `${side}${name}`;
+        ? i18next.t("Menu:HistoryFieldZone")
+        : i18next.t("Menu:HistoryPendulumZone") + " " + (sequence - 5);
+    return i18next.t("Menu:HistoryZone", { side, zone: name });
   });
-  return { zones, text: `选择区域：${names.join("、")}` };
+  return { zones, text: i18next.t("Hint:Zone") + names.join("、") };
 }
 
 export interface PlainMatSnapshot {
@@ -940,10 +948,10 @@ export function reconcileDuelCheckpoint(
   const raw = hint.rawHint;
   if (flipView && raw && hint.rawHintText !== undefined) {
     const mine = matStore.isMe(raw.rawHintPlayer);
-    const previous = (mine ? "对方" : "我方") + hint.rawHintText;
+    const previous = formatPlayerHint(!mine, hint.rawHintText);
     if (hint.esHint === previous) {
       if (raw.rawHintType === HINT_ZONE) hint.rawHintText = zoneHint(raw).text;
-      hint.esHint = (mine ? "我方" : "对方") + hint.rawHintText;
+      hint.esHint = formatPlayerHint(mine, hint.rawHintText);
     }
   }
   if (flipView && hint.zones?.length && hint.zoneHint) {

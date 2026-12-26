@@ -18,6 +18,7 @@ import { useSnapshot } from "valtio";
 
 import { sendSurrender, ygopro } from "@/api";
 import { getUIContainer } from "@/container/compat";
+import { allowsAgent } from "@/container/sessionSource";
 import { agentStatus, stopAgent } from "@/service/duel/agent/bridge";
 import {
   ChainSetting,
@@ -36,6 +37,7 @@ import {
   Tooltip,
   useFeedback,
 } from "@/ui/controls";
+import i18next from "@/ui/I18N/resources";
 import { disconnectSession } from "@/ui/Match/util";
 import { IconFont } from "@/ui/Shared";
 import { LiveCaseButton } from "@/ui/Shared/Diagnostics";
@@ -151,6 +153,7 @@ export const Menu = () => {
   const { selfType } = useSnapshot(matStore);
   const room = useSnapshot(roomStore);
   const { isReplay } = useSnapshot(replayStore);
+  const { permission } = useSnapshot(agentStatus);
   const { session: training } = useSnapshot(trainingStore);
   const watching =
     selfType === ygopro.StocGameMessage.MsgStart.PlayerType.Observer ||
@@ -177,10 +180,15 @@ export const Menu = () => {
     <div
       ref={toolbarRef}
       data-testid="duel-toolbar"
+      data-live-menu={
+        (!training && !watching && !isReplay && !permission) || undefined
+      }
       className={styles["menu-container"]}
     >
       <ReplayControl />
-      {!isReplay && !watching && room.requestedAI && <AgentControl />}
+      {!isReplay && !watching && allowsAgent(container.source) && (
+        <AgentControl />
+      )}
       <LiveCaseButton className={styles.caseButton} />
       {isReplay && <ReplayDecks rightClickCancelable />}
       {training && (
@@ -308,8 +316,8 @@ const ReplayControl: React.FC = () => {
   return (
     <>
       <Button
-        aria-label="重播"
-        title="重播"
+        aria-label={i18next.t("ReplayModal:Restart")}
+        title={i18next.t("ReplayModal:Restart")}
         data-testid="replay-restart"
         icon={<ReloadOutlined />}
         disabled={seeking}
@@ -317,17 +325,27 @@ const ReplayControl: React.FC = () => {
         type="text"
       />
       <Button
-        aria-label="上一步"
-        title="上一步"
+        aria-label={i18next.t("ReplayModal:Previous")}
+        title={i18next.t("ReplayModal:Previous")}
         data-testid="replay-previous"
         icon={<StepBackwardFilled />}
         disabled={seeking || currentIndex <= (replayStore.keyframes[0] ?? 0)}
         onClick={() => replayStore.previous()}
         type="text"
       />
-      <Tooltip title={paused ? "Resume replay" : "Pause replay"}>
+      <Tooltip
+        title={
+          paused
+            ? i18next.t("ReplayModal:Resume")
+            : i18next.t("ReplayModal:Pause")
+        }
+      >
         <Button
-          aria-label={paused ? "Resume replay" : "Pause replay"}
+          aria-label={
+            paused
+              ? i18next.t("ReplayModal:Resume")
+              : i18next.t("ReplayModal:Pause")
+          }
           data-testid="replay-toggle"
           data-replay-index={currentIndex}
           data-replay-paused={paused}
@@ -340,9 +358,9 @@ const ReplayControl: React.FC = () => {
           type="text"
         />
       </Tooltip>
-      <Tooltip title="Advance replay">
+      <Tooltip title={i18next.t("ReplayModal:Advance")}>
         <Button
-          aria-label="Advance replay"
+          aria-label={i18next.t("ReplayModal:Advance")}
           data-testid="replay-advance"
           data-replay-default-advance-mask={DEFAULT_REPLAY_ADVANCE_MASK}
           data-replay-index={currentIndex}
@@ -354,8 +372,8 @@ const ReplayControl: React.FC = () => {
         />
       </Tooltip>
       <Button
-        aria-label="下一回合"
-        title="下一回合"
+        aria-label={i18next.t("ReplayModal:NextTurn")}
+        title={i18next.t("ReplayModal:NextTurn")}
         data-testid="replay-next-turn"
         icon={<FastForwardOutlined />}
         disabled={seeking || ended}
@@ -363,8 +381,8 @@ const ReplayControl: React.FC = () => {
         type="text"
       />
       <Button
-        aria-label="切换视角"
-        title="切换视角"
+        aria-label={i18next.t("ReplayModal:Swap")}
+        title={i18next.t("ReplayModal:Swap")}
         data-testid="replay-swap"
         icon={<SwapOutlined />}
         disabled={seeking}
@@ -372,7 +390,7 @@ const ReplayControl: React.FC = () => {
         type="text"
       />
       <Select
-        aria-label="录像速度"
+        aria-label={i18next.t("ReplayModal:Speed")}
         data-testid="replay-speed"
         value={speed}
         onChange={(value) => replayStore.setSpeed(value)}
@@ -384,7 +402,9 @@ const ReplayControl: React.FC = () => {
       />
       {(seeking || ended) && (
         <span className={styles.replayStatus} role="status">
-          {seeking ? "正在定位…" : "播放结束"}
+          {seeking
+            ? i18next.t("ReplayModal:Seeking")
+            : i18next.t("ReplayModal:Ended")}
         </span>
       )}
       <Button
@@ -392,7 +412,7 @@ const ReplayControl: React.FC = () => {
         onClick={openReplayDecks}
         type="text"
       >
-        提取卡组
+        {i18next.t("ReplayModal:ExtractDecks")}
       </Button>
     </>
   );
@@ -411,7 +431,9 @@ const ChainIcon: React.FC<{ chainSetting: ChainSetting }> = ({
     case ChainSetting.CHAIN_ALL:
       return <IconFont type="icon-chain-all" />;
     case ChainSetting.CHAIN_AVAILABLE:
-      return <QuestionCircleOutlined style={{ fontSize: "inherit" }} />;
+      return (
+        <QuestionCircleOutlined aria-hidden style={{ fontSize: "inherit" }} />
+      );
     case ChainSetting.CHAIN_SMART:
       return <IconFont type="icon-chain" />;
     case ChainSetting.CHAIN_IGNORE:

@@ -1428,10 +1428,19 @@ async function evaluateSingleEndpoint(browser, label, rawUrl, opts, mockDbs) {
       ]),
     );
 
-    const modal = page.getByTestId("duel-select-cards-modal");
-    await modal.waitFor({ state: "visible", timeout: 15000 });
-    const modalOptions = await modal
-      .getByTestId("duel-select-card-option")
+    const pickerOrModal = page
+      .locator(
+        '[data-testid="field-selection-choices"], [data-testid="duel-select-cards-modal"]',
+      )
+      .first();
+    await pickerOrModal.waitFor({ state: "visible", timeout: 15000 });
+    const isGallery =
+      (await pickerOrModal.getAttribute("data-testid")) ===
+      "field-selection-choices";
+    const modalOptions = await pickerOrModal
+      .locator(
+        '[data-testid="field-selection-target"], [data-testid="duel-select-card-option"]',
+      )
       .evaluateAll((nodes) =>
         nodes.map((n) => ({
           code: Number(n.getAttribute("data-card-code")),
@@ -1440,10 +1449,8 @@ async function evaluateSingleEndpoint(browser, label, rawUrl, opts, mockDbs) {
         })),
       );
 
-    await modal
-      .locator(
-        '[data-testid="duel-select-card-option"][data-card-zone="HAND"][data-card-sequence="5"]',
-      )
+    await pickerOrModal
+      .locator('[data-card-zone="HAND"][data-card-sequence="5"]')
       .first()
       .click();
     await page
@@ -1453,13 +1460,15 @@ async function evaluateSingleEndpoint(browser, label, rawUrl, opts, mockDbs) {
       (await page.getByTestId("duel-card-name").textContent()) ?? ""
     ).trim();
 
-    await modal
-      .locator(
-        '[data-testid="duel-select-card-option"][data-card-zone="GRAVE"][data-card-sequence="0"]',
-      )
+    await pickerOrModal
+      .locator('[data-card-zone="GRAVE"][data-card-sequence="0"]')
       .first()
       .click();
-    await page.getByTestId("duel-select-card-submit").click();
+    await page
+      .getByTestId(
+        isGallery ? "field-selection-submit" : "duel-select-card-submit",
+      )
+      .click();
     const modalResponse = await waitNextResponse(4);
 
     // 触发场上选卡 FieldSelection（检验盖卡洗切后 SZONE:1 精准指向 44095762）

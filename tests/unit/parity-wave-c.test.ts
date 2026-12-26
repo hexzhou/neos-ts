@@ -7,6 +7,7 @@ import { build } from "esbuild";
 import initSqlJs from "sql.js";
 
 import {
+  columnarCacheKey,
   compileCardColumnarBlob,
   CoreColumnarView,
   extractCoreColumnarSlice,
@@ -183,17 +184,24 @@ test("F-054 已加载的文本优先，缺失的条目才回退本地存储", as
   const stored = new Map([
     ["!system_1", "旧文本"],
     ["!system_2", "本地文本"],
+    ["ja-JP:!system_2", "日本語のキャッシュ"],
   ]);
+  let locale = "zh-CN";
   const { Region, initStrings, fetchStrings } = await loadModule<
     typeof import("../../src/api/strings.ts")
   >(
     "src/api/strings.ts",
     {
-      "@/config": { useConfig: () => ({ stringsUrl: "strings.conf" }) },
-      "@/infra/cdnProxy": {
-        fetchCdnResource: async () => new Response("!system 1 新文本"),
+      "@/config": { useConfig: () => ({ stringsUrl: "zh-CN/strings.conf" }) },
+      "@/infra/cardResource": {
+        fetchCardResource: async (url: string) =>
+          new Response(
+            url.startsWith("ja-JP/")
+              ? "!system 1 日本語のテキスト"
+              : "!system 1 新文本",
+          ),
       },
-      "@/infra/language": { getCardResourceLocale: () => "zh-CN" },
+      "@/infra/language": { getCardResourceLocale: () => locale },
       "./cards": {},
     },
     { localStorage: { getItem: (key: string) => stored.get(key) ?? null } },
@@ -203,6 +211,13 @@ test("F-054 已加载的文本优先，缺失的条目才回退本地存储", as
   assert.equal(fetchStrings(Region.System, 1), "新文本");
   assert.equal(fetchStrings(Region.System, "2"), "本地文本");
   assert.equal(fetchStrings(Region.System, 3), "?");
+  locale = "ja-JP";
+  assert.equal(fetchStrings(Region.System, 1), "?");
+  assert.equal(fetchStrings(Region.System, 2), "日本語のキャッシュ");
+  await initStrings();
+  assert.equal(fetchStrings(Region.System, 1), "日本語のテキスト");
+  locale = "zh-CN";
+  assert.equal(fetchStrings(Region.System, 1), "新文本");
 });
 
 test("F-050/051 等待室清理只撤销本局待发的卡套和已知卡图，进入决斗时继续预热", async () => {
@@ -258,7 +273,7 @@ test("F-050/051 等待室清理只撤销本局待发的卡套和已知卡图，�
         },
       },
       "@/infra/cardImageRegistry": { cardImageRegistry: registry },
-      "@/infra/language": { getCardResourceLocale: () => "zh-CN" },
+      "@/infra/language": { getCardImageLocale: () => "en-US" },
       "@/stores/appearanceStore": {
         appearanceStore: {
           meMain: "sleeve-a",
@@ -344,6 +359,8 @@ test("F-040/041 线程启动失败当轮回退，已挂载后崩溃仍可检索�
       {
         "@/api": { isSuperReleaseCard: () => false },
         "@/api/ocgcore/cardSources": cardSources,
+        "@/api/ocgcore/cardColumnar": { columnarCacheKey },
+        "@/infra/cardResource": {},
         "@/infra/language": { getCardResourceLocale: () => "zh-CN" },
         "@/infra/pfetch": {
           pfetch: async () => {
@@ -381,6 +398,8 @@ test("F-040/041 线程启动失败当轮回退，已挂载后崩溃仍可检索�
   const replayDatabases = active.getReplaySqlResources().databases;
   assert.ok("columnarFingerprint" in replayDatabases);
   assert.deepEqual(replayDatabases.columnarFingerprint, {
+    releaseUrl: initInfo.releaseDbUrl,
+    preReleaseUrl: initInfo.preReleaseDbUrl,
     releaseFingerprint: fingerprintArrayBuffer(databases.release),
     preReleaseFingerprint: fingerprintArrayBuffer(databases.preRelease),
     preReleaseVersion: "v1",

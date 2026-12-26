@@ -8,7 +8,7 @@
   transform: translateY(-50%);
   z-index: 100;
   width: clamp(136px, 14vw, 200px);
-  max-height: calc(100dvh - 300px);
+  max-height: calc(100dvh / var(--duel-ui-scale) - 300px);
   display: flex;
   flex-direction: column;
   color: var(--ink-light);
@@ -263,20 +263,22 @@
   }
 }
 
-:global(html[data-duel-compact-tools]) {
+:global(html[data-duel-compact-tools]),
+:global(html[data-duel-portrait] .duel-right-rail:has(> [data-live-menu])) {
   .panel {
     margin: 0;
-    height: 40px;
+    height: var(--duel-toolbar-height);
+    font-size: calc(var(--duel-control-size) * 0.3);
   }
   .cards {
     padding: 0 2px;
   }
   .card {
-    min-height: 36px;
+    min-height: var(--duel-control-size);
     padding: 1px 3px;
   }
   .thumbnail {
-    width: 23px;
+    width: calc(var(--duel-control-size) * 0.63);
   }
   .heading {
     display: none;

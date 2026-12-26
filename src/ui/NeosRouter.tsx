@@ -28,6 +28,10 @@ const router = createBrowserRouter([
         },
       },
       {
+        path: "/replay",
+        lazy: () => import("./Replay"),
+      },
+      {
         path: "/build",
         lazy: async () => {
           // 桌面端进入构筑页时确保 Agent 运行时同步接入 editDeckStore 草稿保护。

@@ -2,20 +2,15 @@
 export async function prepareMainPhase() {
   const { getUIContainer } = await import("/src/container/compat.ts");
   const { ygopro } = await import("/src/api/index.ts");
-  const { connectionStore } = await import(
-    "/src/stores/connectionStore.ts"
-  );
+  const { connectionStore } = await import("/src/stores/connectionStore.ts");
   window.__stores = await import("/src/stores/index.ts");
   const { RoomStage } = window.__stores;
-  const { default: dispatch } = await import(
-    "/src/service/duel/gameMsg.ts"
-  );
+  const { default: dispatch } = await import("/src/service/duel/gameMsg.ts");
   const c = getUIContainer();
   const { matStore, roomStore } = c.context;
   connectionStore.set("connected");
   matStore.currentPlayer = 0;
   Object.assign(roomStore, {
-    requestedAI: true,
     mode: 0,
     joined: true,
     stage: RoomStage.DUEL_START,
@@ -40,7 +35,10 @@ export async function prepareMainPhase() {
     uuid: [zone, sequence, controller].join("-"),
     meta: { id: code, data: {}, text: {} },
     location: new ygopro.CardLocation({
-      zone, sequence, controller, position: ygopro.CardPosition.FACEUP_ATTACK,
+      zone,
+      sequence,
+      controller,
+      position: ygopro.CardPosition.FACEUP_ATTACK,
     }),
     counters: {},
     idleInteractivities: [],
@@ -51,7 +49,9 @@ export async function prepareMainPhase() {
   });
   window.__place = async (zone, count) => {
     const places = Array.from({ length: count + 1 }, (_, sequence) => ({
-      controller: 0, zone: ygopro.CardZone[zone], sequence,
+      controller: 0,
+      zone: ygopro.CardZone[zone],
+      sequence,
     }));
     await window.__game("select_place", { player: 0, places, count });
     return places;

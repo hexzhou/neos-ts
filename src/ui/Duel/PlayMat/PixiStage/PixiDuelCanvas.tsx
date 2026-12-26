@@ -49,19 +49,25 @@ export const PixiDuelCanvas: React.FC<PixiDuelCanvasProps> = ({
     if (!canvas || !host) return;
 
     let disposed = false;
+    let viewport: { width: number; height: number; scale: number } | undefined;
 
     const measureAndSync = () => {
-      const rect = host.getBoundingClientRect();
-      const width = Math.max(
-        1,
-        Math.round(rect.width || window.innerWidth || 1280),
-      );
+      // Canvas and hit anchors both use mat-local coordinates. The mat's
+      // CSS transform moves and scales them together to clear the picker.
+      const width = Math.max(1, host.clientWidth || window.innerWidth || 1280);
       const height = Math.max(
         1,
-        Math.round(rect.height || window.innerHeight || 720),
+        host.clientHeight || window.innerHeight || 720,
       );
       const scale = readAdaptiveScale();
+      if (
+        viewport?.width === width &&
+        viewport.height === height &&
+        viewport.scale === scale
+      )
+        return viewport;
       const nextViewport = { width, height, scale };
+      viewport = nextViewport;
       animator.setViewport(nextViewport);
       rendererRef.current?.resize(width, height);
       rendererRef.current?.requestRedraw();
@@ -99,6 +105,7 @@ export const PixiDuelCanvas: React.FC<PixiDuelCanvasProps> = ({
       attributes: true,
       attributeFilter: [
         "style",
+        "data-duel-desktop",
         "data-duel-portrait",
         "data-duel-landscape",
         "data-duel-stage",

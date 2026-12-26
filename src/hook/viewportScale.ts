@@ -1,8 +1,15 @@
 // Field coordinates leave room for the arc of a full hand above and below the mat.
 export const DUEL_DESIGN_HEIGHT = 920;
-export const TOUCH_DUEL_DESIGN_HEIGHT = 960;
+export const FULL_HAND_DESIGN_HEIGHT = 960;
 
-export type ViewportLayout = "default" | "landscapeDuel" | "portraitDuel";
+// Hand gap (4), action (44 + 4), separate chain (60 + 4) and toolbar (40).
+export const PORTRAIT_STACKED_SPACE = 156;
+
+export type ViewportLayout =
+  | "desktopDuel"
+  | "default"
+  | "landscapeDuel"
+  | "portraitDuel";
 
 export function fitViewport(
   width: number,
@@ -13,6 +20,25 @@ export function fitViewport(
   layout: ViewportLayout,
   bottomInset = 0,
 ) {
+  if (layout === "desktopDuel") {
+    // Match CardModal's drawer breakpoints. The chain and life panels
+    // are narrower. Keep the same gutter when the inspector closes.
+    const inspector =
+      width >= 1200 ? Math.min(280, width * 0.22) : Math.max(164, width * 0.19);
+    const uiScale = Math.max(1, Math.min(width / 1536, height / 864));
+    const rail = (inspector + 16) * uiScale;
+    // Allow the full hand arc, including the depth of the outer cards.
+    const scale = Math.min(
+      (width - 2 * rail) / designWidth,
+      height / FULL_HAND_DESIGN_HEIGHT,
+    );
+    return {
+      rail,
+      uiScale,
+      offsetY: 0,
+      scale: Number(Math.max(minScale, scale).toFixed(4)),
+    };
+  }
   // Reserve a readable column on narrow phones, without squeezing a square board.
   const rail =
     layout === "landscapeDuel"
@@ -34,13 +60,38 @@ export function fitViewport(
     1,
     (width - 2 * rail) / fieldWidth,
     availableHeight /
-      (layout === "default" ? designHeight : TOUCH_DUEL_DESIGN_HEIGHT),
+      (layout === "default" ? designHeight : FULL_HAND_DESIGN_HEIGHT),
   );
+  const fittedScale = Number(
+    Math.max(layout === "default" ? minScale : 0, scale).toFixed(4),
+  );
+  // A width-limited field can leave a large gap above the actions. Give
+  // the unused space to the reader, keeping room for even a stacked menu.
+  let offsetY = (top - bottom) / 2;
+  if (portrait) {
+    const gap = (height - FULL_HAND_DESIGN_HEIGHT * fittedScale) / 2;
+    offsetY = Math.max(
+      offsetY,
+      gap - Math.max(8, bottomInset) - PORTRAIT_STACKED_SPACE,
+    );
+  }
+  return { rail, uiScale: 1, offsetY, scale: fittedScale };
+}
+
+// Fit the live target rows below a centered picker. Row coordinates are in
+// mat units relative to its center, while the free interval is in CSS pixels.
+export function fitTargetRows(
+  first: number,
+  last: number,
+  start: number,
+  end: number,
+  scale: number,
+) {
+  const fitted = Math.min(scale, (end - start) / (last - first));
+  // Offer the full field instead of shrinking a 120-unit row below 24px.
+  if (fitted < Math.min(scale, 24 / 120)) return null;
   return {
-    rail,
-    offsetY: (top - bottom) / 2,
-    scale: Number(
-      Math.max(layout === "default" ? minScale : 0, scale).toFixed(4),
-    ),
+    zoom: fitted / scale,
+    offset: (start - first * fitted) / scale,
   };
 }

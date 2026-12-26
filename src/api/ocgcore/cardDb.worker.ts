@@ -1,5 +1,6 @@
 import type { SqlJsStatic } from "sql.js";
 
+import i18next from "@/infra/i18n";
 import { pfetch } from "@/infra/pfetch";
 import type { FtsParams } from "@/middleware/sqlite/fts";
 
@@ -21,7 +22,7 @@ import { validateCardDatabase } from "./cardSources";
 
 export type CardDbWorkerRequest =
   | { id: number; type: "READ_META"; locale: string }
-  | { id: number; type: "RESET_SQL_ERROR" }
+  | { id: number; type: "RESET_SQL_ERROR"; language: string }
   | {
       id: number;
       type: "VALIDATE";
@@ -53,7 +54,7 @@ export type CardDbWorkerRequest =
       wasmUrl: string;
     }
   | { id: number; type: "RELEASE_SQL" }
-  | { id: number; type: "SEARCH"; params: FtsParams };
+  | { id: number; type: "SEARCH"; params: FtsParams; cacheKey: string };
 
 export type CardDbWorkerResponse =
   | { type: "SQL_PROGRESS"; value: number }
@@ -79,8 +80,9 @@ export type CardDbWorkerResponse =
 
 const SQLITE_HEADER = "SQLite format 3\0";
 
-let activeView: FullColumnarView | undefined;
+let active: { cacheKey: string; view: FullColumnarView } | undefined;
 let sqlPromise: Promise<SqlJsStatic> | undefined;
+let cachedWasmBinary: ArrayBuffer | undefined;
 let sqlFailureMessage: string | undefined;
 
 class DeferredSqlError extends Error {}
@@ -93,27 +95,37 @@ function postProgress(value: number) {
 }
 
 /** 释放临时加载的 sql.js WASM 实例与引用，彻底归还 15+ MiB WASM 线性内存 */
-function releaseSqlEngine() {
+function releaseSqlEngine(dropBinary = false) {
   sqlPromise = undefined;
+  if (dropBinary) {
+    cachedWasmBinary = undefined;
+  }
 }
 
-/** 按需临时加载 sql.js（99% 二次打开缓存命中时绝不调用） */
+/** 按需临时加载 sql.js（99% 二次打开缓存命中时绝不调用；失败后同会话重试复用已下载的 wasmBinary） */
 function loadSql(wasmUrl: string): Promise<SqlJsStatic> {
   if (sqlFailureMessage !== undefined) {
     return Promise.reject(new DeferredSqlError(sqlFailureMessage));
   }
   if (!sqlPromise) {
-    sqlPromise = pfetch(wasmUrl, {
-      progressCallback: (value) => postProgress(value * 0.95),
-    })
-      .then((response) => response.arrayBuffer())
+    const binaryPromise = cachedWasmBinary
+      ? Promise.resolve(cachedWasmBinary)
+      : pfetch(wasmUrl, {
+          progressCallback: (value) => postProgress(value * 0.95),
+        })
+          .then((response) => response.arrayBuffer())
+          .then((wasmBinary) => {
+            if (
+              typeof WebAssembly?.validate === "function" &&
+              !WebAssembly.validate(wasmBinary)
+            ) {
+              throw new Error("数据库引擎文件不完整，请重试");
+            }
+            cachedWasmBinary = wasmBinary;
+            return wasmBinary;
+          });
+    sqlPromise = binaryPromise
       .then(async (wasmBinary) => {
-        if (
-          typeof WebAssembly?.validate === "function" &&
-          !WebAssembly.validate(wasmBinary)
-        ) {
-          throw new Error("数据库引擎文件不完整，请重试");
-        }
         const { default: initSqlJs } = await import("sql.js");
         const SQL = await initSqlJs({ wasmBinary });
         postProgress(1);
@@ -143,7 +155,7 @@ function validateRecoveredDatabase(SQL: SqlJsStatic, bytes: ArrayBuffer) {
          FROM datas JOIN texts USING(id) LIMIT 1`,
       ).length
     ) {
-      throw new Error("卡片数据库内容无效，请重试");
+      throw new Error(i18next.t("Errors:Contents"));
     }
   } finally {
     db.close();
@@ -153,7 +165,7 @@ function validateRecoveredDatabase(SQL: SqlJsStatic, bytes: ArrayBuffer) {
 function checkSqliteHeader(bytes: ArrayBuffer) {
   const header = new Uint8Array(bytes, 0, Math.min(16, bytes.byteLength));
   if (new TextDecoder().decode(header) !== SQLITE_HEADER) {
-    throw new Error("卡片数据库格式无效，请重试");
+    throw new Error(i18next.t("Errors:Format"));
   }
 }
 
@@ -170,6 +182,7 @@ async function handleMessage(message: CardDbWorkerRequest) {
     }
 
     case "RESET_SQL_ERROR": {
+      await i18next.changeLanguage(message.language);
       sqlFailureMessage = undefined;
       self.postMessage({
         id: message.id,
@@ -207,15 +220,12 @@ async function handleMessage(message: CardDbWorkerRequest) {
 
     case "LOAD_CACHED": {
       // 在同一只读事务中核对指纹并读取快照，避免其他标签页在两次读取间更新卡库。
+      const cacheKey = columnarCacheKey(message.locale, message);
       const cached = await readLatestColumnarCacheBlob(message.locale, {
         exactLocaleOnly: true,
-        expectedKey: columnarCacheKey(message.locale, message),
+        expectedKey: cacheKey,
       });
-      if (
-        !cached ||
-        cached.meta.releaseUrl !== message.releaseUrl ||
-        cached.meta.preReleaseUrl !== message.preReleaseUrl
-      ) {
+      if (!cached) {
         self.postMessage({
           id: message.id,
           ok: true,
@@ -227,7 +237,7 @@ async function handleMessage(message: CardDbWorkerRequest) {
         const { blob } = cached;
         const view = new FullColumnarView(blob);
         const coreBuffer = extractCoreColumnarSlice(blob);
-        activeView = view;
+        active = { cacheKey, view };
         // 命中缓存时异步刷新当前语种的活跃时间戳，失败不阻塞前台可用
         void touchColumnarCacheSavedAt(message.locale);
         postProgress(1);
@@ -261,8 +271,8 @@ async function handleMessage(message: CardDbWorkerRequest) {
           preRelease: message.preReleaseBytes,
         });
       } finally {
-        // 编译结束后立刻释放所有 sql.js WASM 实例引用
-        releaseSqlEngine();
+        // 编译结束后立刻释放所有 sql.js WASM 实例与二进制缓冲引用
+        releaseSqlEngine(true);
       }
 
       const view = new FullColumnarView(fullBuffer);
@@ -282,7 +292,7 @@ async function handleMessage(message: CardDbWorkerRequest) {
       // 原子写入 IndexedDB 派生缓存（失败不阻塞前台可用）
       await writeColumnarCache(meta, fullBuffer);
 
-      activeView = view;
+      active = { cacheKey: columnarCacheKey(meta.locale, meta), view };
       const coreBuffer = extractCoreColumnarSlice(fullBuffer);
       self.postMessage(
         {
@@ -297,8 +307,10 @@ async function handleMessage(message: CardDbWorkerRequest) {
     }
 
     case "SEARCH": {
-      if (!activeView) throw new Error("卡库尚未加载完成");
-      const results = activeView.search(message.params);
+      // A late compilation may belong to a previous language or database.
+      if (active?.cacheKey !== message.cacheKey)
+        throw new Error(i18next.t("Errors:Database"));
+      const results = active.view.search(message.params);
       self.postMessage({
         id: message.id,
         ok: true,

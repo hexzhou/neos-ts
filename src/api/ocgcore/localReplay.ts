@@ -1,4 +1,5 @@
 import { useConfig } from "@/config";
+import i18next from "@/infra/i18n";
 import { getCardResourceLocale } from "@/infra/language";
 import { cachedBinary } from "@/infra/resourceCache";
 import {
@@ -25,11 +26,15 @@ function loadReplayScripts(
     chunkSize: 5_000_000,
     signal: options.signal,
     progress: (progress) =>
-      options.onProgress?.(`正在加载录像脚本：${Math.round(progress * 100)}%`),
+      options.onProgress?.(
+        i18next.t("ReplayModal:Scripts", {
+          percent: Math.round(progress * 100),
+        }),
+      ),
     validate: (bytes) => {
       const view = new Uint8Array(bytes);
       if (view.length > 64 * 1024 * 1024 || !hasZipMagic(view))
-        throw new Error("录像脚本包格式无效");
+        throw new Error(i18next.t("Errors:ScriptArchive"));
     },
   });
 }
@@ -58,11 +63,16 @@ export async function renderLocalReplay(
   const url = import.meta.env.BASE_URL + import.meta.env.NEOS_REPLAY_SCRIPT;
   const sqlResources = getReplaySqlResources();
   const locale = resolveSafeCardLocale(sqlResources);
-  const getFallbackColumnarBuffer = () => getCoreColumnarBuffer?.();
+  const databases = sqlResources.databases;
+  const fingerprint =
+    "columnarFingerprint" in databases
+      ? databases.columnarFingerprint
+      : undefined;
+  const getFallbackColumnarBuffer = () => getCoreColumnarBuffer?.(fingerprint);
 
   // 若空闲复用 Worker 已持有同 URL 的脚本索引，跳过重复读取 15MB IndexedDB 与主线程拷贝。
   if (hasCachedReplayScripts?.(url)) {
-    options.onProgress?.("正在准备本地对局内核");
+    options.onProgress?.(i18next.t("ReplayModal:Core"));
     try {
       return await runReplayWorker(data, {
         ...options,
@@ -86,7 +96,7 @@ export async function renderLocalReplay(
   }
 
   const scripts = await loadReplayScripts(url, options);
-  options.onProgress?.("正在准备本地对局内核");
+  options.onProgress?.(i18next.t("ReplayModal:Core"));
   return runReplayWorker(data, {
     ...options,
     scriptsCacheKey: url,

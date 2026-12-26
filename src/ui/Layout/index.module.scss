@@ -70,16 +70,16 @@
     transition: transform 0.38s cubic-bezier(0.16, 0.84, 0.24, 1);
   }
   &:global(.active),
-  &:not(.disabled):hover {
+  &:hover {
     color: var(--ink-light);
     &::after {
       transform: none;
     }
   }
-  &:not(.disabled):hover .routeIcon svg {
+  &:hover .routeIcon svg {
     transform: translateX(2px) scale(1.06);
   }
-  &:not(.disabled):active .routeIcon svg {
+  &:active .routeIcon svg {
     transform: scale(0.94);
     transition-duration: 0.08s;
   }
@@ -94,10 +94,6 @@
     @media (prefers-reduced-motion: no-preference) {
       animation: railMarker 0.24s cubic-bezier(0.16, 0.84, 0.24, 1) both;
     }
-  }
-  &.disabled {
-    color: #b9bdbc;
-    cursor: not-allowed;
   }
 }
 .routeIcon {
@@ -213,6 +209,7 @@
     border-bottom-color: #fff;
   }
 }
+.mobileFullscreen,
 .mobileMenu {
   display: none;
 }
@@ -302,6 +299,29 @@
     padding: 0;
     .routeName {
       display: none;
+    }
+  }
+  .mobileFullscreen {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 0 clamp(2px, 10vw - 30px, 10px);
+    min-width: 44px;
+    min-height: 44px;
+    margin-right: 6px;
+    border: 0;
+    border-radius: 10px;
+    color: var(--ink-light);
+    background: transparent;
+    white-space: nowrap;
+    font: inherit;
+    cursor: pointer;
+    svg {
+      font-size: 18px;
+    }
+    &:active {
+      background: var(--hover);
     }
   }
   .mobileMenu {

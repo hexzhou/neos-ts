@@ -14,6 +14,7 @@
   flex: 1;
   min-height: 0;
   min-width: 0;
+  max-height: 50dvh;
   overflow-y: auto;
   gap: 16px;
   padding: 5px;
@@ -201,6 +202,7 @@
     line-height: 12px;
   }
   .groups {
+    max-height: none;
     gap: 6px;
     padding: 0;
   }
@@ -243,6 +245,7 @@
   }
   .groups {
     flex: none;
+    max-height: none;
     overflow: visible;
   }
 }

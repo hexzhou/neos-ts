@@ -439,6 +439,11 @@ export class ReplayPlayback {
               return;
             this.state.currentIndex = request.index;
           } else {
+            // 增量跨度 >= 4 帧时先让出一次事件循环把快照原地恢复与增量消息重放拆入不同宏任务，确保跨回合跳帧零 >50ms 长任务。
+            if (!request.inspection && request.index - startIndex >= 3) {
+              await this.delay(0);
+              if (this.session !== session || session.closed) return;
+            }
             // 包含目标消息本身，完成时牌面应显示该动作执行后的状态。
             for (
               let index = startIndex;
@@ -453,10 +458,10 @@ export class ReplayPlayback {
                 index,
                 this.timelineMessages[index],
               );
-              // 重建跳过演出，每 20 条增量消息交还一次事件循环，保持长录像与 64 帧跳帧零 >50ms 长任务。
+              // 重建跳过演出，每 10 条增量消息交还一次事件循环，保持长录像与 64 帧跳帧零 >50ms 长任务。
               if (
                 index < request.index &&
-                (index - startIndex + 1) % 20 === 0
+                (index - startIndex + 1) % 10 === 0
               ) {
                 await this.delay(0);
               }
@@ -466,10 +471,6 @@ export class ReplayPlayback {
                 if (index === request.index) {
                   await session.checkpoints?.afterSeekReconcile?.(inPlace);
                   if (this.session !== session || session.closed) return;
-                  if (request.index - startIndex >= 8) {
-                    await this.delay(0);
-                    if (this.session !== session || session.closed) return;
-                  }
                 }
                 // Each observation needs a fresh render token, including consecutive records.
                 if (inspect) this.state.revision++;

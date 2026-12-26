@@ -113,8 +113,12 @@
   transform-style: flat;
 
   &:focus-visible {
-    outline: 2px solid #73e1ff;
-    outline-offset: 2px;
+    outline: none;
+
+    .hitSurface {
+      outline: 2px solid var(--signal, #73e1ff);
+      outline-offset: 2px;
+    }
   }
 
   // 覆写原版 LinkArrows SVG 的 translateZ(3px)，保持平面零 3D 合成层并跟随透视倍率对齐。

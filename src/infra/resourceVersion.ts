@@ -1,11 +1,13 @@
 import { fetchCdnResource } from "./cdnProxy";
+import type { CardResourceFetcher } from "./pfetch";
 
 /** 版本检查失败时沿用资源原有的缓存策略。 */
 export async function readResourceVersion(
   url: string,
+  download: CardResourceFetcher = fetchCdnResource,
 ): Promise<string | undefined> {
   try {
-    const response = await fetchCdnResource(url, {
+    const response = await download(url, {
       init: { cache: "no-cache" },
       timeoutMs: 5_000,
     });

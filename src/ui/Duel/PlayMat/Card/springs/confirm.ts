@@ -2,18 +2,17 @@ import { easings } from "@react-spring/web";
 
 import { ygopro } from "@/api";
 import { duelAnimation, duelDuration } from "@/infra/duelAnimation";
+import type { CardConfirmOptions } from "@/infra/duelPresentationBus";
 import { presentationDelay } from "@/infra/presentationDelay";
 import { replayPresentation } from "@/infra/replayPresentation";
 import { type CardType, matStore } from "@/stores";
 import { settingStore } from "@/stores/settingStore";
 
+import { confirmStackPose } from "../../confirmGeometry";
 import type { SpringApi } from "./types";
 import { asyncStart, setImmediate } from "./utils";
 
-export interface ConfirmOptions {
-  signal?: AbortSignal;
-  onReturnStart?: () => void;
-}
+export type ConfirmOptions = CardConfirmOptions;
 
 export const confirm = async (props: {
   card: CardType;
@@ -58,28 +57,36 @@ export const confirm = async (props: {
   const distance = [HAND, DECK, EXTRA].includes(card.location.zone)
     ? current.height * 0.45
     : current.height * 0.12;
-  const timing = forActivation ? duelAnimation.reveal : duelAnimation.confirm;
+  const spread = options?.spread;
+  const timing = spread
+    ? duelAnimation.confirmSpread
+    : forActivation
+    ? duelAnimation.reveal
+    : duelAnimation.confirm;
+  const mine = matStore.isMe(card.location.controller);
+  const raised = spread
+    ? confirmStackPose(spread, mine)
+    : { y: current.y + (mine ? -1 : 1) * distance, z: current.z + 18 };
 
   try {
     // 展示期间保持置顶，保留手牌排列的角度，只翻开卡面。
     api.set({ zIndex: 100 });
+    // 表侧的墓地等卡片从正面转一周，归位时仍保持正面。
+    if (spread && current.ry === 0) api.set({ ry: 360 });
     await asyncStart(api)({
-      y:
-        current.y +
-        (matStore.isMe(card.location.controller) ? -1 : 1) * distance,
-      z: current.z + 18,
+      ...raised,
       ry: 0,
       config: {
         duration: duelDuration(timing.enter),
         clamp: true,
-        easing: easings.easeOutCubic,
+        easing: spread ? easings.easeInOutSine : easings.easeOutCubic,
       },
     });
     if (signal?.aborted) return;
     await presentationDelay(
       timing.hold,
       signal,
-      forActivation ? "animation" : "reading",
+      forActivation || spread ? "animation" : "reading",
     );
     if (signal?.aborted) return;
     options?.onReturnStart?.();

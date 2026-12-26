@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+
 import JSZip from "jszip";
 
 const official =
   "https://codeload.github.com/mycard/ygopro-scripts/zip/refs/heads/master";
 const competitive =
   "https://code.moenext.com/api/v4/projects/627/jobs/artifacts/master/download?job=server_rc";
+const coreScripts = ["constant.lua", "utility.lua", "procedure.lua"];
 
 async function download(url) {
   const response = await fetch(url, { signal: AbortSignal.timeout(120_000) });
@@ -44,18 +47,30 @@ export async function packageScripts(base, rc) {
     }
     if (!count) throw Error("No Lua scripts under " + root);
   }
-  for (const name of ["constant.lua", "utility.lua", "procedure.lua"]) {
+  for (const name of coreScripts) {
     if (!zip.file(name)) throw Error("Missing " + name);
   }
   return zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
 }
 
 export async function latestScripts() {
-  const [base, rc] = await Promise.all([
-    download(official),
-    download(competitive),
-  ]);
-  const source = await packageScripts(base, rc);
+  const localArchive = process.env.NEOS_REPLAY_SCRIPT_ARCHIVE;
+  let source;
+  if (localArchive) {
+    // Offline builds can reuse a script.zip emitted by a previous build.
+    source = await readFile(localArchive);
+    const zip = await JSZip.loadAsync(source, { checkCRC32: true });
+    for (const name of coreScripts) {
+      if (!(await zip.file(name)?.async("nodebuffer"))?.length)
+        throw Error("Missing or empty " + name);
+    }
+  } else {
+    const [base, rc] = await Promise.all([
+      download(official),
+      download(competitive),
+    ]);
+    source = await packageScripts(base, rc);
+  }
   const hash = createHash("sha256").update(source).digest("hex");
   console.log("MyCard server_rc script.zip SHA-256", hash);
   return { source, hash };

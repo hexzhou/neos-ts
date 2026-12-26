@@ -2,9 +2,14 @@ import { fetchCard, getStrings, ygopro } from "@/api";
 import { hintZones, maskHintText } from "@/api/duelHints";
 import { Container } from "@/container";
 import { callCardFocus } from "@/infra/duelPresentationBus";
+import i18next from "@/infra/i18n";
 import { isRebuilding } from "@/infra/replayPresentation";
 import { fetchCommonHintMeta, fetchSelectHintMeta } from "@/stores";
-import { formatZoneHint, type RawHint } from "@/stores/plainDuelState";
+import {
+  formatPlayerHint,
+  formatZoneHint,
+  type RawHint,
+} from "@/stores/plainDuelState";
 
 import MsgHint = ygopro.StocGameMessage.MsgHint;
 
@@ -22,7 +27,7 @@ export default async (container: Container, hint: MsgHint) => {
   const record = (text: string, code = 0) => {
     mat.hint.rawHint = rawHint;
     mat.hint.rawHintText = text;
-    mat.hint.esHint = (mat.isMe(hint.player) ? "我方" : "对方") + text;
+    mat.hint.esHint = formatPlayerHint(mat.isMe(hint.player), text);
     historyStore.putHint(context, hint.player, text, code);
     Object.assign(historyStore.historys[historyStore.historys.length - 1], {
       rawHint,
@@ -49,27 +54,39 @@ export default async (container: Container, hint: MsgHint) => {
       break;
     }
     case MsgHint.HintType.HINT_OPSELECTED:
-      record(`选择效果：${getStrings(hint.hint_data)}`);
+      record(`${i18next.t("Hint:Chosen")}${getStrings(hint.hint_data)}`);
       break;
     case MsgHint.HintType.HINT_RACE:
-      record(`宣言种族：${maskHintText(hint.hint_data, "race")}`);
+      record(
+        `${i18next.t("Hint:Race")}${maskHintText(hint.hint_data, "race")}`,
+      );
       break;
     case MsgHint.HintType.HINT_ATTRIB:
-      record(`宣言属性：${maskHintText(hint.hint_data, "attribute")}`);
+      record(
+        `${i18next.t("Hint:Attribute")}${maskHintText(
+          hint.hint_data,
+          "attribute",
+        )}`,
+      );
       break;
     case MsgHint.HintType.HINT_CODE:
       record(
-        `宣言卡名：${fetchCard(hint.hint_data).text.name || hint.hint_data}`,
+        `${i18next.t("Hint:Name")}${
+          fetchCard(hint.hint_data).text.name || hint.hint_data
+        }`,
         hint.hint_data,
       );
       break;
     case MsgHint.HintType.HINT_NUMBER:
-      record(`宣言数字：${hint.hint_data}`);
+      record(`${i18next.t("Hint:Number")}${hint.hint_data}`);
       break;
     case MsgHint.HintType.HINT_EFFECT:
     case MsgHint.HintType.HINT_CARD: {
       const meta = fetchCard(hint.hint_data);
-      record(`展示卡片：${meta.text.name || hint.hint_data}`, hint.hint_data);
+      record(
+        i18next.t("Hint:Reveal") + (meta.text.name || hint.hint_data),
+        hint.hint_data,
+      );
       mat.hint.detailCardCode = hint.hint_data;
       if (isRebuilding()) return;
       const current = captureRequest(container);

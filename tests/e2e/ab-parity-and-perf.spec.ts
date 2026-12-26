@@ -1697,7 +1697,7 @@ test.describe("Neos DOM vs PixiJS WebGL 4 维自动化 A/B 对拍与极致性能
             const check = () => {
               if (
                 document.querySelector(
-                  '[data-testid="duel-select-cards-modal"]',
+                  '[data-testid="field-selection"], [data-testid="duel-select-cards-modal"]',
                 )
               ) {
                 resolve();
@@ -1724,13 +1724,14 @@ test.describe("Neos DOM vs PixiJS WebGL 4 维自动化 A/B 对拍与极致性能
           };
         }, chainPayloads);
 
-        const chainDialog = page
-          .getByRole("dialog")
-          .filter({ has: page.getByTestId("duel-select-cards-modal") });
-        await expect(chainDialog).toBeVisible();
+        const chainPrompt = page.getByTestId("field-selection");
+        await expect(chainPrompt).toBeVisible();
 
-        // 最小化连锁弹窗并悬停场上连锁来源卡 (0-MZONE-2)，验证连锁关系徽章与关系虚线端点对齐卡边
-        await chainDialog.locator(".neos-modal-close").click();
+        // 若为展开画廊态则折叠收起看场，悬停场上连锁来源卡 (0-MZONE-2)，验证连锁关系徽章与关系虚线端点对齐卡边
+        const foldToggle = chainPrompt.getByTestId("field-selection-toggle");
+        if (await foldToggle.isVisible().catch(() => false)) {
+          await foldToggle.click();
+        }
         const fieldChainSource = page.locator(
           '[data-testid="duel-card"][data-card-controller="0"][data-card-zone="MZONE"][data-card-sequence="2"]',
         );
@@ -1821,9 +1822,8 @@ test.describe("Neos DOM vs PixiJS WebGL 4 维自动化 A/B 对拍与极致性能
           };
         });
 
-        // 恢复并取消连锁询问，提交 CTOS_RESPONSE
-        await chainDialog.locator(".neos-modal-close").click();
-        await chainDialog.getByTestId("duel-select-card-cancel").click();
+        // 取消连锁询问，提交 CTOS_RESPONSE
+        await chainPrompt.getByTestId("field-selection-cancel").click();
         await expect
           .poll(() =>
             page.evaluate(
@@ -2291,10 +2291,13 @@ test.describe("Neos DOM vs PixiJS WebGL 4 维自动化 A/B 对拍与极致性能
           selectModalPayloads,
         );
 
-        const selectModal = page.getByTestId("duel-select-cards-modal");
-        await expect(selectModal).toBeVisible();
-        const optionLocators = selectModal.getByTestId(
-          "duel-select-card-option",
+        // 上游 PR #158 下含手牌与墓地混合候选直接走中央横向卡图画廊 FieldSelection（手牌同步亮黄框）
+        const picker = page.getByTestId("field-selection");
+        await expect(picker).toBeVisible();
+        const choices = picker.getByTestId("field-selection-choices");
+        await expect(choices).toBeVisible();
+        const optionLocators = choices.locator(
+          '[data-testid="field-selection-target"], [data-testid="duel-select-card-option"]',
         );
         await expect(optionLocators).toHaveCount(4);
 
@@ -2322,22 +2325,14 @@ test.describe("Neos DOM vs PixiJS WebGL 4 维自动化 A/B 对拍与极致性能
 
         const modalInspections: CardModalSnapshot[] = [];
         // 依次点击第 6 张边缘手牌候选 (1000006) 与墓地候选 (1000008)，验证左侧 CardModal 实时联动
-        await selectModal
-          .locator(
-            '[data-testid="duel-select-card-option"][data-card-code="1000006"]',
-          )
-          .click();
+        await choices.locator('[data-card-code="1000006"]').click();
         modalInspections.push(await readCardModalSnapshot());
 
-        await selectModal
-          .locator(
-            '[data-testid="duel-select-card-option"][data-card-code="1000008"]',
-          )
-          .click();
+        await choices.locator('[data-card-code="1000008"]').click();
         modalInspections.push(await readCardModalSnapshot());
 
-        await page.getByTestId("duel-select-card-submit").click();
-        await expect(selectModal).toHaveCount(0);
+        await picker.getByTestId("field-selection-submit").click();
+        await expect(picker).toHaveCount(0);
         await expect
           .poll(() =>
             page.evaluate(
@@ -2678,7 +2673,7 @@ test.describe("Neos DOM vs PixiJS WebGL 4 维自动化 A/B 对拍与极致性能
     expect(webgl.shuffledCardInspection.name).toContain("次元幽闭");
     expect(webgl.fieldSelectionResponse).toEqual(dom.fieldSelectionResponse);
 
-    // 3. 5 类多角度卡片 .neos-dropdown 动作菜单视口可见、位于卡片正上方且水平偏差 <= 6px
+    // 3. 5 类多角度卡片 .neos-dropdown 动作菜单视口可见、位于卡片正上方且水平偏差 <= 0.5px
     for (const report of [dom, webgl]) {
       for (const sample of report.dropdownAlignments) {
         expect(
@@ -2691,8 +2686,8 @@ test.describe("Neos DOM vs PixiJS WebGL 4 维自动化 A/B 对拍与极致性能
         ).toBe(true);
         expect(
           sample.horizontalDeltaPx,
-          `${report.renderer} ${sample.targetLabel} 水平中心偏差 <= 6px`,
-        ).toBeLessThanOrEqual(6);
+          `${report.renderer} ${sample.targetLabel} 水平中心偏差 <= 0.5px`,
+        ).toBeLessThanOrEqual(0.5);
         expect(sample.actionTestIds.length).toBeGreaterThan(0);
       }
     }
@@ -2978,7 +2973,7 @@ test.describe("Neos DOM vs PixiJS WebGL 4 维自动化 A/B 对拍与极致性能
         } [${pt.dom.fieldSelectionResponse.join(",")}] | ${
           pt.webgl.shuffledCardInspection.name
         } [${pt.webgl.fieldSelectionResponse.join(",")}] | 100% 恒等 |`,
-        `| 5 类区域 .neos-dropdown 最大水平偏差 | ${maxDomDelta}px | ${maxWebglDelta}px | PASS (<=6px) |`,
+        `| 5 类区域 .neos-dropdown 最大水平偏差 | ${maxDomDelta}px | ${maxWebglDelta}px | PASS (<=0.5px) |`,
       );
     }
 

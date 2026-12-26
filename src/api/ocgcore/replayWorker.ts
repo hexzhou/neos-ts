@@ -3,6 +3,7 @@ import {
   setCdnProxyUnavailable,
 } from "@/infra/cdnProxy";
 
+import i18next from "../../infra/i18n.ts";
 import {
   getReleasedCardCodeMap,
   loadReleasedCardCodes,
@@ -205,14 +206,17 @@ export function runReplayWorker(
       () =>
         finish(
           new Error(
-            options.resources ? "本地录像演算超时" : "录像卡组解压超时",
+            options.resources
+              ? i18next.t("Errors:ReplayTimeout")
+              : i18next.t("Errors:ExtractTimeout"),
           ),
           undefined,
           true,
         ),
       options.resources ? 120_000 : 15_000,
     );
-    const abort = () => finish(new Error("录像加载已取消"), undefined, true);
+    const abort = () =>
+      finish(new Error(i18next.t("Errors:Cancelled")), undefined, true);
     const finish = (
       error?: Error,
       result?: ReplayWorkerResult,
@@ -316,6 +320,7 @@ export function runReplayWorker(
       const message = {
         data,
         game: options.game ?? 1,
+        language: i18next.language,
         resources: resourcesPayload,
         resourceKeys,
         cdnProxyUnavailable: isCdnProxyUnavailable(),
@@ -332,11 +337,7 @@ export function runReplayWorker(
       managed = acquireWorker();
       options.signal?.addEventListener("abort", abort, { once: true });
       managed.worker.onerror = () =>
-        finish(
-          new Error("录像处理失败，请检查录像格式和资源"),
-          undefined,
-          true,
-        );
+        finish(new Error(i18next.t("Errors:Worker")), undefined, true);
       managed.worker.onmessage = ({ data: response }) => {
         if (finished || !managed) return;
         try {

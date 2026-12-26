@@ -1,9 +1,10 @@
-import i18next from "i18next";
 import { subscribe } from "valtio";
 
 import type { ReplayPlaybackInput } from "@/api/ocgcore/replay";
 import { getUIContainer, initUIContainer } from "@/container/compat";
+import type { SessionSource } from "@/container/sessionSource";
 import { WebSocketStream } from "@/infra";
+import { isStandalone } from "@/infra/browser";
 import { beginLive, bindLive, failLive, leaveLive } from "@/infra/diagnostics";
 import {
   stopDuelDeckWarmup,
@@ -16,6 +17,7 @@ import {
 } from "@/middleware/socket";
 import { DuelResume } from "@/service/duelResume";
 import { pollSocketLooper } from "@/service/executor";
+import { isCustomAIRoom } from "@/service/room/aiMenu";
 import {
   matStore,
   placeStore,
@@ -28,6 +30,7 @@ import {
 } from "@/stores";
 import { connectionStore } from "@/stores/connectionStore";
 import { resetDuelDialogs } from "@/stores/duelDialogs";
+import i18next from "@/ui/I18N/resources";
 
 import { initializeApp } from "../Layout/utils";
 
@@ -36,6 +39,7 @@ let attempt = 0;
 let activeConnection: WebSocketStream | undefined;
 
 interface LiveSession extends LiveDuel {
+  readonly source: Exclude<SessionSource, "replay">;
   ip: string;
   player: string;
   passWd: string;
@@ -64,6 +68,7 @@ function canResume(session: LiveSession) {
   return (
     session.game === "playing" &&
     !!session.deck &&
+    roomStore.mode !== null &&
     location.pathname === "/duel" &&
     roomStore.stage === RoomStage.DUEL_START &&
     roomStore.localSeat !== undefined &&
@@ -77,11 +82,7 @@ function canResume(session: LiveSession) {
 export function backgroundSession() {
   if (!live || connectionStore.phase !== "connected" || !canResume(live))
     return;
-  if (
-    !window.matchMedia("(display-mode: standalone)").matches &&
-    !("standalone" in navigator && navigator.standalone)
-  )
-    return;
+  if (!isStandalone()) return;
   live.background = true;
   live.returnedAt = undefined;
 }
@@ -95,7 +96,7 @@ export function checkSessionConnection() {
   if (activeConnection?.isClosed() && connectionStore.phase === "connected") {
     transportFailure("closed", i18next.t("Match:RejoinDuel"));
   }
-  resumeIfNeeded();
+  if (connectionStore.recovery === "automatic") resumeDuel();
 }
 
 function transportFailure(
@@ -107,6 +108,8 @@ function transportFailure(
   // Receipt runs ahead of animation and the result modal. Keep draining the
   // stream, including on an error followed by close or a focus check.
   if (!kind && connectionStore.phase === "ended") return;
+  // A send or a focus check may have detected this close before onclose.
+  if (!kind && connectionStore.recovery) return;
   if (
     !kind &&
     live?.terminalPacket &&
@@ -118,35 +121,41 @@ function transportFailure(
     connectionStore.set("ended");
     return;
   }
-  if (!kind && live && connectionStore.phase === "connected") {
+  const resuming = connectionStore.phase === "resuming";
+  let recovery: typeof connectionStore.recovery;
+  if (
+    !kind &&
+    live &&
+    connectionStore.phase === "connected" &&
+    canResume(live)
+  ) {
     // WebKit can deliver the error just after visibilitychange or before focus.
-    live.interrupted =
-      canResume(live) &&
-      (live.background ||
-        (live.returnedAt !== undefined &&
-          Date.now() - live.returnedAt < 15_000));
+    recovery =
+      live.background ||
+      (live.returnedAt !== undefined && Date.now() - live.returnedAt < 15_000)
+        ? "automatic"
+        : "manual";
   }
   failLive(kind ?? (state === "closed" ? "ws_closed" : "ws_error"));
   replayStore.archive();
-  if (
-    state !== "closed" ||
-    connectionStore.phase === "resuming" ||
-    live?.interrupted
-  )
+  if (state !== "closed" || resuming || recovery === "automatic")
     activeConnection?.close();
   resetDuelDialogs(true);
   matStore.stopClock();
   connectionStore.set(
     state === "closed" && !trainingStore.error ? "disconnected" : "error",
-    trainingStore.error || message,
+    trainingStore.error ||
+      (resuming ? i18next.t("Match:ResumeFailed") : message),
+    recovery,
   );
-  resumeIfNeeded();
+  if (recovery === "automatic") resumeDuel();
 }
 
-function consume(conn: WebSocketStream, token: number, replay: boolean) {
+function consume(conn: WebSocketStream, token: number, source: SessionSource) {
+  const replay = source === "replay";
   if (!replay) bindLive(conn);
   activeConnection = conn;
-  initUIContainer(conn);
+  initUIContainer(conn, source);
   void pollSocketLooper(getUIContainer()).catch((error) => {
     if (token !== attempt) return;
     clearTimeout(resumeTimer);
@@ -157,15 +166,18 @@ function consume(conn: WebSocketStream, token: number, replay: boolean) {
     matStore.stopClock();
     connectionStore.set(
       "error",
-      error instanceof Error ? error.message : "对局数据处理失败，请返回大厅",
+      error instanceof Error
+        ? error.message
+        : i18next.t("Errors:ProcessingDuel"),
     );
   });
 }
 
-function resumeIfNeeded() {
+export function resumeDuel() {
   const session = live;
   if (
-    !session?.interrupted ||
+    !connectionStore.recovery ||
+    !session ||
     session.background ||
     document.hidden ||
     !navigator.onLine ||
@@ -178,9 +190,11 @@ function resumeIfNeeded() {
     (_, i) => roomStore.players[i]?.name ?? "",
   );
   const deck = session.deck;
-  if (!deck || players.some((name) => !name)) return;
+  if (!deck || players.some((name) => !name)) {
+    connectionStore.set("error", i18next.t("Match:ResumeFailed"));
+    return;
+  }
 
-  session.interrupted = false;
   session.returnedAt = undefined;
   const token = ++attempt;
   activeConnection?.close();
@@ -189,7 +203,7 @@ function resumeIfNeeded() {
   beginLive();
   connectionStore.set("resuming");
   connectionStore.offline = false;
-  const failed = i18next.t("Match:RejoinDuel");
+  const failed = i18next.t("Match:ResumeFailed");
   try {
     const resume = new DuelResume(
       {
@@ -230,7 +244,7 @@ function resumeIfNeeded() {
         connectionStore.set("connected");
       },
     });
-    consume(conn, token, false);
+    consume(conn, token, session.source);
     connectionStore.generation++;
     resumeTimer = setTimeout(() => {
       if (token === attempt) transportFailure("error", failed, "ws_timeout");
@@ -253,7 +267,8 @@ function waitForRoom(conn: WebSocketStream, token: number): Promise<void> {
       error ? reject(new Error(error)) : resolve();
     };
     const inspect = () => {
-      if (token !== attempt) return finish("已取消连接");
+      if (token !== attempt)
+        return finish(i18next.t("Errors:CancelConnection"));
       if (roomStore.errorMsg) return finish(roomStore.errorMsg);
       if (["error", "disconnected", "idle"].includes(connectionStore.phase)) {
         return finish(
@@ -267,7 +282,7 @@ function waitForRoom(conn: WebSocketStream, token: number): Promise<void> {
     const timer = setTimeout(() => {
       if (token === attempt) failLive("ws_timeout");
       conn.close();
-      finish("服务器尚未确认加入房间，请检查房间信息后重试");
+      finish(i18next.t("Errors:JoinTimeout"));
     }, 20_000);
     inspect();
   });
@@ -288,35 +303,44 @@ function waitForReplayStart(
       error ? reject(new Error(error)) : resolve();
     };
     const inspect = () => {
-      if (token !== attempt) return finish("已取消回放");
+      if (token !== attempt) return finish(i18next.t("Errors:CancelReplay"));
       if (connectionStore.phase === "error")
-        return finish(connectionStore.message || "录像启动失败");
+        return finish(
+          connectionStore.message || i18next.t("Errors:StartReplay"),
+        );
       if (replayStore.playbackReady) finish();
     };
     const stopReplay = subscribe(replayStore, inspect, true);
     const stopConnection = subscribe(connectionStore, inspect, true);
     const timer = setTimeout(() => {
       conn.close();
-      finish("录像没有完成开局，请重试");
+      finish(i18next.t("Errors:MissingStart"));
     }, 20_000);
     inspect();
   });
 }
 
 /** 建立独立会话并等待服务端确认入房；false 表示该次连接已被取消。 */
-export const connectSrvpro = async (params: {
-  ip: string;
-  player: string;
-  passWd: string;
-  spectate?: boolean;
-  replay?: boolean;
-  replayData?: ReplayPlaybackInput;
-  customOnConnected?: (conn: WebSocketStream) => void;
-  singlePlayer?: boolean;
-  deferDeckUpload?: boolean;
-  training?: TrainingSession;
-  signal?: AbortSignal;
-}): Promise<boolean> => {
+export const connectSrvpro = async (
+  params: {
+    ip: string;
+    player: string;
+    passWd: string;
+    spectate?: boolean;
+    customOnConnected?: (conn: WebSocketStream) => void;
+    singlePlayer?: boolean;
+    deferDeckUpload?: boolean;
+    allowRoomAI?: boolean;
+    allowSpectatorSwitch?: boolean;
+    training?: TrainingSession;
+    signal?: AbortSignal;
+  } & (
+    | { source: "replay"; replayData: ReplayPlaybackInput }
+    | { source: LiveSession["source"] }
+  ),
+): Promise<boolean> => {
+  const { source } = params;
+  const replay = source === "replay";
   if (params.signal?.aborted) return false;
   disconnectSession();
   // 必须先结束旧会话再保存训练快照，避免旧连接的清理覆盖新状态。
@@ -324,7 +348,7 @@ export const connectSrvpro = async (params: {
     resetUniverse();
     trainingStore.start(params.training);
   }
-  if (!params.replay) beginLive();
+  if (!replay) beginLive();
   const token = attempt;
   const abort = () => {
     if (token === attempt) disconnectSession();
@@ -332,26 +356,31 @@ export const connectSrvpro = async (params: {
   params.signal?.addEventListener("abort", abort, { once: true });
   roomStore.reset();
   roomStore.localPlayerName = params.player;
-  roomStore.enteredWithoutCode = !params.replay && !params.passWd;
+  roomStore.enteredWithoutCode = !replay && !params.passWd;
   roomStore.isSinglePlayer = params.singlePlayer ?? false;
+  roomStore.allowsRoomAI =
+    source === "custom" &&
+    params.allowRoomAI !== false &&
+    !params.training &&
+    !params.singlePlayer &&
+    isCustomAIRoom(params.passWd);
   roomStore.deferDeckUpload = params.deferDeckUpload ?? false;
-  roomStore.requestedAI = !params.replay && /^AI(?:,|#|$)/.test(params.passWd);
+  roomStore.allowSpectatorSwitch = params.allowSpectatorSwitch !== false;
   connectionStore.set("initializing");
   let initialized = false;
   try {
     await initializeApp();
     initialized = true;
     if (token !== attempt) return false;
-    if (params.training?.deck) {
-      warmDuelDeckSession(params.training.deck);
-    }
-    if (!params.replay && !navigator.onLine)
-      throw new Error("当前网络不可用，请联网后重试");
+    if (params.training?.deck) warmDuelDeckSession(params.training.deck);
+    if (!replay && !navigator.onLine)
+      throw new Error(i18next.t("Errors:Offline"));
     let conn: WebSocketStream;
-    if (params.replay && params.replayData) {
+    if (replay) {
       conn = initReplaySocket(params.replayData);
     } else {
       live = {
+        source,
         ip: params.ip,
         player: params.player,
         passWd: params.passWd,
@@ -359,7 +388,6 @@ export const connectSrvpro = async (params: {
         pendingChats: new Set(),
         turns: [],
         background: false,
-        interrupted: false,
       };
       conn = initSocket({
         ...params,
@@ -371,9 +399,9 @@ export const connectSrvpro = async (params: {
         },
       });
     }
-    consume(conn, token, !!params.replay);
-    connectionStore.set(params.replay ? "idle" : "connecting");
-    if (!params.replay) {
+    consume(conn, token, source);
+    connectionStore.set(replay ? "idle" : "connecting");
+    if (!replay) {
       // 先启动消息消费再等待入房，否则 joined 和服务器错误无法被处理。
       await conn.opened;
       if (token !== attempt) return false;
@@ -389,7 +417,7 @@ export const connectSrvpro = async (params: {
       disconnectSession();
       throw error;
     }
-    if (!params.replay) failLive("ws_error");
+    if (!replay) failLive("ws_error");
     activeConnection?.close();
     matStore.stopClock();
     connectionStore.set(

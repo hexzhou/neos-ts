@@ -1,4 +1,5 @@
 import {
+  ArrowLeftOutlined,
   CheckOutlined,
   DeleteOutlined,
   EditOutlined,
@@ -9,18 +10,23 @@ import {
   UndoOutlined,
 } from "@ant-design/icons";
 import { HTML5toTouch } from "rdndmb-html5-to-touch";
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDragDropManager } from "react-dnd";
 import { DndProvider } from "react-dnd-multi-backend";
 import { useTranslation } from "react-i18next";
-import { LoaderFunction } from "react-router-dom";
+import {
+  LoaderFunction,
+  useLocation,
+  useNavigate,
+  useNavigationType,
+} from "react-router-dom";
 import { proxy, useSnapshot } from "valtio";
 import { subscribeKey } from "valtio/utils";
 
 import { type CardMeta, forbidden, forbidden_408 } from "@/api";
-import { isExtraDeckCard } from "@/common";
 import { AudioActionType, changeScene } from "@/infra/audio";
 import {
+  accountStore,
   deckStore,
   type IDeck,
   initStore,
@@ -48,6 +54,7 @@ import {
 } from "@/ui/Shared";
 import { Type } from "@/ui/Shared/DeckZone";
 import { SaveReplayButton } from "@/ui/Shared/SaveReplayButton";
+import { useRequireLogin } from "@/ui/Shared/useRequireLogin";
 import { TrainingModal } from "@/ui/Training/TrainingModal";
 
 import { CardDetail } from "./CardDetail";
@@ -55,10 +62,14 @@ import { DeckDatabase } from "./DeckDatabase";
 import { DeckSelect } from "./DeckSelect";
 import styles from "./index.module.scss";
 import { editDeckStore } from "./store";
+import { DeckTour, type Step, steps } from "./Tour";
+import { hasSeenDeckTour } from "./Tour/firstVisit";
+import { useAddCard } from "./useAddCard";
 import {
   copyDeckToClipboard,
   downloadDeckAsYDK,
   editingDeckToIDeck,
+  primaryZone,
 } from "./utils";
 
 export const loader: LoaderFunction = async () => {
@@ -97,7 +108,17 @@ export const loader: LoaderFunction = async () => {
 export const selectedCard = proxy({
   id: 23995346,
   open: false,
+  zone: "main" as Type,
 });
+
+export function showSelectedCard(
+  card: CardMeta,
+  zone: Type = primaryZone(card),
+) {
+  selectedCard.id = card.id;
+  selectedCard.zone = zone;
+  selectedCard.open = true;
+}
 
 export const Component: React.FC = () => (
   <DndProvider options={HTML5toTouch}>
@@ -110,6 +131,21 @@ Component.displayName = "Build";
 
 const Workbench = () => {
   const dragDrop = useDragDropManager();
+  const [tour, setTour] = useState<{ step: Step; automatic: boolean }>();
+  const step = tour?.step;
+  const [showDecks, setShowDecks] = useState(false);
+  const startButton = useRef<HTMLButtonElement>(null);
+  const visit = useCallback((next?: Step, automatic = false) => {
+    if (next) {
+      selectedCard.open = false;
+      if (next === "Search" || next === "Add" || next === "Filter")
+        setShowDecks(false);
+      if (next === "Find" || next === "Use") setShowDecks(true);
+    } else if (!automatic) {
+      startButton.current?.focus({ preventScroll: true });
+    }
+    setTour(next ? { step: next, automatic } : undefined);
+  }, []);
   const snapDecks = useSnapshot(deckStore);
   const { progress } = useSnapshot(initStore.sqlite);
   const {
@@ -125,6 +161,10 @@ const Workbench = () => {
     deckDraftStore.resume();
     if (progress === 1) void deckDraftStore.sync();
   }, [progress]);
+
+  useEffect(() => {
+    if (progress === 1 && !hasSeenDeckTour()) visit(steps[0], true);
+  }, [progress, visit]);
 
   const selectEntry = async (id: string) => {
     const select = async (discard = false) => {
@@ -147,6 +187,23 @@ const Workbench = () => {
     };
     await select();
   };
+
+  // Only a fresh lobby link requests a switch. History traversal resumes the draft.
+  const { state } = useLocation();
+  const navigationType = useNavigationType();
+  const navigate = useNavigate();
+  const returnToRoom = state?.returnTo === "/waitroom";
+  const requestedDeck = useRef<string | undefined>(
+    navigationType === "PUSH" ? state?.editDeckId : undefined,
+  );
+  useEffect(() => {
+    const id = requestedDeck.current;
+    if (!id || progress !== 1 || saving || loading) return;
+    requestedDeck.current = undefined;
+    if (deckLibraryStore.selectedEntry?.id === id && id !== entryId)
+      void selectEntry(id);
+  }, [progress, saving, loading, entryId]);
+
   const handleDeckEditorReset = async () => {
     if (await deckDraftStore.reset()) message.info(i18n("ResetSuccessful"));
   };
@@ -186,6 +243,7 @@ const Workbench = () => {
     <section
       className={styles.studio}
       data-native-pinch-zoom
+      data-tour-step={step}
       onTouchMoveCapture={(event) => {
         if (event.touches.length < 2) return;
         // Two fingers on different cards each look like one target touch to
@@ -196,6 +254,15 @@ const Workbench = () => {
     >
       <header className={styles.masthead}>
         <h1>{i18n("StudioTitle")}</h1>
+        <Button
+          ref={startButton}
+          disabled={progress !== 1}
+          aria-expanded={!!step}
+          icon={<QuestionCircleOutlined />}
+          onClick={() => visit(step ? undefined : steps[0])}
+        >
+          {i18n("DeckTour:Start")}
+        </Button>
       </header>
       <div className={styles.layout}>
         <div className={styles.sider}>
@@ -243,10 +310,16 @@ const Workbench = () => {
                   onSave={handleDeckEditorSave}
                   onShuffle={handleDeckEditorShuffle}
                   onSort={handleDeckEditorSort}
+                  returnToRoom={returnToRoom}
+                  onReturnToRoom={() => navigate(-1)}
                 />
               </div>
               <div className={styles.select}>
-                <DeckDatabase />
+                <DeckDatabase
+                  showMdproDecks={showDecks}
+                  setShowMdproDecks={setShowDecks}
+                  guideAdd={step === "Add"}
+                />
               </div>
             </>
           ) : (
@@ -256,6 +329,7 @@ const Workbench = () => {
           )}
         </div>
       </div>
+      {tour && <DeckTour {...tour} onVisit={visit} />}
     </section>
   );
 };
@@ -304,11 +378,6 @@ const DOUBLE_CLICK_HANDLERS: Record<Type, (card: CardMeta) => void> = {
   },
 };
 
-const showSelectedCard = (card: CardMeta) => {
-  selectedCard.id = card.id;
-  selectedCard.open = true;
-};
-
 /** 仅在卡组名称输入框内部保留 sync: true，保障中文拼音 IME 不吞字，避免整棵编辑器同步重绘。 */
 const DeckNameInput: React.FC<{ disabled?: boolean }> = memo(({ disabled }) => {
   const { t: i18n } = useTranslation("BuildDeck");
@@ -321,7 +390,7 @@ const DeckNameInput: React.FC<{ disabled?: boolean }> = memo(({ disabled }) => {
       variant="borderless"
       size="small"
       disabled={disabled}
-      prefix={<EditOutlined />}
+      prefix={<EditOutlined aria-hidden />}
       onChange={(e) => {
         editDeckStore.deckName = e.target.value;
         editDeckStore.edited = true;
@@ -344,7 +413,7 @@ const EditorDeckZone: React.FC<{
       switch (event.button) {
         // 左键
         case 0:
-          showSelectedCard(card);
+          showSelectedCard(card, type);
           break;
         // 中键
         case 1:
@@ -389,6 +458,8 @@ export const DeckEditor: React.FC<{
   onClear: () => void;
   onReset: () => void;
   onSave: () => void;
+  returnToRoom?: boolean;
+  onReturnToRoom?: () => void;
 }> = ({
   cloud,
   saving,
@@ -400,8 +471,12 @@ export const DeckEditor: React.FC<{
   onSave,
   onShuffle,
   onSort,
+  returnToRoom,
+  onReturnToRoom,
 }) => {
   const { message } = useFeedback();
+  const { user } = useSnapshot(accountStore);
+  const requireLogin = useRequireLogin();
   const snapEditDeck = useSnapshot(editDeckStore);
   const { environment: env, selected, revision } = useSnapshot(banlistStore);
   const selectedBanlist = env === "408" ? forbidden_408 : forbidden;
@@ -427,13 +502,7 @@ export const DeckEditor: React.FC<{
   // 中键换区域与右键删除都携带索引，保证操作用户选中的同名卡副本。
   const handleSwitchCard = useCallback(
     (type: Type, card: CardMeta, index?: number) => {
-      const cardType = card.data.type ?? 0;
-      const isSide = type === "side";
-      const targetType = isSide
-        ? isExtraDeckCard(cardType)
-          ? "extra"
-          : "main"
-        : "side";
+      const targetType = type === "side" ? primaryZone(card) : "side";
       const { result, reason } = editDeckStore.canAdd(card, targetType, type);
       if (result) {
         editDeckStore.remove(type, card, index);
@@ -470,6 +539,15 @@ export const DeckEditor: React.FC<{
             </div>
           </div>
           <div className={styles.saveActions}>
+            {returnToRoom && onReturnToRoom && (
+              <Button
+                data-testid="deck-return-room"
+                icon={<ArrowLeftOutlined />}
+                onClick={onReturnToRoom}
+              >
+                {i18n("ReturnToRoom")}
+              </Button>
+            )}
             <Button
               className={styles.editorSave}
               type="primary"
@@ -479,10 +557,23 @@ export const DeckEditor: React.FC<{
               disabled={loading}
               data-testid="deck-save"
               aria-label={cloud ? i18n("SaveToCloud") : i18n("SaveLocally")}
-              onClick={() => onSave()}
+              onClick={() => {
+                if (!cloud || requireLogin("EditorCloud")) onSave();
+              }}
             >
               {cloud ? i18n("SaveToCloud") : i18n("SaveLocally")}
             </Button>
+            {!cloud && !user && (
+              <Button
+                type="text"
+                size="small"
+                disabled={saving || loading}
+                aria-haspopup="dialog"
+                onClick={() => requireLogin("EditorCloud")}
+              >
+                {i18n("DeckSelect:PublishCloud")}
+              </Button>
+            )}
             {cloud && (
               <Button
                 type="text"
@@ -611,6 +702,51 @@ export const DeckEditor: React.FC<{
   );
 };
 
+const CardQuantities = ({ card }: { card: CardMeta }) => {
+  const deck = useSnapshot(editDeckStore);
+  const { zone: selectedZone } = useSnapshot(selectedCard);
+  const { t } = useTranslation("BuildDeck");
+  const add = useAddCard();
+  return ([primaryZone(card), "side"] as const).map((type) => {
+    const zone = t(DECK_ZONE_HEADING_KEYS[type]);
+    const count = deck[type].filter((copy) => copy.id === card.id).length;
+    return (
+      <div key={type} role="group" aria-label={zone} data-tour-zone={type}>
+        <span>{zone}</span>
+        <Button
+          data-tour={type === selectedZone ? "minus" : undefined}
+          aria-label={t("RemoveFromZone", { zone })}
+          disabled={!count}
+          onClick={() => {
+            // Undo the newest copy first, preserving the order of earlier copies.
+            const index = editDeckStore[type]
+              .map((copy) => copy.id)
+              .lastIndexOf(card.id);
+            editDeckStore.remove(type, card, index);
+          }}
+        >
+          −
+        </Button>
+        <output aria-label={zone}>{count}</output>
+        <Button
+          type="primary"
+          data-tour={
+            type !== "side"
+              ? editDeckStore.canAdd(card, type, "search").result
+                ? "plus"
+                : "limit"
+              : undefined
+          }
+          aria-label={t("AddToZone", { zone })}
+          onClick={() => add(card, type)}
+        >
+          +
+        </Button>
+      </div>
+    );
+  });
+};
+
 const HigherCardDetail: React.FC = () => {
   const { id, open } = useSnapshot(selectedCard);
   return (
@@ -618,6 +754,7 @@ const HigherCardDetail: React.FC = () => {
       open={open}
       code={id}
       onClose={() => (selectedCard.open = false)}
+      renderFooter={(card) => <CardQuantities card={card} />}
     />
   );
 };

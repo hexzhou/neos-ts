@@ -1,6 +1,8 @@
 import { expect, type Page, test } from "@playwright/test";
+
 import { collectPrivateActions } from "../../agent/src/duel/actions.ts";
 import { observeDuel } from "../../agent/src/duel/observe.ts";
+import { mockLobbyResources } from "./helpers/lobbyResources";
 
 // Exercise the real UI and protocol adapters with a captured transport.
 async function setup(page: Page) {
@@ -44,13 +46,18 @@ async function setup(page: Page) {
       },
     ];
     window.__phaseMessage = async (bytes: number[]) => {
-      const { default: handle } = await import("/src/service/onSocketMessage.ts");
+      const { default: handle } = await import(
+        "/src/service/onSocketMessage.ts"
+      );
       const { getUIContainer } = await import("/src/container/compat.ts");
       const wire = new Uint8Array(bytes.length + 3);
       new DataView(wire.buffer).setUint16(0, bytes.length + 1, true);
       wire[2] = 1;
       wire.set(bytes, 3);
-      await handle(getUIContainer(), new MessageEvent("message", {data: wire.buffer}));
+      await handle(
+        getUIContainer(),
+        new MessageEvent("message", { data: wire.buffer }),
+      );
     };
     stores.matStore.turnCount = 3;
     stores.matStore.selfType = 1;
@@ -137,8 +144,14 @@ test("rock, scissors and paper use the server's wire values and display each pla
     ["paper", 3, "rock"],
   ] as const) {
     await page.evaluate(async () => {
-      const { eventbus, Task } = await import("/src/infra/index.ts");
-      eventbus.emit(Task.Mora);
+      const { default: selectHand } = await import(
+        "/src/service/mora/selectHand.ts"
+      );
+      const { getUIContainer } = await import("/src/container/compat.ts");
+      selectHand(getUIContainer(), {
+        msg: "stoc_select_hand",
+        stoc_select_hand: {},
+      });
     });
     await page.getByTestId(`waitroom-mora-${mora}`).click();
     expect((await packets(page)).at(-1)!.slice(2)).toEqual([3, wire]);
@@ -151,7 +164,8 @@ test("rock, scissors and paper use the server's wire values and display each pla
           "/src/service/room/handResult.ts"
         );
         const { getUIContainer } = await import("/src/container/compat.ts");
-        const msg = adaptStoc({proto: 5,
+        const msg = adaptStoc({
+          proto: 5,
           exData: new Uint8Array([wire, other]),
         });
         handleResult(getUIContainer(), msg);
@@ -334,7 +348,11 @@ test("field controls follow the EX zone and own deck across viewport sizes and r
         const b = (await ex.boundingBox())!;
         const c = (await chain.boundingBox())!;
         const d = (await deck.boundingBox())!;
-        const outside = (await page.locator('[data-testid="duel-zone"][data-zone="REMOVED"][data-controller="0"]').boundingBox())!;
+        const outside = (await page
+          .locator(
+            '[data-testid="duel-zone"][data-zone="REMOVED"][data-controller="0"]',
+          )
+          .boundingBox())!;
         const scale = b.width / 120;
         return (
           a.x > b.x + b.width &&
@@ -354,11 +372,18 @@ test("field controls follow the EX zone and own deck across viewport sizes and r
     await expect(chain).toHaveAttribute("data-chain-setting", "all");
   }
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await page.evaluate(() => window.__phaseMessage([11,0,0,0,0,0,0,0,1,1,0]));
+  await page.evaluate(() =>
+    window.__phaseMessage([11, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0]),
+  );
   await phase.click();
   await expect(page.getByTestId("duel-phase-picker")).toBeVisible();
-  await expect(page.getByRole("dialog", {name: "选择阶段"})).toHaveCSS("transform", "none");
-  await page.screenshot({ path: testInfo.outputPath("phase-picker-desktop.png") });
+  await expect(page.getByRole("dialog", { name: "选择阶段" })).toHaveCSS(
+    "transform",
+    "none",
+  );
+  await page.screenshot({
+    path: testInfo.outputPath("phase-picker-desktop.png"),
+  });
   await page.getByTestId("duel-phase-battle").click();
   expect((await packets(page)).at(-1)!.slice(2)).toEqual([1, 6, 0, 0, 0]);
   await page.screenshot({ path: testInfo.outputPath("field-controls.png") });
@@ -438,110 +463,290 @@ test("card-effect rock-paper-scissors uses the same protocol mapping", async ({
     );
     const { default: handle } = await import("/src/service/duel/handResult.ts");
     const { getUIContainer } = await import("/src/container/compat.ts");
-    handle(getUIContainer(), decodeGame(new Uint8Array([133, 2 | (1 << 2)])).hand_res);
+    handle(
+      getUIContainer(),
+      decodeGame(new Uint8Array([133, 2 | (1 << 2)])).hand_res,
+    );
   });
   await expect(page.getByText(/我方出示拳头，对方出示剪刀/)).toBeVisible();
 });
 
+test("Japanese waiting room and duel prompts preserve the response and turn number", async ({
+  page,
+}, info) => {
+  await mockLobbyResources(page);
+  await page.route("**/strings.conf", (route) =>
+    route.fulfill({
+      body: [
+        "!system 1010 地",
+        "!system 1011 水",
+        "!system 1012 炎",
+        "!system 1020 戦士族",
+        "!system 1021 魔法使い族",
+        "!system 1022 天使族",
+        "!system 1340 リプレイを保存しますか？",
+        "!system 1500 デュエルを終了します。",
+        "!victory 0x0 がサレンダーしました。",
+      ].join("\n"),
+    }),
+  );
+  await page.addInitScript(() => localStorage.setItem("language", "ja"));
+  await setup(page);
+  await navigate(page, "/waitroom");
+  await expect(page.getByTestId("waitroom-ready-toggle")).toHaveText(
+    "準備完了",
+  );
+  await expect(
+    page.getByRole("heading", { name: "ルームチャット" }),
+  ).toBeVisible();
+  await page.screenshot({
+    path: info.outputPath("room.png"),
+    animations: "disabled",
+  });
+  await roomPacket(page, 0x21, [0x1b]);
+  const emptySeat = page.getByTestId("waitroom-player-op");
+  await expect(emptySeat).toContainText("参加待ち");
+  await expect(emptySeat.getByRole("img")).toHaveCount(0);
+  await navigate(page, "/duel");
+  const phase = page.getByTestId("duel-phase-select");
+  await expect(phase).toHaveAccessibleName(
+    "ターン3、メインフェイズ1、フェイズ選択",
+  );
+  await page.getByTestId("duel-chain-setting").click();
+  const available = page.getByTestId("duel-chain-setting-available");
+  await expect(available).toHaveAccessibleName("チェーン確認・発動可能時");
+  await available.click();
+  await page.evaluate(() =>
+    window.__phaseMessage([11, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0]),
+  );
+  await phase.click();
+  await expect(page.getByTestId("duel-phase-end")).toHaveAccessibleName(
+    "エンドフェイズ",
+  );
+  await page.screenshot({
+    path: info.outputPath("phase.png"),
+    animations: "disabled",
+  });
+  await page.getByTestId("duel-phase-end").click();
+  expect((await packets(page)).at(-1)!.slice(2)).toEqual([1, 7, 0, 0, 0]);
+  await page.evaluate(async () => {
+    const { default: select } = await import(
+      "/src/service/duel/rockPaperScissors.ts"
+    );
+    void select({ player: 0 });
+  });
+  await expect(page.getByText("じゃんけんの手を選んでください")).toBeVisible();
+  await page
+    .getByTestId("duel-option-item")
+    .filter({ hasText: "グー" })
+    .dblclick();
+  expect((await packets(page)).at(-1)!.slice(2)).toEqual([1, 2, 0, 0, 0]);
+  for (const [message, label] of [
+    [140, "種族"],
+    [141, "属性"],
+  ] as const) {
+    await page.evaluate((id) => {
+      void window.__phaseMessage([id, 0, 2, 7, 0, 0, 0]);
+    }, message);
+    await expect(
+      page.getByText(`${label}を2種類宣言してください`),
+    ).toBeVisible();
+    const choices = page.getByTestId("duel-option-item");
+    const submit = page.getByTestId("duel-option-submit");
+    await choices.first().click();
+    await expect(submit).toBeDisabled();
+    await choices.nth(2).click();
+    await submit.click();
+    expect((await packets(page)).at(-1)!.slice(2)).toEqual([1, 5, 0, 0, 0]);
+  }
+  await page.evaluate(() => {
+    void window.__phaseMessage([5, 1, 0]);
+  });
+  const end = page.getByTestId("duel-end-modal");
+  await expect(end).toContainText("サレンダー");
+  await expect(end).not.toContainText("がサレンダー");
+  await page.screenshot({
+    path: info.outputPath("result.png"),
+    animations: "disabled",
+  });
+});
 
-test("MDPRO3 phase picker respects server flags and sends each phase response only once", async ({page}, info) => {
+test("Japanese chat and unsupported message feedback keep the surrender action", async ({
+  page,
+}) => {
+  await mockLobbyResources(page);
+  await page.addInitScript(() => localStorage.setItem("language", "ja"));
+  await setup(page);
+  await navigate(page, "/duel");
+  await page.getByRole("button", { name: "チャット", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "送信", exact: true }),
+  ).toBeVisible();
+  await page.evaluate(async () => {
+    const { chatStore, matStore } = await import("/src/stores/index.ts");
+    chatStore.sender = 8;
+    chatStore.message = "server message";
+    matStore.unimplemented = 254;
+  });
+  await expect(page.locator(".duel-chat")).toContainText("システム");
+  const alert = page.getByRole("alert").filter({ hasText: "コード 254" });
+  await expect(alert).toContainText("サレンダーしてロビーに戻ります");
+  await expect(alert.getByRole("img")).toHaveCount(0);
+  await alert.getByRole("button", { name: "閉じる" }).click();
+  await expect(page).toHaveURL(/\/match/);
+  expect(await packets(page)).toContainEqual([1, 0, 20]);
+});
+
+test("MDPRO3 phase picker respects server flags and sends each phase response only once", async ({
+  page,
+}, info) => {
   await setup(page);
   await navigate(page, "/duel");
   const button = page.getByTestId("duel-phase-select");
   const picker = page.getByTestId("duel-phase-picker");
   await expect(button).toBeDisabled();
-  await page.evaluate(() => window.__phaseMessage([11,0,0,0,0,0,0,0,0,1,0]));
+  await page.evaluate(() =>
+    window.__phaseMessage([11, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0]),
+  );
   await expect(button).toHaveAttribute("data-available-phases", "end");
   await expect(page.getByTestId("duel-phase-turn")).toHaveText("TURN 3");
   await expect(button).toHaveAttribute("data-hint", "true");
   await button.click();
   await expect(picker.locator("button[data-phase]")).toHaveCount(6);
-  await expect(page.getByTestId("duel-phase-main1")).toHaveAttribute("aria-current", "step");
-  for (const phase of ["draw", "standby", "battle", "main2"]) await expect(page.getByTestId(`duel-phase-${phase}`)).toBeDisabled();
+  await expect(page.getByTestId("duel-phase-main1")).toHaveAttribute(
+    "aria-current",
+    "step",
+  );
+  for (const phase of ["draw", "standby", "battle", "main2"])
+    await expect(page.getByTestId(`duel-phase-${phase}`)).toBeDisabled();
   await page.getByTestId("duel-phase-main1").click();
   await expect(picker).not.toBeVisible();
   expect(await packets(page)).toEqual([]);
-  const agentActions = await collectPrivateActions(page, await observeDuel(page));
-  expect(agentActions.filter(action => action.kind === "phase").map(action => action.phase)).toEqual(["end"]);
+  const agentActions = await collectPrivateActions(
+    page,
+    await observeDuel(page),
+  );
+  expect(
+    agentActions
+      .filter((action) => action.kind === "phase")
+      .map((action) => action.phase),
+  ).toEqual(["end"]);
   await button.click();
   await expect(picker).toBeVisible();
-  await expect(page.getByRole("dialog", {name: "选择阶段"})).toHaveCSS("transform", "none");
+  await expect(page.getByRole("dialog", { name: "选择阶段" })).toHaveCSS(
+    "transform",
+    "none",
+  );
   await page.keyboard.press("Escape");
   await expect(picker).not.toBeVisible();
   await button.click();
-  await page.getByRole("button", {name: /^取\s*消$/}).click();
+  await page.getByRole("button", { name: /^取\s*消$/ }).click();
   expect(await packets(page)).toEqual([]);
-  await page.setViewportSize({width: 390, height: 844});
+  await page.setViewportSize({ width: 390, height: 844 });
   await button.click();
   for (const phase of ["draw", "standby", "main1", "battle", "main2", "end"]) {
     const box = (await page.getByTestId(`duel-phase-${phase}`).boundingBox())!;
     expect(box.x).toBeGreaterThanOrEqual(0);
     expect(box.x + box.width).toBeLessThanOrEqual(390);
   }
-  await expect(page.getByRole("dialog", {name: "选择阶段"})).toHaveCSS("transform", "none");
+  await expect(page.getByRole("dialog", { name: "选择阶段" })).toHaveCSS(
+    "transform",
+    "none",
+  );
   await page.getByTestId("duel-phase-end").hover();
-  await page.screenshot({path: info.outputPath("phase-picker-mobile.png"), animations: "disabled"});
+  await page.screenshot({
+    path: info.outputPath("phase-picker-mobile.png"),
+    animations: "disabled",
+  });
   await page.getByTestId("duel-phase-end").click();
-  expect((await packets(page)).at(-1)!.slice(2)).toEqual([1,7,0,0,0]);
+  expect((await packets(page)).at(-1)!.slice(2)).toEqual([1, 7, 0, 0, 0]);
   await expect(button).toBeDisabled();
   await expect(picker).not.toBeVisible();
-  await button.evaluate(element => { element.click(); element.click(); });
+  await button.evaluate((element) => {
+    element.click();
+    element.click();
+  });
   expect((await packets(page)).length).toBe(1);
-  await page.setViewportSize({width: 1280, height: 720});
-  for (const [target, response] of [["main2",2],["end",3]] as const) {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  for (const [target, response] of [
+    ["main2", 2],
+    ["end", 3],
+  ] as const) {
     await page.evaluate(async () => {
-      const {matStore} = await import("/src/stores/index.ts");
-      const {ygopro} = await import("/src/api/index.ts");
-      matStore.phase.currentPhase = ygopro.StocGameMessage.MsgNewPhase.PhaseType.BATTLE_START;
-      await window.__phaseMessage([10,0,0,0,1,1]);
+      const { matStore } = await import("/src/stores/index.ts");
+      const { ygopro } = await import("/src/api/index.ts");
+      matStore.phase.currentPhase =
+        ygopro.StocGameMessage.MsgNewPhase.PhaseType.BATTLE_START;
+      await window.__phaseMessage([10, 0, 0, 0, 1, 1]);
     });
     await button.click();
-    await expect(page.getByTestId("duel-phase-battle")).toHaveAttribute("aria-current", "step");
+    await expect(page.getByTestId("duel-phase-battle")).toHaveAttribute(
+      "aria-current",
+      "step",
+    );
     await expect(page.getByTestId("duel-phase-main1")).toBeDisabled();
     await page.getByTestId(`duel-phase-${target}`).click();
-    expect((await packets(page)).at(-1)!.slice(2)).toEqual([1,response,0,0,0]);
+    expect((await packets(page)).at(-1)!.slice(2)).toEqual([
+      1,
+      response,
+      0,
+      0,
+      0,
+    ]);
     await expect(button).toBeDisabled();
   }
 });
 
-test("phase commands expire on other choices, card responses, turn changes and disconnect", async ({page}) => {
+test("phase commands expire on other choices, card responses, turn changes and disconnect", async ({
+  page,
+}) => {
   await setup(page);
-  await navigate(page,"/duel");
+  await navigate(page, "/duel");
   const button = page.getByTestId("duel-phase-select");
-  await page.evaluate(() => window.__phaseMessage([11,0,0,0,0,0,0,0,1,1,0]));
+  await page.evaluate(() =>
+    window.__phaseMessage([11, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0]),
+  );
   await button.click();
   // A new card-selection prompt must close and invalidate the phase picker.
   await page.evaluate(async () => {
     const { default: gameMsg } = await import("/src/service/duel/gameMsg.ts");
     const { getUIContainer } = await import("/src/container/compat.ts");
-    void gameMsg(getUIContainer(), {msg: "stoc_game_msg",stoc_game_msg: {gameMsg: "select_yes_no",select_yes_no: {player: 0, effect_description: 0}}});
+    void gameMsg(getUIContainer(), {
+      msg: "stoc_game_msg",
+      stoc_game_msg: {
+        gameMsg: "select_yes_no",
+        select_yes_no: { player: 0, effect_description: 0 },
+      },
+    });
   });
   await expect(button).toBeDisabled();
   await expect(page.getByTestId("duel-phase-picker")).not.toBeVisible();
   await page.evaluate(async () => {
-    const {resetDuelDialogs} = await import("/src/stores/duelDialogs.ts");
+    const { resetDuelDialogs } = await import("/src/stores/duelDialogs.ts");
     resetDuelDialogs();
-    await window.__phaseMessage([11,0,0,0,0,0,0,0,1,1,0]);
-    const {sendSelectIdleCmdResponse} = await import("/src/api/index.ts");
-    const {getUIContainer} = await import("/src/container/compat.ts");
+    await window.__phaseMessage([11, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0]);
+    const { sendSelectIdleCmdResponse } = await import("/src/api/index.ts");
+    const { getUIContainer } = await import("/src/container/compat.ts");
     sendSelectIdleCmdResponse(getUIContainer().conn, 5);
   });
   await expect(button).toBeDisabled();
-  await page.evaluate(() => window.__phaseMessage([11,0,0,0,0,0,0,0,1,1,0]));
+  await page.evaluate(() =>
+    window.__phaseMessage([11, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0]),
+  );
   await button.click();
-  await page.evaluate(() => window.__phaseMessage([40,1]));
+  await page.evaluate(() => window.__phaseMessage([40, 1]));
   await expect(button).toBeDisabled();
   await expect(button.locator("..")).toHaveAttribute("data-owner", "opponent");
   await expect(page.getByTestId("duel-phase-turn")).toHaveText("TURN 4");
   await expect(page.getByTestId("duel-phase-picker")).not.toBeVisible();
   await page.evaluate(async () => {
-    const {matStore} = await import("/src/stores/index.ts");
+    const { matStore } = await import("/src/stores/index.ts");
     matStore.currentPlayer = 0;
-    await window.__phaseMessage([11,0,0,0,0,0,0,0,1,1,0]);
+    await window.__phaseMessage([11, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0]);
   });
   await button.click();
   await page.evaluate(async () => {
-    const {resetDuelDialogs} = await import("/src/stores/duelDialogs.ts");
+    const { resetDuelDialogs } = await import("/src/stores/duelDialogs.ts");
     resetDuelDialogs(true);
   });
   await expect(button).toBeDisabled();
@@ -549,34 +754,43 @@ test("phase commands expire on other choices, card responses, turn changes and d
   expect((await packets(page)).length).toBe(1);
 });
 
-test("phase status remains visible for spectators and replays and shows battle substeps", async ({page}) => {
+test("phase status remains visible for spectators and replays and shows battle substeps", async ({
+  page,
+}) => {
   await setup(page);
-  await navigate(page,"/duel");
+  await navigate(page, "/duel");
   const button = page.getByTestId("duel-phase-select");
-  for (const [phase, step] of [[16,"01"],[32,"02"],[64,"03"]] as const) {
-    await page.evaluate(phase => window.__phaseMessage([41,phase,0]), phase);
+  for (const [phase, step] of [
+    [16, "01"],
+    [32, "02"],
+    [64, "03"],
+  ] as const) {
+    await page.evaluate(
+      (phase) => window.__phaseMessage([41, phase, 0]),
+      phase,
+    );
     await expect(button).toContainText("Battle");
     await expect(page.getByTestId("duel-phase-step")).toHaveText(step);
   }
   await page.evaluate(async () => {
-    const {matStore} = await import("/src/stores/index.ts");
+    const { matStore } = await import("/src/stores/index.ts");
     matStore.selfType = 3;
-    await window.__phaseMessage([10,0,0,0,1,1]);
+    await window.__phaseMessage([10, 0, 0, 0, 1, 1]);
   });
   await expect(button).toBeVisible();
   await expect(button).toBeDisabled();
   await page.evaluate(async () => {
-    const {matStore, replayStore} = await import("/src/stores/index.ts");
+    const { matStore, replayStore } = await import("/src/stores/index.ts");
     matStore.selfType = 1;
     replayStore.isReplay = true;
   });
   await expect(button).toBeDisabled();
   await page.evaluate(async () => {
-    const {matStore, replayStore} = await import("/src/stores/index.ts");
+    const { matStore, replayStore } = await import("/src/stores/index.ts");
     replayStore.isReplay = false;
     matStore.selfType = 2;
     matStore.currentPlayer = 1;
-    await window.__phaseMessage([10,1,0,0,0,1]);
+    await window.__phaseMessage([10, 1, 0, 0, 0, 1]);
   });
   await expect(button).toBeEnabled();
   await expect(button).toHaveAttribute("data-available-phases", "end");
@@ -630,7 +844,9 @@ test("waiting remains visible across a public dice result until this seat receiv
   await page.evaluate(() => window.__phaseMessage([3]));
   await expect(result).toBeHidden();
   await expect(waiting).toBeVisible();
-  await page.evaluate(() => window.__phaseMessage([11, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0]));
+  await page.evaluate(() =>
+    window.__phaseMessage([11, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0]),
+  );
   await expect(waiting).toBeHidden();
 });
 

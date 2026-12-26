@@ -8,11 +8,13 @@ import {
   setCookie,
 } from "@/api";
 import { useConfig } from "@/config";
+import { fetchCardResource } from "@/infra/cardResource";
 import { reportInitializationError } from "@/infra/diagnostics";
 import { initGlassTier } from "@/infra/glassTier";
 import { readResourceVersion } from "@/infra/resourceVersion";
 import sqliteMiddleWare, { sqliteCmd } from "@/middleware/sqlite";
 import { accountStore, deckStore, initStore, type User } from "@/stores";
+import i18next from "@/ui/I18N/resources";
 
 const { assetsPath, releaseResource, preReleaseResource, env408Resource } =
   useConfig();
@@ -66,8 +68,8 @@ export const initDeck = async () => {
 export const initForbidden = async () => {
   if (!initStore.forbidden) {
     await Promise.all([
-      forbidden.init(releaseResource.lflist),
-      forbidden_408.init(env408Resource.lflist),
+      forbidden.init(releaseResource.lflist, fetchCardResource),
+      forbidden_408.init(env408Resource.lflist, fetchCardResource),
     ]);
     initStore.forbidden = true;
   }
@@ -100,6 +102,7 @@ export const initializeApp = (): Promise<void> => {
   // 卡库和分类列表共用一次版本检查，资源重试也保持同一版本。
   const versionPromise = (preReleaseVersion ??= readResourceVersion(
     preReleaseResource.version,
+    fetchCardResource,
   ));
   initialization = Promise.allSettled([
     initDeck(),
@@ -116,7 +119,7 @@ export const initializeApp = (): Promise<void> => {
     .catch((error) => {
       initStore.diagnosticId = reportInitializationError(error);
       initStore.error =
-        error instanceof Error ? error.message : "初始化失败，请重试";
+        error instanceof Error ? error.message : i18next.t("Errors:Init");
       throw error;
     })
     .finally(() => {

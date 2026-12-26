@@ -4,17 +4,20 @@ import { fetchCard, fetchStrings, Region } from "@/api";
 import { counterState } from "@/service/duel/counters";
 import { validCounterPayment } from "@/stores/counterPayment";
 import { Button, InputNumber } from "@/ui/controls";
+import i18next from "@/ui/I18N/resources";
 import { YgoCard } from "@/ui/Shared";
 
 import fieldStyles from "../../PlayMat/FieldSelection/index.module.scss";
 import { describeLocation } from "../../PlayMat/FieldSelection/location";
 import { useDecisionPriority } from "../../useDecisionPriority";
+import { useFieldChoiceBounds } from "../../usePanelBounds";
 import { NeosModal } from "../NeosModal";
 import styles from "./index.module.scss";
 
 export const CheckCounterModal = () => {
   const { request, payment, focused, onBoard, other } =
     useSnapshot(counterState);
+  const setBar = useFieldChoiceBounds();
   useDecisionPriority(onBoard ? payment?.id : undefined);
   if (!request || !payment) return null;
   const { counts } = payment.state;
@@ -25,13 +28,13 @@ export const CheckCounterModal = () => {
     Region.Counter,
     `0x${request.counterType.toString(16)}`,
   );
-  const title = `请移除${min}个${name}`;
+  const title = i18next.t("Duel:Remove", { count: min, name });
   const set = payment.set;
   const confirm = payment.submit;
   const input = (index: number) => (
     <InputNumber
       className={styles["input-number"]}
-      aria-label="移除数量"
+      aria-label={i18next.t("Duel:Amount")}
       min={0}
       max={options[index].max}
       precision={0}
@@ -45,15 +48,16 @@ export const CheckCounterModal = () => {
       disabled={!validCounterPayment(counts, request)}
       onClick={() => confirm()}
     >
-      {onBoard ? "确认" : "finish"}
+      {onBoard ? i18next.t("Duel:Confirm") : i18next.t("Duel:Done")}
     </Button>
   );
   if (onBoard)
     return (
       <div
+        ref={setBar}
         className={fieldStyles.bar}
         role="region"
-        aria-label="移除指示物"
+        aria-label={i18next.t("Duel:RemoveCounters")}
         data-testid="field-counter"
       >
         <span>{title}</span>
@@ -70,7 +74,8 @@ export const CheckCounterModal = () => {
                 }}
               >
                 {describeLocation(options[i].location)} ·{" "}
-                {fetchCard(options[i].code).text.name || "未知卡片"}
+                {fetchCard(options[i].code).text.name ||
+                  i18next.t("Duel:UnknownCard")}
               </Button>
             ))}
           </div>

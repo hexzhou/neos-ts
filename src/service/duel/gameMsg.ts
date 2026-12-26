@@ -1,5 +1,6 @@
 import { ygopro } from "@/api";
 import { Container } from "@/container";
+import i18next from "@/infra/i18n";
 import { getLookahead } from "@/infra/packetLookahead";
 import { beginCardReveal, receivedDuelEnd } from "@/middleware/socket";
 import { replayStore } from "@/stores";
@@ -96,13 +97,15 @@ export default async function handleGameMsg(
   if (mat.hint.detailCardCode !== undefined)
     mat.hint.detailCardCode = undefined;
   const interactive = ActiveList.includes(msg.gameMsg);
-  // 只有需要玩家确认的多卡面板会阻塞结算，逐张公开应按原包序播完。
+  // 只有实战玩家面对超过 3 张卡的确认面板会阻塞等待点击，其余公开均自动播完并保留阅读时间。
+  const { FirstStrike, SecondStrike } =
+    ygopro.StocGameMessage.MsgStart.PlayerType;
+  const isLivePlayer =
+    !replayStore.isReplay &&
+    (mat.selfType === FirstStrike || mat.selfType === SecondStrike);
   const automaticReveal =
     msg.gameMsg === "confirm_cards" &&
-    (msg.confirm_cards.is_decktop ||
-      msg.confirm_cards.extraTop ||
-      msg.confirm_cards.skipPanel ||
-      msg.confirm_cards.cards.length <= 3);
+    (!isLivePlayer || msg.confirm_cards.cards.length <= 3);
   const mayPrompt =
     interactive || (msg.gameMsg === "confirm_cards" && !automaticReveal);
   const replacesPrompt =
@@ -219,7 +222,7 @@ export default async function handleGameMsg(
       container.context.historyStore.putHint(
         container.context,
         msg.location.controller,
-        "错过发动时点",
+        i18next.t("Hint:Missed"),
         msg.code,
       );
       break;
@@ -228,7 +231,7 @@ export default async function handleGameMsg(
         container.context.historyStore.putHint(
           container.context,
           msg.player,
-          "随机选中",
+          i18next.t("Hint:Random"),
           container.context.cardStore.find(loc)?.code,
         );
       break;
@@ -341,7 +344,7 @@ export default async function handleGameMsg(
         container.context.historyStore.putHint(
           container.context,
           msg.win.win_player,
-          "赢得整场比赛",
+          i18next.t("Hint:MatchWin"),
           code,
         );
       mat.matchKill = undefined;

@@ -125,7 +125,7 @@
 .wrap {
   display: flex;
   align-items: flex-end;
-  padding-bottom: max(18px, 11vh);
+  padding-bottom: max(18px, 11vh / var(--duel-ui-scale));
   :global(.neos-modal) {
     top: 0;
     margin: 0 auto;
@@ -315,4 +315,13 @@
   .disc span { font-size: 12px; }
   .node::after { display: none; }
   .nodeMark { height: 16px; line-height: 16px; }
+}
+
+// Keep the five-kana standby label inside the circular button.
+.control .button:lang(ja) strong {
+  font-size: 23px;
+  white-space: nowrap;
+}
+.button:lang(ja)[data-current-phase="standby"] strong {
+  font-size: 19px;
 }

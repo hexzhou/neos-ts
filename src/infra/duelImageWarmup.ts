@@ -3,7 +3,7 @@ import {
   type CardImagePriority,
   cardImageRegistry,
 } from "@/infra/cardImageRegistry";
-import { getCardResourceLocale } from "@/infra/language";
+import { getCardImageLocale } from "@/infra/language";
 import { appearanceStore, sleeveUrl } from "@/stores/appearanceStore";
 import type { IDeck } from "@/stores/deckStore";
 
@@ -123,7 +123,7 @@ export function warmDuelDeckSession(
     return;
   }
 
-  const locale = getCardResourceLocale();
+  const locale = getCardImageLocale();
   const orderedCodes = [
     ...deck.main,
     ...deck.extra,

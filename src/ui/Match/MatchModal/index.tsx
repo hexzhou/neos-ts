@@ -1,16 +1,28 @@
+import { DownOutlined } from "@ant-design/icons";
 import React, { ChangeEvent, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate } from "react-router-dom";
-import { v4 as uuid } from "uuid";
 import { proxy, useSnapshot } from "valtio";
 
-import { sendChat } from "@/api";
+import { forbidden, sendChat } from "@/api";
 import { useConfig } from "@/config";
+import { formatServerAddress } from "@/config/server";
 import { normalizeWebSocketAddress, WebSocketStream } from "@/infra";
+import {
+  buildRoomCode,
+  createRoomCodeFallbackName,
+  initialRoomCodeOptions,
+  ROOM_CODE_MAX_LENGTH,
+  type RoomCodeIssue,
+  type RoomCodeOptions,
+  supportsRoomCode,
+} from "@/service/room/roomCode";
 import { accountStore, roomStore } from "@/stores";
 import { Button, Input, Select, useFeedback } from "@/ui/controls";
+import i18next from "@/ui/I18N/resources";
 import { LobbyDialog } from "@/ui/Shared/LobbyDialog";
 
+import { AdvancedRoomOptions } from "../AdvancedRoomOptions";
 import { connectSrvpro, disconnectSession } from "../util";
 import styles from "./index.module.scss";
 
@@ -20,6 +32,7 @@ const serverConfig = NeosConfig.servers;
 const KOISHI_INDEX = 0;
 const PRERELEASE_INDEX = 3;
 const ENV_408 = 4;
+const ENV_1103 = serverConfig.findIndex((server) => server.name === "1103");
 const CUSTOM_SERVER = -1;
 const CUSTOM_SERVER_ADDRESS_KEY = "neos.customServerAddress";
 
@@ -47,7 +60,9 @@ export const MatchModal: React.FC = ({}) => {
   const [nickname, setPlayer] = useState<string | undefined>(
     location.state?.roomNickname,
   );
-  const player = nickname ?? (user?.username || defaultPlayer || "Guest");
+  const player =
+    nickname ??
+    (user?.username || defaultPlayer || i18next.t("MatchModal:Guest"));
   const [passwd, setPasswd] = useState(defaultPassword);
   const [serverId, setServerId] = useState(0);
   const [customAddress, setCustomAddress] = useState(() => {
@@ -59,12 +74,40 @@ export const MatchModal: React.FC = ({}) => {
   });
   const [addressError, setAddressError] = useState("");
   const [confirmLoading, setConfirmLoading] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [advanced, setAdvanced] = useState<RoomCodeOptions>(
+    initialRoomCodeOptions,
+  );
+  const [roomName, setRoomName] = useState("");
+  const [fallbackName, setFallbackName] = useState(createRoomCodeFallbackName);
+  const [advancedApplied, setAdvancedApplied] = useState(false);
   const navigate = useNavigate();
   const { t: i18n } = useTranslation("MatchModal");
   const isCustomServer = serverId === CUSTOM_SERVER;
+  const is1103 = ENV_1103 !== -1 && serverId === ENV_1103;
+  const roomCodeSupported = supportsRoomCode(serverId);
   const serverAddress = isCustomServer
     ? customAddress
     : normalizeWebSocketAddress(genServerAddress(serverId));
+  const roomCodeBuild = buildRoomCode(
+    advanced,
+    roomName,
+    fallbackName,
+    forbidden.items.length,
+  );
+  const roomCodeIssues: RoomCodeIssue[] = [];
+  if (roomCodeSupported) {
+    if (advancedApplied)
+      roomCodeIssues.push(
+        ...roomCodeBuild.issues.filter((issue) => issue.field !== "password"),
+      );
+    if (passwd.length > ROOM_CODE_MAX_LENGTH)
+      roomCodeIssues.push({
+        field: "password",
+        kind: "tooLong",
+        length: passwd.length,
+      });
+  }
 
   useEffect(() => {
     try {
@@ -78,40 +121,75 @@ export const MatchModal: React.FC = ({}) => {
     setPlayer(event.target.value);
   };
   const handleServerChange = (value: number) => {
+    if (value === serverId) return;
     setServerId(value);
     setAddressError("");
+    setAdvancedOpen(false);
+    setAdvanced(initialRoomCodeOptions);
+    setRoomName("");
+    setFallbackName(createRoomCodeFallbackName());
+    setAdvancedApplied(false);
+    setPasswd(defaultPassword);
   };
   const handlePasswdChange = (event: ChangeEvent<HTMLInputElement>) => {
     setPasswd(event.target.value);
   };
-  const send408Hint = (conn: WebSocketStream) => {
-    setTimeout(
-      () =>
-        sendChat(
-          conn,
-          "由于技术原因，408环境卡池内可用卡牌暂无法直接标出，某些卡片实际使用的是旧效果，例如混沌之黑魔术师、多尔·多拉、死之卡组破坏病毒...",
-        ),
-      1000,
+  const applyRoomCode = (next: RoomCodeOptions, name = roomName) => {
+    setAdvanced(next);
+    setRoomName(name);
+    setAdvancedApplied(true);
+    setPasswd(
+      buildRoomCode(next, name, fallbackName, forbidden.items.length).password,
     );
+  };
+  const changeRoomName = (name: string) => applyRoomCode(advanced, name);
+  const toggleAdvanced = () => {
+    if (!advancedOpen && !roomName.trim() && passwd.trim()) {
+      const delimiter = passwd.lastIndexOf("#");
+      setRoomName(
+        delimiter === -1 ? passwd.trim() : passwd.slice(delimiter + 1),
+      );
+    }
+    setAdvancedOpen((current) => !current);
+  };
+  const send408Hint = (conn: WebSocketStream) => {
+    setTimeout(() => sendChat(conn, i18next.t("MatchModal:LegacyHint")), 1000);
   };
 
   const handleSubmit = async () => {
+    if (roomCodeIssues.length > 0) {
+      message.error(
+        roomCodeIssues.some((issue) => issue.field === "password")
+          ? i18n("PasswordTooLong", {
+              length: passwd.length,
+              max: ROOM_CODE_MAX_LENGTH,
+            })
+          : i18n("AdvancedInvalid"),
+      );
+      return;
+    }
     let address: string;
     try {
       address = normalizeWebSocketAddress(serverAddress);
       setAddressError("");
     } catch (error) {
       setAddressError(
-        error instanceof Error ? error.message : "服务器地址格式不正确",
+        error instanceof Error ? error.message : i18next.t("Errors:BadAddress"),
       );
       return;
     }
     setConfirmLoading(true);
     try {
       await connectSrvpro({
-        player: player.trim() || accountStore.user?.username || "Guest",
+        source: "custom",
+        player:
+          player.trim() ||
+          accountStore.user?.username ||
+          i18next.t("MatchModal:Guest"),
         ip: address,
         passWd: passwd,
+        allowRoomAI: !is1103,
+        allowSpectatorSwitch: !is1103,
         customOnConnected: serverId === ENV_408 ? send408Hint : undefined,
       });
     } catch (error) {
@@ -191,6 +269,14 @@ export const MatchModal: React.FC = ({}) => {
                 value: ENV_408,
                 label: i18n("408"),
               },
+              ...(ENV_1103 === -1
+                ? []
+                : [
+                    {
+                      value: ENV_1103,
+                      label: i18n("1103"),
+                    },
+                  ]),
               {
                 value: CUSTOM_SERVER,
                 label: i18n("CustomServer"),
@@ -263,22 +349,64 @@ export const MatchModal: React.FC = ({}) => {
             autoCorrect="off"
             placeholder={i18n("RoomPasswordOptional")}
             value={passwd}
+            aria-invalid={
+              (roomCodeSupported && passwd.length > ROOM_CODE_MAX_LENGTH) ||
+              undefined
+            }
+            aria-describedby={
+              roomCodeSupported && passwd.length > ROOM_CODE_MAX_LENGTH
+                ? "match-password-length-error"
+                : undefined
+            }
             onChange={handlePasswdChange}
           />
-          {serverId === KOISHI_INDEX && (
-            <Button
-              disabled={confirmLoading}
-              onClick={() => setPasswd("TAG#" + uuid().slice(0, 8))}
-            >
-              {i18n("CreateTagRoom")}
-            </Button>
-          )}
+          {roomCodeSupported &&
+            passwd.length > ROOM_CODE_MAX_LENGTH &&
+            !advancedOpen && (
+              <div
+                id="match-password-length-error"
+                className={styles["address-error"]}
+                role="alert"
+              >
+                {i18n("PasswordTooLong", {
+                  length: passwd.length,
+                  max: ROOM_CODE_MAX_LENGTH,
+                })}
+              </div>
+            )}
         </div>
+        {roomCodeSupported && (
+          <div className={styles.advanced}>
+            <Button
+              type="text"
+              className={styles.advancedToggle}
+              data-testid="match-advanced-toggle"
+              aria-expanded={advancedOpen}
+              aria-controls="match-advanced-panel"
+              icon={
+                <DownOutlined rotate={advancedOpen ? 180 : 0} aria-hidden />
+              }
+              onClick={toggleAdvanced}
+            >
+              {i18n("AdvancedOptions")}
+            </Button>
+            {advancedOpen && (
+              <AdvancedRoomOptions
+                value={advanced}
+                roomName={roomName}
+                password={passwd}
+                issues={roomCodeIssues}
+                onChange={(next) => applyRoomCode(next)}
+                onRoomNameChange={changeRoomName}
+              />
+            )}
+          </div>
+        )}
       </div>
     </LobbyDialog>
   );
 };
 
 const genServerAddress = (id: number) => {
-  return `${serverConfig[id].ip}:${serverConfig[id].port}`;
+  return formatServerAddress(serverConfig[id]);
 };

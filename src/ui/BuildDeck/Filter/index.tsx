@@ -193,7 +193,7 @@ const Item: React.FC<
         {title}
         {showTip && (
           <Tooltip title={i18n("UnknownStatHint")}>
-            <InfoCircleFilled style={{ fontSize: 14 }} />
+            <InfoCircleFilled aria-hidden style={{ fontSize: 14 }} />
           </Tooltip>
         )}
       </div>

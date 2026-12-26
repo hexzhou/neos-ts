@@ -25,6 +25,7 @@ import { fieldInteraction } from "@/stores/fieldCards";
 import { fieldInspection } from "@/stores/fieldInspection";
 import { Dropdown, type MenuProps } from "@/ui/controls";
 import { showCardModal as displayCardModal } from "@/ui/Duel/Message/CardModal";
+import i18next from "@/ui/I18N/resources";
 
 import { displayCardListModal } from "../../Message";
 import { interactTypeToIcon, interactTypeToString } from "../../utils";
@@ -305,7 +306,7 @@ const ZoneAnchorGrid: React.FC<{ viewport: ViewportProjectionParams }> =
             className={styles.cancelPlacementBtn}
             onClick={() => cancelPlacement()}
           >
-            取消选区
+            {i18next.t("Duel:CancelZone")}
           </button>
         )}
         {geometries.map((z) => {
@@ -384,7 +385,7 @@ const ZoneAnchorGrid: React.FC<{ viewport: ViewportProjectionParams }> =
  * 单个可见透明交互卡片锚点：
  * - 各自独立订阅 `useSnapshot(card)` 与单卡动画标志，杜绝无关卡片重渲染；
  * - 直接挂载原版 `<FieldCardInfo>`、`<LinkArrows>`、`<CardChainMarkers>` 与 `<Dropdown>`；
- * - 在 `onMouseEnter` 与 `onPointerDown` 提前同步预备 `dropdownMenu`，实现 0ms 跟手点击反馈。
+ * - 在鼠标移入或指针按下时提前准备动作菜单。
  */
 const InteractiveCardAnchor: React.FC<{
   card: CardType;
@@ -484,12 +485,22 @@ const InteractiveCardAnchor: React.FC<{
     const onClick = () => {
       if (fieldClick !== fieldInteraction.click) return;
       fieldInspection.pinned = card.uuid;
+      const { zone, controller } = card.location;
+      const inspectZone = () =>
+        displayCardListModal({ isZone: true, zone, controller });
       if (fieldClick) {
         setMenuOpen(false);
+        // The player's Extra Deck remains inspectable beside the desktop picker.
+        if (
+          zone === EXTRA &&
+          matStore.isMe(controller) &&
+          document.documentElement.hasAttribute("data-duel-desktop")
+        )
+          return inspectZone();
         return fieldClick(card, displayCardModal);
       }
 
-      if ([MZONE, SZONE, HAND].includes(card.location.zone)) {
+      if ([MZONE, SZONE, HAND].includes(zone)) {
         displayCardModal(card);
         const overlayMaterials = cardStore.findOverlay(
           card.location.zone,
@@ -502,12 +513,8 @@ const InteractiveCardAnchor: React.FC<{
             monster: card,
           });
         }
-      } else if ([EXTRA, GRAVE, REMOVED].includes(card.location.zone)) {
-        displayCardListModal({
-          isZone: true,
-          zone: card.location.zone,
-          controller: card.location.controller,
-        });
+      } else if ([EXTRA, GRAVE, REMOVED].includes(zone)) {
+        inspectZone();
       }
     };
 
@@ -630,7 +637,7 @@ const InteractiveCardAnchor: React.FC<{
           fieldButton
             ? [
                 describeLocation(location),
-                snap.meta.text.name || "未知卡片",
+                snap.meta.text.name || i18next.t("Duel:UnknownCard"),
               ].join(" · ")
             : undefined
         }
@@ -685,12 +692,14 @@ const InteractiveCardAnchor: React.FC<{
           syncDropdownMenu();
         }}
         onClick={onClick}
-        onMouseEnter={() => {
+        onPointerEnter={(event) => {
+          if (event.pointerType !== "mouse") return;
           fieldInspection.hovered = card.uuid;
           animator.setHoveredCard(card.uuid);
           syncDropdownMenu();
         }}
-        onMouseLeave={() => {
+        onPointerLeave={(event) => {
+          if (event.pointerType !== "mouse") return;
           if (fieldInspection.hovered === card.uuid) {
             fieldInspection.hovered = null;
           }
@@ -863,7 +872,7 @@ const SemanticRelationMarkers: React.FC<{
     <svg
       className={styles.semanticSvg}
       role="img"
-      aria-label="卡片关系：箭头从来源指向对象"
+      aria-label={i18next.t("Duel:Relations")}
       data-testid="field-connections"
     >
       {links.map(({ source, target, kind, number }) => {
@@ -952,7 +961,7 @@ const SemanticAttackMarker: React.FC = React.memo(() => {
     <div
       className={styles.semanticMarker}
       role="img"
-      aria-label={target ? "攻击目标" : "直接攻击"}
+      aria-label={i18next.t(target ? "Duel:Target" : "Duel:Direct")}
       data-testid="duel-attack-declaration"
       data-attacker={attacker.uuid}
       data-target={target?.uuid ?? "direct"}

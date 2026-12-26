@@ -1,5 +1,7 @@
 import type { ScriptReaderFn } from "koishipro-core.js";
 
+import { fetchCardResource } from "../../infra/cardResource";
+import i18next from "../../infra/i18n.ts";
 import { cachedBinary } from "../../infra/resourceCache";
 import { readResourceVersion } from "../../infra/resourceVersion";
 
@@ -44,7 +46,7 @@ export function createPreReleaseScriptReader(
   return {
     read,
     assertReady() {
-      if (pending.size) throw new Error("超先行脚本尚未加载完成");
+      if (pending.size) throw new Error(i18next.t("Errors:LoadingScripts"));
     },
     async loadMissing(): Promise<boolean> {
       if (!pending.size || !baseUrl) return false;
@@ -52,20 +54,21 @@ export function createPreReleaseScriptReader(
       if (!versionChecked) {
         versionChecked = true;
         if (versionUrl) {
-          progress("正在检查超先行脚本版本");
-          version = await readResourceVersion(versionUrl);
+          progress(i18next.t("Errors:ScriptVersion"));
+          version = await readResourceVersion(versionUrl, fetchCardResource);
         }
       }
       const filenames = [...pending];
       pending.clear();
       await Promise.all(
         filenames.map(async (filename) => {
-          progress(`正在加载超先行脚本：${filename}`);
+          progress(i18next.t("ReplayModal:PreScript", { file: filename }));
           try {
             const bytes = await cachedBinary(
               `${baseUrl.replace(/\/+$/, "")}/${filename}`,
               {
                 version,
+                download: fetchCardResource,
                 allowNotFound: !isPreRelease(filename),
                 validate: (bytes) => {
                   const start = new TextDecoder()
@@ -78,16 +81,20 @@ export function createPreReleaseScriptReader(
                     bytes.byteLength > 1024 * 1024 ||
                     /^(?:<!doctype|<html|<\?xml|<error)/i.test(start)
                   )
-                    throw new Error("Lua 脚本内容无效");
+                    throw new Error(i18next.t("Errors:Lua"));
                 },
               },
             );
             loaded.set(filename, bytes ? new Uint8Array(bytes) : null);
           } catch (error) {
             throw new Error(
-              `超先行脚本 ${filename} 加载失败：${
-                error instanceof Error ? error.message : "请检查网络后重试"
-              }`,
+              i18next.t("Errors:PreScript", {
+                file: filename,
+                reason:
+                  error instanceof Error
+                    ? error.message
+                    : i18next.t("Errors:Network"),
+              }),
             );
           }
         }),

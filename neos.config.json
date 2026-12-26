@@ -25,11 +25,21 @@
       "name": "408",
       "ip": "koishi.momobako.com",
       "port": "1408"
+    },
+    {
+      "name": "1103",
+      "ip": "ws.ocg1103nexus.com",
+      "port": "",
+      "path": "/neos"
     }
   ],
   "diagnosticsUrl": "https://neos-diagnostics.moecube.com:444/v1/events",
   "assetsPath": "/neos-assets",
   "cdnProxyPath": "",
+  "resourceMirrors": {
+    "https://cdn02.moecube.com:444/": "https://cdncf.moecube.com/",
+    "https://sapi.moecube.com:444/": "https://cdncf.moecube.com/"
+  },
   "releaseResource": {
     "img": "https://sapi.moecube.com:444/cdn/images/ygopro-images-zh-CN",
     "cdb": "https://sapi.moecube.com:444/cdn/ygopro-database/zh-CN/cards.cdb",

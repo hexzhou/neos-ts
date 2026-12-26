@@ -2,7 +2,9 @@ import { get, update } from "idb-keyval";
 import { v4 as uuid } from "uuid";
 
 import { fetchCdnResource, headCdnResource } from "./cdnProxy";
+import i18next from "./i18n.ts";
 import {
+  type CardResourceFetcher,
   identityContentLength,
   pfetch,
   ResourceHttpError,
@@ -54,6 +56,7 @@ interface CachedBinaryOptions {
   cacheSlot?: "replay-scripts";
   signal?: AbortSignal;
   database?: CardDatabase;
+  download?: CardResourceFetcher;
   progress?: (progress: number) => void;
   validate?: (
     bytes: ArrayBuffer,
@@ -68,7 +71,7 @@ interface CachedBinaryOptions {
 }
 
 function assertNotAborted(signal?: AbortSignal) {
-  if (signal?.aborted) throw new Error("资源加载已取消");
+  if (signal?.aborted) throw new Error(i18next.t("Errors:CancelLoad"));
 }
 
 function validators(headers: Headers) {
@@ -268,7 +271,8 @@ export async function cachedBinary(
     let response: Response;
     let source: "download" | "recovery" = "download";
     try {
-      response = await fetchCdnResource(requestUrl, {
+      const download = options.download ?? fetchCdnResource;
+      response = await download(requestUrl, {
         chunkSize,
         init,
         progressCallback: report,
@@ -288,10 +292,10 @@ export async function cachedBinary(
       try {
         const full = await pfetch(fresh.href, { init });
         if (full.status !== 200 || full.headers.has("content-range"))
-          throw new Error("卡片数据库下载不完整，请重试");
+          throw new Error(i18next.t("Errors:PartialDatabase"));
         const recovered = await full.arrayBuffer();
         if (!recovered.byteLength)
-          throw new Error("卡片数据库内容为空，请重试");
+          throw new Error(i18next.t("Errors:EmptyDatabase"));
         const download = {
           ...slotMeta,
           bytes: recovered,
@@ -326,7 +330,7 @@ export async function cachedBinary(
     }
     // 正常分段已经合并为 200，代理即使配置了分段大小也只应返回完整文件。
     if (response.status === 206 || response.headers.has("content-range"))
-      throw new Error("资源响应不完整，请重试");
+      throw new Error(i18next.t("Errors:PartialResponse"));
     const bytes = await response.arrayBuffer();
     const download = {
       ...slotMeta,

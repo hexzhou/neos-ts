@@ -16,26 +16,26 @@ import {
 import { Button, Descriptions, type DescriptionsProps } from "@/ui/controls";
 import { CardEffectText, IconFont, ScrollableArea, YgoCard } from "@/ui/Shared";
 
-import { portraitDeckQuery } from "../utils";
+import { compactDeckQuery } from "../utils";
 import matchStyles from "./index.module.scss";
 import { PortraitDetail } from "./PortraitDetail";
 import editorStyles from "./workbench.module.scss";
 
-const portrait = window.matchMedia(portraitDeckQuery);
+const compactScreen = window.matchMedia(compactDeckQuery);
 const subscribe = (listener: () => void) => {
-  portrait.addEventListener("change", listener);
-  return () => portrait.removeEventListener("change", listener);
+  compactScreen.addEventListener("change", listener);
+  return () => compactScreen.removeEventListener("change", listener);
 };
-const isPortrait = () => portrait.matches;
+const isCompactScreen = () => compactScreen.matches;
 
 export const CardDetail: React.FC<{
   code: number;
   open: boolean;
   onClose?: () => void;
   portraitAction?: React.ReactNode;
-}> = ({ code, open, onClose, portraitAction }) => {
-  const portraitLayout = useSyncExternalStore(subscribe, isPortrait);
-  const compact = portraitLayout && !!onClose;
+  renderFooter?: (card: CardMeta) => React.ReactNode;
+}> = ({ code, open, onClose, portraitAction, renderFooter }) => {
+  const compact = useSyncExternalStore(subscribe, isCompactScreen) && !!onClose;
   const styles = onClose ? editorStyles : matchStyles;
   const { t: i18n } = useTranslation("CardDetails");
   const [card, setCard] = useState<CardMeta>();
@@ -161,6 +161,7 @@ export const CardDetail: React.FC<{
       className={styles["btn-close"]}
       icon={<IconFont type="icon-side-bar-fill" size={16} />}
       type="text"
+      data-tour={open ? "detailClose" : undefined}
       aria-label={i18n("CloseDetails")}
       onClick={onClose}
     />
@@ -180,6 +181,8 @@ export const CardDetail: React.FC<{
         open && (
           <PortraitDetail
             key={code}
+            inline={!!portraitAction}
+            footer={card?.id === code && renderFooter?.(card)}
             artwork={artwork}
             title={title}
             actions={

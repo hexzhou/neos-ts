@@ -1,8 +1,9 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useSnapshot } from "valtio";
 
 import { revealState } from "@/service/duel/decisions";
 import { Button } from "@/ui/controls";
+import i18next from "@/ui/I18N/resources";
 import { YgoCard } from "@/ui/Shared";
 
 import { showCardModal } from "../CardModal";
@@ -12,14 +13,20 @@ import styles from "./index.module.scss";
 export const ConfirmCardsModal = () => {
   const { request, cards } = useSnapshot(revealState);
   useEffect(() => () => revealState.request?.cancel(), []);
+  const [inspecting, setInspecting] = useState<number>();
   const submit = request?.submit;
   return (
     <NeosModal
       movable
-      rootClassName="duel-card-confirm"
-      title={`确认卡片：${cards.length} 张`}
+      title={i18next.t("Duel:ConfirmCards", { count: cards.length })}
       open={!!request}
-      width="min(612px, calc(100vw - 24px))"
+      className={styles.modal}
+      rootClassName={
+        request && inspecting === request.id
+          ? "duel-card-confirm " + styles.inspecting
+          : "duel-card-confirm"
+      }
+      width="var(--confirm-width, min(612px, calc(100vw - 24px)))"
       closable={false}
       keyboard={false}
       footer={
@@ -28,11 +35,16 @@ export const ConfirmCardsModal = () => {
           data-testid="duel-confirm-cards-finish"
           onClick={() => submit?.(true)}
         >
-          完成
+          {i18next.t("Match:Done")}
         </Button>
       }
     >
-      <div className={styles.cards} data-testid="duel-confirm-cards-modal">
+      <div
+        key={request?.id}
+        className={styles.cards}
+        data-count={cards.length}
+        data-testid="duel-confirm-cards-modal"
+      >
         {cards.map((card) => (
           <button
             type="button"
@@ -40,8 +52,14 @@ export const ConfirmCardsModal = () => {
             className={styles.card}
             data-testid="duel-confirm-card"
             data-card-code={card.meta.id}
-            aria-label={card.meta.text.name || `卡片 ${card.meta.id}`}
-            onClick={() => showCardModal(card)}
+            aria-label={
+              card.meta.text.name ||
+              i18next.t("Match:AIPreviewCard", { code: card.meta.id })
+            }
+            onClick={() => {
+              setInspecting(request?.id);
+              showCardModal(card);
+            }}
           >
             <YgoCard code={card.meta.id} />
           </button>

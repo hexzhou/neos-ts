@@ -1,6 +1,7 @@
 import { fetchCard, ygopro } from "@/api";
 import { Container } from "@/container";
 import { AudioActionType, playEffect } from "@/infra/audio";
+import i18next from "@/infra/i18n";
 import { isRebuilding } from "@/infra/replayPresentation";
 
 import { captureRequest } from "./request";
@@ -16,7 +17,7 @@ export default async (
   const context = container.context;
   fetchEsHintMeta({
     context: context,
-    originMsg: "「[?]」通常召唤宣言时",
+    originMsg: i18next.t("Hint:Summon"),
     cardID: summoning.code,
   });
 

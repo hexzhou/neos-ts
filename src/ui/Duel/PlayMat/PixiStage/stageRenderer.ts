@@ -1529,6 +1529,7 @@ export class PixiDuelStageRenderer {
     // 盖卡展开时整组层级一起回落，叠放次序只由实际深度决定。
     let setShuffleBase = 50;
     const overlayCounts = new Map<string, number>();
+    const animatingOverlayHosts = new Set<string>();
     for (let i = 0; i < cards.length; i++) {
       const loc = cards[i].location;
       if (loc.zone !== MZONE && loc.zone !== SZONE) continue;
@@ -1539,9 +1540,10 @@ export class PixiDuelStageRenderer {
           this.animator.getPose(cards[i].uuid)?.zIndex ?? 50,
         );
       }
-      if (loc.is_overlay && !flags.overlayAnimation) {
+      if (loc.is_overlay) {
         const key = `${loc.controller}-${loc.zone}-${loc.sequence}`;
-        overlayCounts.set(key, (overlayCounts.get(key) ?? 0) + 1);
+        if (flags.overlayAnimation) animatingOverlayHosts.add(key);
+        else overlayCounts.set(key, (overlayCounts.get(key) ?? 0) + 1);
       }
     }
 
@@ -1612,8 +1614,10 @@ export class PixiDuelStageRenderer {
         !flags.presenting &&
         (zone === MZONE || zone === SZONE)
       ) {
-        const matCount =
-          overlayCounts.get(`${controller}-${zone}-${sequence}`) ?? 0;
+        const key = `${controller}-${zone}-${sequence}`;
+        const matCount = animatingOverlayHosts.has(key)
+          ? 0
+          : overlayCounts.get(key) ?? 0;
         if (matCount > 0) {
           const visibleLayers = Math.min(3, matCount);
           const backTex = pool.getSleeveTexture(resolveCardSleeveUrl(card));
@@ -1666,24 +1670,24 @@ export class PixiDuelStageRenderer {
         ? frontTex ?? (frontCode > 0 ? pool.getFallbackFrontTexture() : backTex)
         : backTex;
 
-      // 对方公开/确认/聚焦手牌需额外旋转 180° 让己方正向阅读
-      const invertOpponentHand =
+      // 对方手牌和铺开的牌堆卡片以当前玩家的方向显示正面。
+      const invertFront =
         showingFront &&
-        zone === HAND &&
         !isMe(controller) &&
-        (flags.confirming || flags.focusing || knownHand);
+        (flags.confirmSpread ||
+          (zone === HAND && (flags.confirming || flags.focusing || knownHand)));
 
       const disabled = isCardDisabled(card);
       const cardTint = disabled && showingFront ? 0xe5ebf3 : 0xffffff;
       const cardRotRad =
-        ((quad.rotationDeg + (invertOpponentHand ? 180 : 0)) * Math.PI) / 180;
+        ((quad.rotationDeg + (invertFront ? 180 : 0)) * Math.PI) / 180;
 
       if (quad.needsPerspectiveMesh) {
         slot.sprite.visible = false;
         slot.mesh.visible = true;
         slot.mesh.texture = activeTexture;
         slot.mesh.tint = cardTint;
-        setMeshCorners(slot.mesh, quad, invertOpponentHand);
+        setMeshCorners(slot.mesh, quad, invertFront);
       } else {
         slot.mesh.visible = false;
         slot.sprite.visible = true;
@@ -1794,14 +1798,15 @@ export class PixiDuelStageRenderer {
         slot.disabledSprite.visible = false;
       }
 
+      const shining = card.selectInfo.selectable;
       const glowing =
-        (card.idleInteractivities.length > 0 &&
+        card.selectInfo.selected ||
+        (!shining &&
+          card.idleInteractivities.length > 0 &&
           (zone === MZONE ||
             zone === SZONE ||
             zone === HAND ||
-            zone === TZONE)) ||
-        card.selectInfo.selected;
-      const shining = card.selectInfo.selectable;
+            zone === TZONE));
 
       if (glowing || shining) {
         const strokeColor = glowing ? 0x0099ff : 0xf4ff00;

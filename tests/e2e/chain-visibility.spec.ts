@@ -57,70 +57,74 @@ async function setup(
   await expect(page.getByTestId("match-deck-select")).toBeVisible();
   await page.evaluate(
     async ({ animations, renderer }) => {
-    const { initializeApp } = await import("/src/ui/Layout/utils.ts");
-    await initializeApp();
-    const { initUIContainer, getUIContainer } = await import(
-      "/src/container/compat.ts"
-    );
-    const { matStore, cardStore } = await import("/src/stores/index.ts");
-    const { settingStore } = await import("/src/stores/settingStore/index.ts");
-    const { fetchCard, ygopro } = await import("/src/api/index.ts");
-    const { genCard } = await import("/src/service/utils/genCard.ts");
-    const { default: handle } = await import("/src/service/onSocketMessage.ts");
-    settingStore.saveAnimationConfig({ enabled: animations });
-    window.__sent = [];
-    initUIContainer({
-      isClosed: () => false,
-      close: () => {},
-      ws: {
-        readyState: WebSocket.OPEN,
-        send: (data) => window.__sent.push([...data]),
-      },
-    });
-    matStore.reset();
-    matStore.selfType = ygopro.StocTypeChange.SelfType.PLAYER1;
-    cardStore.inner = [
-      ["hand", ygopro.CardZone.HAND, 0],
-      ["grave", ygopro.CardZone.GRAVE, 1000002],
-      ["removed", ygopro.CardZone.REMOVED, 1000003],
-    ].map(([uuid, zone, code]) =>
-      genCard({
-        uuid,
-        code,
-        meta: fetchCard(code),
-        location: new ygopro.CardLocation({
-          controller: 1,
-          zone,
-          sequence: 0,
-          position: code
-            ? ygopro.CardPosition.FACEUP_ATTACK
-            : ygopro.CardPosition.FACEDOWN_ATTACK,
-        }),
-        counters: {},
-        idleInteractivities: [],
-        selectInfo: { selectable: false, selected: false },
-        status: 0,
-        isToken: false,
-        targeted: false,
-      }),
-    );
-    window.__chainSend = async (payload: number[]) => {
-      const wire = new Uint8Array(payload.length + 3);
-      new DataView(wire.buffer).setUint16(0, payload.length + 1, true);
-      wire[2] = 1;
-      wire.set(payload, 3);
-      await handle(
-        getUIContainer(),
-        new MessageEvent("message", { data: wire.buffer }),
+      const { initializeApp } = await import("/src/ui/Layout/utils.ts");
+      await initializeApp();
+      const { initUIContainer, getUIContainer } = await import(
+        "/src/container/compat.ts"
       );
-    };
-    history.pushState(
-      {},
-      "",
-      renderer ? `/duel?renderer=${renderer}` : "/duel",
-    );
-    dispatchEvent(new PopStateEvent("popstate"));
-  },
+      const { matStore, cardStore } = await import("/src/stores/index.ts");
+      const { settingStore } = await import(
+        "/src/stores/settingStore/index.ts"
+      );
+      const { fetchCard, ygopro } = await import("/src/api/index.ts");
+      const { genCard } = await import("/src/service/utils/genCard.ts");
+      const { default: handle } = await import(
+        "/src/service/onSocketMessage.ts"
+      );
+      settingStore.saveAnimationConfig({ enabled: animations });
+      window.__sent = [];
+      initUIContainer({
+        isClosed: () => false,
+        close: () => {},
+        ws: {
+          readyState: WebSocket.OPEN,
+          send: (data) => window.__sent.push([...data]),
+        },
+      });
+      matStore.reset();
+      matStore.selfType = ygopro.StocTypeChange.SelfType.PLAYER1;
+      cardStore.inner = [
+        ["hand", ygopro.CardZone.HAND, 0],
+        ["grave", ygopro.CardZone.GRAVE, 1000002],
+        ["removed", ygopro.CardZone.REMOVED, 1000003],
+      ].map(([uuid, zone, code]) =>
+        genCard({
+          uuid,
+          code,
+          meta: fetchCard(code),
+          location: new ygopro.CardLocation({
+            controller: 1,
+            zone,
+            sequence: 0,
+            position: code
+              ? ygopro.CardPosition.FACEUP_ATTACK
+              : ygopro.CardPosition.FACEDOWN_ATTACK,
+          }),
+          counters: {},
+          idleInteractivities: [],
+          selectInfo: { selectable: false, selected: false },
+          status: 0,
+          isToken: false,
+          targeted: false,
+        }),
+      );
+      window.__chainSend = async (payload: number[]) => {
+        const wire = new Uint8Array(payload.length + 3);
+        new DataView(wire.buffer).setUint16(0, payload.length + 1, true);
+        wire[2] = 1;
+        wire.set(payload, 3);
+        await handle(
+          getUIContainer(),
+          new MessageEvent("message", { data: wire.buffer }),
+        );
+      };
+      history.pushState(
+        {},
+        "",
+        renderer ? `/duel?renderer=${renderer}` : "/duel",
+      );
+      dispatchEvent(new PopStateEvent("popstate"));
+    },
     { animations, renderer },
   );
   await expect(page.getByTestId("duel-toolbar")).toBeVisible();
@@ -1864,9 +1868,10 @@ test.describe("portrait touch card choices", () => {
             opponent &&
             toolbar &&
             life &&
+            // The centered row fits between the two hands.
             (!top ||
-              (top.y >= life.y + life.height &&
-                top.y + top.height <= opponent.y)) &&
+              (top.y >= opponent.y + opponent.height &&
+                top.y + top.height <= own.y)) &&
             (!bottom ||
               (bottom.y >= own.y + own.height &&
                 bottom.y >= life.y + life.height &&

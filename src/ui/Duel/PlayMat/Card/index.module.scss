@@ -140,11 +140,11 @@
   }
 }
 
-.confirm-opponent-hand .img-wrap .cover {
+.confirm-opponent .img-wrap .cover {
   transform: rotateZ(180deg);
 }
 
-.confirm-opponent-hand .img-wrap.flip-3d .cover {
+.confirm-opponent .img-wrap.flip-3d .cover {
   transform: translateZ(0.5px) rotateZ(180deg);
 }
 

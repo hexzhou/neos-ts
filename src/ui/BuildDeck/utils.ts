@@ -2,11 +2,21 @@ import type { MouseEvent } from "react";
 import YGOProDeck from "ygopro-deck-encode";
 
 import { type CardMeta, fetchCard } from "@/api";
-import { tellCardBasicType, tellCardSecondaryType } from "@/common";
+import {
+  isExtraDeckCard,
+  tellCardBasicType,
+  tellCardSecondaryType,
+} from "@/common";
 import { type IDeck } from "@/stores";
 
 export const portraitDeckQuery =
   "(max-width: 767px) and (orientation: portrait)";
+
+export const compactDeckQuery = `${portraitDeckQuery}, (any-pointer: coarse)`;
+
+export function primaryZone(card: CardMeta) {
+  return isExtraDeckCard(card.data.type ?? 0) ? "extra" : "main";
+}
 
 /** Preserve a player's pinch scale when iOS reveals an editable field. */
 export function focusAtCurrentZoom(event: MouseEvent<HTMLInputElement>) {

@@ -51,7 +51,11 @@ export const YgoCard: React.FC<Props> = ({
     showingBack && backSrc && failedBackSrc !== backSrc
       ? backSrc
       : getCardImgUrl(code, isBack);
-  const effectiveLoading = loading ?? (thumbnail ? "lazy" : "eager");
+  const isFullReady = cardImageRegistry.isReady(fullSrc);
+  // 已在全局内存保活池解码就绪的图像零网络开销，强制 eager + sync 首帧直出避免画廊/弹窗白闪；未就绪图像严格保留 lazy 懒加载。
+  const effectiveLoading = isFullReady
+    ? "eager"
+    : loading ?? (thumbnail ? "lazy" : "eager");
 
   // 记录当前原图地址的缩略图失效与高清原图预解码状态。
   const [failedThumbUrl, setFailedThumbUrl] = useState<string | null>(null);
@@ -60,7 +64,6 @@ export const YgoCard: React.FC<Props> = ({
   const cachedThumb = showingBack ? undefined : getCachedThumbUrl(fullSrc);
   const usableThumb =
     cachedThumb && cachedThumb !== failedThumbUrl ? cachedThumb : undefined;
-  const isFullReady = cardImageRegistry.isReady(fullSrc);
 
   // 详情/弹窗大图模式下：若全局强引用保活池已解码就绪，第 0 帧直接同步直出高清原图（零 blob->原图二次切换闪烁）；
   // 仅当原图尚未入池且已有缩略图缓存时才用缩略图垫底，并复用全局去重池高优解码原图。

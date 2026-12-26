@@ -8,6 +8,7 @@ import { compileFunction } from "node:vm";
 import { build } from "esbuild";
 import initSqlJs from "sql.js";
 
+import { columnarCacheKey } from "../../src/api/ocgcore/cardColumnar.ts";
 import * as cardSources from "../../src/api/ocgcore/cardSources.ts";
 import { localReplayResources } from "../helpers/localReplayResources.ts";
 
@@ -56,6 +57,7 @@ function setup(records = new Map<string, CacheEntry>()) {
     ["sql.js/dist/sql-wasm.wasm?url", wasmUrl],
     ["@/api", { isSuperReleaseCard: () => false }],
     ["@/api/ocgcore/cardSources", cardSources],
+    ["@/api/ocgcore/cardColumnar", { columnarCacheKey }],
     [
       "idb-keyval",
       {

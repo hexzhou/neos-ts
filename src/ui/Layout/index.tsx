@@ -12,7 +12,6 @@ import {
   TeamOutlined,
   UserOutlined,
 } from "@ant-design/icons";
-import classNames from "classnames";
 import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -23,12 +22,7 @@ import {
 } from "react-router-dom";
 import { useSnapshot } from "valtio";
 
-import {
-  CookieKeys,
-  getSSOSignInUrl,
-  getSSOSignOutUrl,
-  removeCookie,
-} from "@/api";
+import { CookieKeys, getSSOSignOutUrl, removeCookie } from "@/api";
 import { useConfig } from "@/config";
 import { useAdaptiveViewportScale } from "@/hook";
 import { useLobbyMotion } from "@/hook/useLobbyMotion";
@@ -39,10 +33,12 @@ import { deckLibraryStore } from "@/stores/deckLibraryStore";
 import { mdproDeckStore } from "@/stores/mdproDeckStore";
 import { Avatar, Button, Dropdown } from "@/ui/controls";
 import { PageDiagnostics, RecentDiagnostics } from "@/ui/Shared/Diagnostics";
+import { signIn } from "@/ui/Shared/useRequireLogin";
 
 import { setCssProperties } from "../Duel/PlayMat/css";
 import { SettingDialog } from "../Setting";
 import { ConnectionStatus } from "../Shared/ConnectionStatus";
+import { HomeScreenGuide, useHomeScreenGuide } from "./HomeScreenGuide";
 import styles from "./index.module.scss";
 import { RailGlyph } from "./RailGlyph";
 import { ENTRANCE_HOLD_MS, isLobbyPage, useRouteVeil } from "./routeVeil";
@@ -68,20 +64,6 @@ export const loader: LoaderFunction = async () => {
   return null;
 };
 
-const HeaderBtn: React.FC<
-  React.PropsWithChildren<{ to: string; disabled?: boolean }>
-> = ({ to, children, disabled = false }) => {
-  const Element = disabled ? "div" : NavLink;
-  return (
-    <Element
-      to={disabled ? "/" : to}
-      className={classNames(styles.link, { [styles.disabled]: disabled })}
-    >
-      {children}
-    </Element>
-  );
-};
-
 const ShutterEmblem = () => (
   <>
     <i className={styles.veilTrace} />
@@ -105,9 +87,11 @@ export const Component = () => {
   // 根据是否登录，显示内容
   const { user } = useSnapshot(accountStore);
   const logined = Boolean(user);
+  // Valtio tracks reads during render. Two sessions can share the same username.
+  const { id, token } = user ?? {};
   useEffect(() => {
-    void deckLibraryStore.setAccount(user);
-  }, [user]);
+    void deckLibraryStore.setAccount(accountStore.user);
+  }, [id, token]);
 
   const { pathname } = routerLocation;
   const navigate = useNavigate();
@@ -119,19 +103,16 @@ export const Component = () => {
       to: "/",
       label: i18n("HomePage"),
       icon: <RailGlyph route="/" />,
-      disabled: false,
     },
     {
       to: "/match",
       label: i18n("Match"),
       icon: <RailGlyph route="/match" />,
-      disabled: !logined,
     },
     {
       to: "/build",
       label: i18n("DeckBuilding"),
       icon: <RailGlyph route="/build" />,
-      disabled: !logined,
     },
   ];
   const lobbyPage = isLobbyPage(pathname);
@@ -171,7 +152,6 @@ export const Component = () => {
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const callbackUrl = `${location.origin}/match/`;
-  const onLogin = () => location.replace(getSSOSignInUrl(callbackUrl));
   const onLogout = () => {
     removeCookie(CookieKeys.USER);
     accountStore.logout();
@@ -183,10 +163,16 @@ export const Component = () => {
     setAccountOpen(false);
     setSettingsOpen(true);
   };
-  const toggleFullscreen = () =>
-    document.fullscreenElement
-      ? document.exitFullscreen()
-      : document.documentElement.requestFullscreen();
+  const guide = useHomeScreenGuide(pathname);
+  const toggleFullscreen = () => {
+    if (guide.available) {
+      guide.setOpen(true);
+    } else if (document.fullscreenElement) {
+      void document.exitFullscreen();
+    } else {
+      void document.documentElement.requestFullscreen?.();
+    }
+  };
   const { errorDismissed } = useSnapshot(initStore);
   const accountItems = [
     ...(errorDismissed
@@ -259,7 +245,7 @@ export const Component = () => {
       icon: logined ? <LogoutOutlined /> : <LoginOutlined />,
       label: i18n(logined ? "LogOut" : "Login"),
       danger: logined,
-      onClick: logined ? onLogout : onLogin,
+      onClick: logined ? onLogout : signIn,
     },
   ];
 
@@ -292,7 +278,7 @@ export const Component = () => {
         >
           <a
             href="https://github.com/DarkNeos/neos-ts"
-            title="NEOS"
+            title={i18n("Brand")}
             className={styles.brand}
           >
             <picture>
@@ -302,21 +288,32 @@ export const Component = () => {
               />
               <img
                 src={`${NeosConfig.assetsPath}/neos-emblem.svg`}
-                alt="NEOS"
+                alt={i18n("Brand")}
               />
             </picture>
           </a>
           <div className={styles.routes}>
-            {routes.map(({ to, label, icon, disabled }) => (
-              <HeaderBtn key={to} to={to} disabled={disabled}>
+            {routes.map(({ to, label, icon }) => (
+              <NavLink key={to} to={to} className={styles.link}>
                 <span className={styles.routeIcon} aria-hidden="true">
                   {icon}
                 </span>
                 <span className={styles.routeName}>{label}</span>
-              </HeaderBtn>
+              </NavLink>
             ))}
           </div>
           <div className={styles.spacer} />
+          {guide.available && (
+            <button
+              type="button"
+              className={styles.mobileFullscreen}
+              onClick={toggleFullscreen}
+              aria-haspopup="dialog"
+            >
+              <FullscreenOutlined aria-hidden />
+              {i18n("Fullscreen")}
+            </button>
+          )}
           <div className={styles.utilities}>
             <Dropdown
               trigger={["hover", "click"]}
@@ -348,7 +345,7 @@ export const Component = () => {
               onClick={showSettings}
               aria-label={i18n("SystemSettings")}
             >
-              <SettingFilled />
+              <SettingFilled aria-hidden />
               <span className={styles.routeName}>{i18n("SystemSettings")}</span>
             </button>
             <button
@@ -356,8 +353,9 @@ export const Component = () => {
               className={styles.utility}
               onClick={toggleFullscreen}
               aria-label={i18n("Fullscreen")}
+              aria-haspopup={guide.available ? "dialog" : undefined}
             >
-              <FullscreenOutlined />
+              <FullscreenOutlined aria-hidden />
               <span className={styles.routeName}>{i18n("Fullscreen")}</span>
             </button>
           </div>
@@ -369,18 +367,21 @@ export const Component = () => {
             title={i18n("CompactNavigation")}
             onClick={() => setCompact((v) => !v)}
           >
-            {compact ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+            {compact ? (
+              <MenuUnfoldOutlined aria-hidden />
+            ) : (
+              <MenuFoldOutlined aria-hidden />
+            )}
           </button>
           <Dropdown
             trigger={["click"]}
             overlayClassName={styles.navigationPopup}
             overlayStyle={{ zIndex: 20 }}
             menu={{
-              items: routes.map(({ to, label, icon, disabled }) => ({
+              items: routes.map(({ to, label, icon }) => ({
                 key: to,
                 label,
                 icon,
-                disabled,
               })),
               onClick: ({ key }) => navigate(key),
             }}
@@ -410,6 +411,7 @@ export const Component = () => {
         <ShutterEmblem />
       </div>
       {lobbyPage && <div className={styles.lobbyBackdrop} aria-hidden="true" />}
+      {guide.open && <HomeScreenGuide onClose={() => guide.setOpen(false)} />}
       <RecentDiagnostics
         open={feedbackOpen}
         close={() => setFeedbackOpen(false)}
@@ -444,5 +446,12 @@ export const Component = () => {
 
 const NeosAvatar = () => {
   const { user } = useSnapshot(accountStore);
-  return <Avatar size="small" src={user?.avatar_url} icon={<UserOutlined />} />;
+  return (
+    <Avatar
+      aria-hidden
+      size="small"
+      src={user?.avatar_url}
+      icon={<UserOutlined />}
+    />
+  );
 };

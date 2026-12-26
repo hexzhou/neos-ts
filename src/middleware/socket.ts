@@ -24,6 +24,7 @@ import type { ReplayPlaybackInput } from "@/api/ocgcore/replay";
 import { currentUIContainer } from "@/container/compat";
 import { LocalReplayStream, WebSocketStream } from "@/infra";
 import { failLive } from "@/infra/diagnostics";
+import i18next from "@/infra/i18n";
 import {
   attachLookahead,
   defaultNow,
@@ -60,7 +61,6 @@ export interface LiveDuel {
   turns: YgoProPacket[];
   background: boolean;
   returnedAt?: number;
-  interrupted: boolean;
 }
 
 // A side-deck upload or a later library change must not replace the opening deck.
@@ -246,7 +246,6 @@ export function initSocket(initInfo: {
             duel.turns = [];
             duel.background = false;
             duel.returnedAt = undefined;
-            duel.interrupted = false;
             // 新局开局前的同帧旧读秒包全部作废，并同步推进权威席位与开局世代。
             bypassTimeLimits.length = 0;
             if (canBypassNow && container && packet.exData.length > 1) {
@@ -387,12 +386,12 @@ export function sendSocketData(
     return false;
   };
   if (conn.ws.readyState !== WebSocket.OPEN)
-    return fail("closed", "连接已断开，操作尚未发送");
+    return fail("closed", i18next.t("Errors:NotSent"));
   const owner = duelPromptVersion;
   try {
     conn.ws.send(payload);
   } catch {
-    return fail("error", "发送失败，请检查连接状态");
+    return fail("error", i18next.t("Errors:Send"));
   }
   try {
     if (
@@ -410,7 +409,7 @@ export function sendSocketData(
     // WebSocket.send 已成功，后续清理失败不能让调用方再次提交同一响应。
     if (owner === duelPromptVersion) {
       try {
-        fail("error", "已发送，但本地状态更新失败，请核对局面");
+        fail("error", i18next.t("Errors:Sent"));
       } catch (error) {
         console.warn("Could not report post-send cleanup failure", error);
       }

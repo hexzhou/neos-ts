@@ -10,12 +10,37 @@ import {
   getAIPassword as getMetaPassword,
   listAIBotMetas,
 } from "../../src/config/aiBotMeta.ts";
-import catalog from "../../src/config/aiBots.json" with { type: "json" };
+import { allowsAgent } from "../../src/container/sessionSource.ts";
 import {
   createSession,
   type Projection,
 } from "../../src/service/duel/agent/session.ts";
 import { DeckDraft } from "../../src/stores/deckDraft.ts";
+
+const catalog = JSON.parse(
+  fs.readFileSync(
+    new URL("../../src/config/aiBots.json", import.meta.url),
+    "utf8",
+  ),
+) as typeof import("../../src/config/aiBots.json").default;
+
+test("only dedicated Agent room sources can open a session", () => {
+  for (const source of ["practice", "ai", "training"])
+    assert.equal(allowsAgent(source), true);
+  for (const source of [
+    "athletic",
+    "entertain",
+    "private",
+    "watch",
+    "custom",
+    "replay",
+    undefined,
+    "AI#practice",
+    { mode: "ai" },
+    ["training"],
+  ])
+    assert.equal(allowsAgent(source), false);
+});
 
 function setup(timeout = 5000, mode: "observe" | "play" = "play") {
   const sent: string[] = [];
@@ -71,6 +96,20 @@ function setup(timeout = 5000, mode: "observe" | "play" = "play") {
     },
   };
 }
+
+test("replacement invalidates pending reads before the next publication", async () => {
+  const { api, session, prompt, answer, sent, disconnect } = setup();
+  const pending = api.waitForDecision(answer.requestId);
+  disconnect();
+  prompt.requestId++;
+  session.publish();
+  assert.equal(await pending, null);
+  assert.equal(await api.stopped, "changed");
+  assert.equal(api.observe(), null);
+  assert.equal(await api.waitForDecision(), null);
+  assert.equal(api.act(answer), "rejected");
+  assert.deepEqual(sent, []);
+});
 
 test("detached single read without play", async () => {
   const { api, initial, prompt, answer, sent } = setup(5000, "observe");
@@ -406,15 +445,12 @@ test("neosAgent synchronous facade fulfills listBots, help, draft protection, an
   const facadeModule = {
     exports: {} as typeof import("../../src/ui/Agent/index.ts"),
   };
-  compileFunction(
-    outputFiles.find((f) => f.path.endsWith("/index.js"))!.text,
-    [
-      "module",
-      "require",
-      "window",
-      "location",
-    ],
-  )(
+  compileFunction(outputFiles.find((f) => f.path.endsWith("/index.js"))!.text, [
+    "module",
+    "require",
+    "window",
+    "location",
+  ])(
     facadeModule,
     (id: string) => {
       switch (id) {
@@ -423,7 +459,10 @@ test("neosAgent synchronous facade fulfills listBots, help, draft protection, an
         case "./runtime":
           return { createAgentRuntime: () => fakeRuntime };
         case "@/api":
-          return { fetchCard: () => ({ data: {}, text: {} }), searchCards: () => [] };
+          return {
+            fetchCard: () => ({ data: {}, text: {} }),
+            searchCards: () => [],
+          };
         case "@/common":
           return { isExtraDeckCard: () => false, isToken: () => false };
         case "@/container/compat":
@@ -517,7 +556,9 @@ test("neosAgent synchronous facade fulfills listBots, help, draft protection, an
 
   // 3b. 训练态从 /waitroom 返回 /build：第 0 毫秒立即同步清理训练会话并恢复草稿同步
   triggerRoute("/waitroom");
-  mockTrainingStore.session = { deck: { deckName: "Starter", main: [1], extra: [], side: [] } };
+  mockTrainingStore.session = {
+    deck: { deckName: "Starter", main: [1], extra: [], side: [] },
+  };
   triggerRoute("/build");
   assert.equal(disconnectCount, 1);
   assert.equal(resetUniverseCount, 1);
@@ -537,7 +578,9 @@ test("neosAgent synchronous facade fulfills listBots, help, draft protection, an
   assert.equal(runtimeSelectCalls, 1);
 
   // 5. registerAgentGuide 在 cachedRuntime 已加载完成后调用 help() 依然一致生效
-  facadeModule.exports.registerAgentGuide("# Header\n## Section A\nBody A\n## Section B\nBody B");
+  facadeModule.exports.registerAgentGuide(
+    "# Header\n## Section A\nBody A\n## Section B\nBody B",
+  );
   assert.deepEqual(agent.help(), [
     "# Header",
     "## Section A\nBody A",

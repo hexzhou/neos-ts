@@ -448,7 +448,13 @@ export function syncIdleRestingPoseInPlace(
     return true;
   }
   if (zone === DUEL_CARD_ZONE.HAND) {
+    targetPose.x = staticPose.x;
+    targetPose.y = staticPose.y;
+    targetPose.z = staticPose.z;
+    targetPose.rx = staticPose.rx;
     targetPose.ry = staticPose.ry;
+    targetPose.rz = staticPose.rz;
+    targetPose.height = staticPose.height;
     targetPose.zIndex = staticPose.zIndex;
     return true;
   }

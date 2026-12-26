@@ -3,6 +3,7 @@ import { useSnapshot } from "valtio";
 import { optionState } from "@/service/duel/decisions";
 import { matStore } from "@/stores";
 import { Button } from "@/ui/controls";
+import i18next from "@/ui/I18N/resources";
 import { ScrollableArea, YgoCard } from "@/ui/Shared";
 import dialogStyles from "@/ui/Shared/LobbyDialog/index.module.scss";
 
@@ -27,7 +28,7 @@ export const OptionModal = () => {
           disabled={selecteds.length !== min}
           onClick={() => submit?.()}
         >
-          确定
+          {i18next.t("Menu:Confirm")}
         </Button>
       }
     >
@@ -60,7 +61,7 @@ export const OptionModal = () => {
                     >
                       <YgoCard code={option.card.id} width="56px" />
                       <div>
-                        <span>效果来源</span>
+                        <span>{i18next.t("Duel:Source")}</span>
                         <strong>
                           {option.card.text.name || option.card.id}
                         </strong>

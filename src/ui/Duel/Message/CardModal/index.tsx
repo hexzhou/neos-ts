@@ -16,6 +16,7 @@ import {
 import { registerDuelDialogReset } from "@/stores/duelDialogs";
 import { fieldInteraction } from "@/stores/fieldCards";
 import { Divider, Drawer, Space, Tag } from "@/ui/controls";
+import i18next from "@/ui/I18N/resources";
 import { YgoCard } from "@/ui/Shared";
 
 import {
@@ -173,7 +174,11 @@ const CardModalShell: React.FC<{
             className={styles.cardName}
             data-testid="duel-card-name"
             data-renamed={renamed}
-            title={renamed ? `原卡名：${text.name ?? "?"}` : undefined}
+            title={
+              renamed
+                ? i18next.t("Duel:Original", { name: text.name ?? "?" })
+                : undefined
+            }
           >
             {quoteCardName(text.name)}
             {renamed && <small className={styles.renamedName}>({name})</small>}
@@ -212,7 +217,7 @@ const CardModalShell: React.FC<{
                 className={styles.summonIncomplete}
                 data-testid="card-summon-incomplete"
               >
-                未正规登场
+                {i18next.t("Duel:Incomplete")}
               </p>
             )}
             {desc.length > 1 && (
@@ -285,7 +290,7 @@ const AtkLine = (props: { atk?: number; def?: number }) => (
       data-stat="ATK"
       data-stat-value={props.atk ?? ""}
     >
-      <div className={styles.title}>ATK</div>
+      <div className={styles.title}>{i18next.t("CardDetails:ShortAttack")}</div>
       <div className={styles.number}>{props.atk ?? "?"}</div>
     </div>
     <div
@@ -293,7 +298,9 @@ const AtkLine = (props: { atk?: number; def?: number }) => (
       data-stat="DEF"
       data-stat-value={props.def ?? ""}
     >
-      <div className={styles.title}>DEF</div>
+      <div className={styles.title}>
+        {i18next.t("CardDetails:ShortDefence")}
+      </div>
       <div className={styles.number}>{props.def ?? "?"}</div>
     </div>
   </Space>

@@ -1,5 +1,5 @@
 import { useConfig } from "@/config";
-import { fetchCdnResource } from "@/infra/cdnProxy";
+import { fetchCardResource } from "@/infra/cardResource";
 
 const {
   preReleaseResource: { config },
@@ -21,7 +21,7 @@ export async function initSuperPrerelease(version?: string) {
   const url = new URL(config);
   if (version !== undefined) url.searchParams.set("v", version);
   const json = await (
-    await fetchCdnResource(url.href, {
+    await fetchCardResource(url.href, {
       init: { cache: version === undefined ? undefined : "no-cache" },
     })
   ).text();

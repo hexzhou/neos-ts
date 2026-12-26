@@ -25,37 +25,13 @@ import {
 } from "ygopro-msg-encode";
 
 import { CTOS_JOIN_GAME } from "../../src/api/ocgcore/ocgAdapter/protoDecl";
-import { localReplayResources } from "../helpers/localReplayResources";
+import { returningDeckEditor } from "./helpers/deckTour";
 import { expectDialogScroll } from "./helpers/dialog-geometry";
+import { readYdkDeck } from "./helpers/live";
+import { mockLobbyResources, mockLobbySignIn } from "./helpers/lobbyResources";
 import { serverReplayPayload } from "./helpers/serverReplay";
 
-async function mockLobbyResources(page: Page) {
-  const { databases } = await localReplayResources();
-  await page.route("**/version.txt", (route) => route.fulfill({ body: "1" }));
-  await page.route(/\.cdb(?:\?.*)?$/, (route) =>
-    route.fulfill({
-      body: Buffer.from(
-        route.request().url().includes("test-release")
-          ? databases.preRelease
-          : databases.release,
-      ),
-    }),
-  );
-  await page.route("**/*.conf", (route) => route.fulfill({ body: "" }));
-  await page.route(/\/test-release-v2\.json(?:\?.*)?$/, (route) =>
-    route.fulfill({ json: [] }),
-  );
-  await page.route("**/api/mdpro3/**", (route) =>
-    route.fulfill({
-      json: {
-        code: 0,
-        data: route.request().url().includes("/deck/list")
-          ? { records: [], total: 0 }
-          : [],
-      },
-    }),
-  );
-}
+test.beforeEach(returningDeckEditor);
 
 test("Safari and the web app manifest share a full-size Home Screen icon", async ({
   page,
@@ -92,42 +68,36 @@ test("Safari and the web app manifest share a full-size Home Screen icon", async
   expect(size).toEqual([512, 512]);
 });
 
-test("sign-in returns to the lobby and both home actions work after reload", async ({
+test("account menu sign-in returns to the lobby and start works after reload", async ({
   page,
 }) => {
   await mockLobbyResources(page);
-  // Simulate the provider returning a test identity through the regular SSO callback.
-  const user = new URLSearchParams({
-    id: "12345",
-    external_id: "12345",
-    username: "lobby-test",
-    name: "Lobby test",
+  // Neither SSO nor authenticated lobby navigation needs a finished database.
+  const database = Promise.withResolvers<void>();
+  await page.route("**/cards.cdb", async (route) => {
+    await database.promise;
+    await route.fallback();
   });
-  await page.route("https://accounts.moecube.com/signin?*", async (route) => {
-    const payload = new URL(route.request().url()).searchParams.get("sso")!;
-    const callback = new URL(
-      new URLSearchParams(Buffer.from(payload, "base64").toString()).get(
-        "return_sso_url",
-      )!,
-    );
-    expect(callback.origin).toBe(new URL(page.url()).origin);
-    expect(callback.pathname).toBe("/match/");
-    callback.searchParams.set(
-      "sso",
-      Buffer.from(user.toString()).toString("base64"),
-    );
-    await route.fulfill({ status: 302, headers: { location: callback.href } });
-  });
+  await mockLobbySignIn(page);
   await page.goto("/", { waitUntil: "domcontentloaded" });
-  await page.getByRole("button", { name: "登录游戏" }).click();
+  await page.getByRole("button", { name: "账号菜单" }).click();
+  await page.getByRole("menuitem", { name: "登录萌卡" }).click();
   await expect(page.getByRole("heading", { name: "决斗大厅" })).toBeVisible();
   await page.getByRole("link", { name: "主页" }).click();
   await expect(page.getByRole("button", { name: "开始游戏" })).toBeVisible();
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: "开始游戏" }).click();
   await expect(page).toHaveURL(/\/match$/);
-  await expect(page.getByRole("button", { name: /MC竞技匹配/ })).toBeVisible();
-  await expect(page.getByRole("button", { name: /MC娱乐匹配/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "决斗大厅" })).toBeVisible();
+  expect(await page.evaluate(() => window.neosAgent?.status().loaded)).toBe(
+    false,
+  );
+  await expect(page.getByRole("button", { name: /MC竞技匹配/ })).toBeDisabled();
+  await expect(page.getByRole("button", { name: /MC娱乐匹配/ })).toBeDisabled();
+  database.resolve();
+  await page.waitForFunction(() => window.neosAgent?.status().loaded);
+  await expect(page.getByRole("button", { name: /MC竞技匹配/ })).toBeEnabled();
+  await expect(page.getByRole("button", { name: /MC娱乐匹配/ })).toBeEnabled();
   await page.getByTestId("match-deck-select").click();
   await page
     .locator(".neos-select-item-option")
@@ -201,39 +171,181 @@ test("shows the full Brazilian Portuguese deck label on hover and keyboard focus
   await expect.poll(rightInset).toBeGreaterThan(0);
 });
 
-test("falls back for a removed language and offers the three supported choices", async ({
+test("invalid language falls back to Chinese and Japanese persists alongside all previous choices", async ({
   page,
-}) => {
+}, info) => {
+  await mockLobbyResources(page);
   await page.addInitScript(() => {
     if (localStorage.getItem("language") === null) {
       localStorage.setItem("language", "pt");
     }
   });
-  await page.goto("/", { waitUntil: "domcontentloaded" });
   const rail = page.getByRole("navigation");
-  await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
-  await expect(rail.getByRole("link", { name: "主页" })).toBeAttached();
-  await page.evaluate(async () => {
-    const { openSettingPanel } = await import("/src/ui/Setting/index.tsx");
-    openSettingPanel({ defaultKey: "language" });
+  const dialog = page.getByRole("dialog");
+  const choices = dialog.getByRole("radio");
+  const openLanguage = async (settings: string, language: string) => {
+    await rail.getByRole("button", { name: settings }).click();
+    await dialog.getByRole("tab", { name: language }).click();
+  };
+  const check = async (
+    lang: string,
+    html: string,
+    home: string,
+    start: string,
+  ) => {
+    await expect(page.locator("html")).toHaveAttribute("lang", html);
+    await expect(rail.getByRole("link", { name: home })).toBeAttached();
+    await expect(
+      page.getByRole("button", { name: start, exact: true }),
+    ).toBeEnabled();
+    expect(await page.evaluate(() => localStorage.getItem("language"))).toBe(
+      lang,
+    );
+  };
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await check("cn", "zh-CN", "主页", "开始游戏");
+  await openLanguage("系统设置", "语言");
+  await expect(choices).toHaveCount(4);
+  for (const [index, label] of [
+    "简体中文",
+    "English",
+    "Português do Brasil",
+    "日本語",
+  ].entries()) {
+    await expect(choices.nth(index)).toHaveAccessibleName(label);
+  }
+  await expect(choices.first()).toBeChecked();
+  const database = page.waitForRequest("**/ja-JP/cards.cdb*");
+  const strings = page.waitForRequest("**/ja-JP/strings.conf*");
+  await dialog.getByText("日本語").click();
+  await Promise.all([database, strings]);
+  await check("ja", "ja", "ホーム", "ゲーム開始");
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await check("ja", "ja", "ホーム", "ゲーム開始");
+  await openLanguage("システム設定", "言語");
+  await expect(dialog.getByRole("radio", { name: "日本語" })).toBeChecked();
+  await page.screenshot({
+    path: info.outputPath("settings.png"),
+    animations: "disabled",
   });
-  const choices = page.getByRole("dialog").getByRole("radio");
-  await expect(choices).toHaveCount(3);
-  await expect(choices.nth(0)).toHaveAccessibleName(/简体中文$/);
-  await expect(choices.nth(1)).toHaveAccessibleName(/English$/);
-  await expect(choices.nth(2)).toHaveAccessibleName(/Português do Brasil$/);
-  await expect(choices.nth(0)).toBeChecked();
-  await expect
-    .poll(() => page.evaluate(() => localStorage.getItem("language")))
-    .toBe("cn");
-  await page
-    .getByRole("dialog")
-    .getByText("Português do Brasil", { exact: true })
-    .click();
+  await dialog.getByText("简体中文").click();
+  await check("cn", "zh-CN", "主页", "开始游戏");
+  await openLanguage("系统设置", "语言");
+  await dialog.getByText("English").click();
+  await check("en", "en", "Home Page", "Start game");
+  await openLanguage("System Settings", "Language");
+  await dialog.getByText("Português do Brasil").click();
+  await check("br", "pt-BR", "Página Inicial", "Iniciar jogo");
+});
+
+test("Japanese settings localize the overflow menu in a narrow window", async ({
+  page,
+}, info) => {
+  await mockLobbyResources(page);
+  await page.addInitScript(() => localStorage.setItem("language", "ja"));
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "システム設定" }).click();
+  await page.setViewportSize({ width: 320, height: 740 });
+  const dialog = page.getByRole("dialog");
+  const more = dialog.locator(".neos-tabs-nav-more");
+  await expect(more).toHaveText("その他");
+  await expect(dialog.getByRole("img", { name: "close" })).toHaveCount(0);
+  await more.hover();
+  const list = page.getByRole("listbox", { name: "その他" });
+  await expect(list).toBeVisible();
+  await page.screenshot({
+    path: info.outputPath("overflow.png"),
+    animations: "disabled",
+  });
+  await list.getByRole("option", { name: "アニメーション" }).click();
   await expect(
-    rail.getByRole("link", { name: "Página Inicial" }),
-  ).toBeAttached();
-  await expect(page.locator("html")).toHaveAttribute("lang", "pt-BR");
+    dialog.getByRole("tab", { name: "アニメーション", selected: true }),
+  ).toBeVisible();
+});
+
+test("Japanese lobby, deck filter and replay controls use localized labels", async ({
+  page,
+}, info) => {
+  await mockLobbyResources(page);
+  await page.addInitScript(() => localStorage.setItem("language", "ja"));
+  await page.route("**/strings.conf", (route) =>
+    route.fulfill({
+      body: "!system 1020 戦士族\n!system 1021 魔法使い族\n!system 1001 手札",
+    }),
+  );
+  await page.goto("/match");
+  await expect(
+    page.getByRole("heading", { name: "デュエルロビー" }),
+  ).toBeVisible();
+  await page.getByTestId("match-deck-select").click();
+  await page
+    .locator(".neos-select-item-option")
+    .filter({ hasText: "Hero" })
+    .click();
+  await expect(page.getByRole("region", { name: "使用デッキ" })).toContainText(
+    "メインデッキ",
+  );
+  await page.getByTestId("match-mode-appearance").click();
+  const appearance = page.getByRole("dialog", { name: "外観・スリーブ" });
+  await appearance.getByRole("textbox").fill("灰流うらら");
+  await expect(
+    appearance.getByText("スリーブ 1種類", { exact: false }),
+  ).toBeVisible();
+  await appearance.getByRole("button", { name: "完了" }).click();
+  await page.getByTestId("match-mode-single-player").click();
+  await page.getByTestId("single-player-ai-select").click();
+  await page
+    .locator(".neos-select-item-option")
+    .filter({ hasText: "通常モンスター" })
+    .click();
+  await expect(page.getByTestId("single-player-deck-preview")).toContainText(
+    "通常モンスター",
+  );
+  await page.keyboard.press("Escape");
+  await page.getByTestId("match-mode-replay").click();
+  const replay = page.getByRole("dialog", { name: "リプレイを選択" });
+  await expect(
+    replay.getByRole("button", { name: "デッキを抽出" }),
+  ).toBeVisible();
+  await replay
+    .locator('input[type="file"]')
+    .setInputFiles("tests/e2e/fixtures/replays/1/replay.yrp3d");
+  await replay.getByRole("button", { name: "再生開始" }).click();
+  await expect(page.getByTestId("replay-advance")).toHaveAccessibleName(
+    "次の操作",
+  );
+  await expect(page.getByTestId("duel-leave")).toHaveText("リプレイを終了");
+  await page.getByTestId("duel-leave").click();
+  await page.getByRole("button", { name: "デッキ編集" }).click();
+  await expect(
+    page.getByRole("button", { name: "カードデータベース", exact: true }),
+  ).toBeVisible();
+  const search = page.getByTestId("deck-search-input");
+  await search.fill("青眼");
+  await page
+    .locator(".neos-input-affix-wrapper")
+    .filter({ has: search })
+    .getByRole("button", { name: "クリア", exact: true })
+    .click();
+  await expect(search).toHaveValue("");
+  await page
+    .getByRole("button", { name: /絞り込み/ })
+    .first()
+    .click();
+  const filter = page.getByRole("dialog", { name: "カードの絞り込み" });
+  for (const name of ["数値を増やす", "数値を減らす"]) {
+    await expect(filter.getByRole("button", { name })).toHaveCount(4);
+  }
+  await filter.getByRole("combobox", { name: "種族" }).click();
+  await expect(
+    page
+      .locator(".neos-select-item-option")
+      .filter({ hasText: /^魔法使い族$/ }),
+  ).toBeVisible();
+  await page.screenshot({
+    path: info.outputPath("filter.png"),
+    animations: "disabled",
+  });
 });
 
 test.describe("phone layout", () => {
@@ -264,7 +376,7 @@ test.describe("phone layout", () => {
     await expect(page.getByRole("dialog")).toBeVisible();
     await page
       .getByRole("dialog")
-      .getByRole("button", { name: "Close" })
+      .getByRole("button", { name: "Fechar" })
       .click();
     await expect(page.getByRole("dialog")).toBeHidden();
     await page.getByRole("button", { name: "Menu de navegação" }).click();
@@ -704,6 +816,97 @@ test("the deck filter keeps keyboard selection until cleared and restores focus"
   await expect(trigger).toBeFocused();
 });
 
+test("the entire lobby deck preview opens the selected deck for editing", async ({
+  page,
+}) => {
+  await mockLobbyResources(page);
+  await page.goto("/match", { waitUntil: "domcontentloaded" });
+  const preview = page.getByRole("region", { name: "当前出战卡组" });
+  const link = preview.getByRole("link");
+  const name = page.getByPlaceholder("请输入卡组名字");
+  const pick = async (deck: string) => {
+    await page.getByTestId("match-deck-select").click();
+    await page.locator(`.neos-select-item-option[title="${deck}"]`).click();
+    await expect(link).toHaveAccessibleName(`卡组编辑 ${deck}`);
+  };
+  const checkEditor = async (deck: string) => {
+    const expected = await readYdkDeck(
+      `neos-assets/structure-decks/${deck}.ydk`,
+      deck,
+    );
+    await expect(page).toHaveURL(/\/build$/);
+    await expect(name).toHaveValue(deck);
+    await expect(page.getByTestId("route-veil")).toBeHidden();
+    for (const zone of ["main", "extra", "side"] as const) {
+      const cards = page
+        .locator(`[data-deck-zone="${zone}"]`)
+        .getByTestId("deck-card");
+      expect(
+        await cards.evaluateAll((nodes) =>
+          nodes.map((node) => Number(node.getAttribute("data-card-code"))),
+        ),
+      ).toEqual(expected[zone]);
+    }
+  };
+
+  await pick("Hero");
+  await expect(preview.locator("dd")).toHaveText(["40", "15", "14"]);
+  await preview.getByRole("heading").click();
+  await checkEditor("Hero");
+  await page.goBack();
+  await pick("Drytron");
+  for (const click of [
+    () => preview.locator("dd").first().click(),
+    () => preview.locator("img").last().click(),
+    () => link.click({ position: { x: 16, y: 16 } }),
+    () => page.getByRole("button", { name: "卡组编辑" }).click(),
+  ]) {
+    await click();
+    await checkEditor("Drytron");
+    await page.goBack();
+  }
+  await expect(link).toBeVisible();
+  await expect(page.getByTestId("route-veil")).toBeHidden();
+  await link.press("Enter");
+  await checkEditor("Drytron");
+  await name.fill("Drytron V2");
+  await expect(name).toHaveValue("Drytron V2");
+  await expect(page.getByTestId("deck-save-status")).toHaveText("未保存的修改");
+});
+
+test("the lobby preview preserves unsaved edits until switching is confirmed", async ({
+  page,
+}) => {
+  await mockLobbyResources(page);
+  await page.goto("/match", { waitUntil: "domcontentloaded" });
+  const link = page
+    .getByRole("region", { name: "当前出战卡组" })
+    .getByRole("link");
+  const name = page.getByPlaceholder("请输入卡组名字");
+  await link.click();
+  await expect(name).toHaveValue("Drytron");
+  await name.click();
+  await name.fill("草稿");
+  await expect(page.getByTestId("deck-save-status")).toHaveText("未保存的修改");
+  await page.goBack();
+  await link.click();
+  await expect(name).toHaveValue("草稿");
+  await expect(page.getByTestId("route-veil")).toBeHidden();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.goBack();
+  await page.getByTestId("match-deck-select").click();
+  await page.locator('.neos-select-item-option[title="Hero"]').click();
+  await expect(link).toContainText("Hero");
+  await link.click();
+  await page.getByRole("button", { name: "继续编辑" }).click();
+  await expect(name).toHaveValue("草稿");
+  await expect(page.getByTestId("deck-save-status")).toHaveText("未保存的修改");
+  await page.goBack();
+  await link.click();
+  await page.getByRole("button", { name: "放弃修改并切换" }).click();
+  await expect(name).toHaveValue("Hero");
+});
+
 test("navigation dismisses the editor's unsaved deck confirmation", async ({
   page,
 }) => {
@@ -787,10 +990,14 @@ test("Enter follows account links once from the row and from its anchor", async 
   });
   const labels = ["个人中心", "萌卡社区", "决斗数据库"];
   for (const [index, name] of labels.entries()) {
+    // Reopening under a stationary pointer may not fire a new mouseenter.
+    await page.mouse.move(0, 0);
     await trigger.press("Enter");
     const row = page.getByRole("menuitem", { name });
     const first = page.getByRole("menuitem", { name: labels[0] });
-    await first.click({ trial: true });
+    // Tab enters the active row. Arrow navigation moves focus to the nested links.
+    await first.hover();
+    await expect(first).toHaveClass(/neos-dropdown-menu-item-active/);
     await page.keyboard.press("Tab");
     await expect(first).toBeFocused();
     for (let n = 1; n <= index; n++) {
@@ -918,18 +1125,12 @@ test("a failed local write identifies the deck and preserves the rest of the bat
   ).toHaveCount(0);
 });
 
-test("unavailable refresh and save buttons use the shared disabled appearance", async ({
+test("save uses the shared disabled appearance while loading", async ({
   page,
 }) => {
   await mockLobbyResources(page);
   await page.goto("/build", { waitUntil: "domcontentloaded" });
-  const refresh = page.getByRole("button", { name: "刷新云卡组" });
   const save = page.getByTestId("deck-save");
-  await expect(refresh).toBeDisabled();
-  await expect(refresh).toHaveCSS(
-    "background-image",
-    /repeating-linear-gradient/,
-  );
   await expect(save).toBeEnabled();
   const active = await save.evaluate(
     (el) => getComputedStyle(el).backgroundImage,

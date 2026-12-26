@@ -643,10 +643,61 @@ test("跨全决斗盘方位与全 8 类弹窗/面板共享唯一卡图内存池�
         ),
       ],
     );
+    await expect(page.getByTestId("field-selection-choices")).toBeVisible();
+    await assertFirstFrameSyncDecoded(
+      '[data-testid="field-selection-choices"]',
+      "③a FieldSelection 横向卡图画廊",
+    );
+    await page.getByTestId("field-selection-cancel").click();
+    await expect(page.getByTestId("field-selection")).toHaveCount(0);
+
+    // ③b SelectCardsModal（纯非盘面跨区列表选卡弹窗）
+    void page.evaluate(
+      (batch) =>
+        (
+          window as unknown as {
+            __sendPayloads: (b: number[][]) => Promise<void>;
+          }
+        ).__sendPayloads(batch),
+      [
+        encodeGamePayload(
+          new wire.YGOProMsgSelectCard().fromPartial({
+            player: 0,
+            cancelable: 1,
+            min: 1,
+            max: 1,
+            count: 3,
+            cards: [
+              {
+                code: 32807846,
+                controller: 0,
+                location: LOC_DECK,
+                sequence: 3,
+                subsequence: 0,
+              },
+              {
+                code: 46986414,
+                controller: 0,
+                location: LOC_GRAVE,
+                sequence: 0,
+                subsequence: 0,
+              },
+              {
+                code: 44508094,
+                controller: 0,
+                location: LOC_EXTRA,
+                sequence: 2,
+                subsequence: 0,
+              },
+            ],
+          }),
+        ),
+      ],
+    );
     await expect(page.getByTestId("duel-select-cards-modal")).toBeVisible();
     await assertFirstFrameSyncDecoded(
       '[data-testid="duel-select-cards-modal"]',
-      "③ SelectCardsModal 跨区选卡弹窗",
+      "③b SelectCardsModal 跨区选卡弹窗",
     );
     await page.getByTestId("duel-select-card-cancel").click();
     await expect(page.getByTestId("duel-select-cards-modal")).toHaveCount(0);

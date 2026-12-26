@@ -6,6 +6,7 @@ import {
   DownOutlined,
   FileAddOutlined,
   FolderOutlined,
+  LockOutlined,
   MoreOutlined,
   PlusOutlined,
   ReloadOutlined,
@@ -21,7 +22,7 @@ import { useSnapshot } from "valtio";
 import YGOProDeck from "ygopro-deck-encode";
 
 import { uploadDeck } from "@/api";
-import { accountStore, deckStore, IDeck } from "@/stores";
+import { deckStore, IDeck } from "@/stores";
 import { deckLibraryStore } from "@/stores/deckLibraryStore";
 import {
   Button,
@@ -31,6 +32,7 @@ import {
   UploadProps,
   useFeedback,
 } from "@/ui/controls";
+import { useRequireLogin } from "@/ui/Shared/useRequireLogin";
 
 import { ScrollableArea, Uploader } from "../../Shared";
 import {
@@ -51,7 +53,7 @@ const DeckLibrarySearchInput: React.FC = memo(() => {
   return (
     <Input
       className={styles.search}
-      prefix={<SearchOutlined />}
+      prefix={<SearchOutlined aria-hidden />}
       placeholder={i18n("SearchMyDecks")}
       aria-label={i18n("SearchMyDecks")}
       allowClear
@@ -85,6 +87,7 @@ export const DeckSelect: React.FC<{
     onCopy,
   }) => {
     const { modal, message } = useFeedback();
+    const requireLogin = useRequireLogin();
     const { t: i18n } = useTranslation("DeckSelect");
     const library = useSnapshot(deckLibraryStore);
 
@@ -208,6 +211,7 @@ export const DeckSelect: React.FC<{
       },
       {
         label: `${i18n("ImportFromLocalFile")}`,
+        "data-tour": "file",
         icon: <FileAddOutlined />,
         onClick: showUploadModal,
       },
@@ -219,27 +223,26 @@ export const DeckSelect: React.FC<{
     ].map((_, key) => ({ ..._, key }));
 
     const onUploadMdDeck = async (deck: IDeck) => {
-      const user = accountStore.user;
-      if (user) {
-        // TODO: Deck Case
-        const resp = await uploadDeck({
-          userId: user.id,
-          token: user.token,
-          deckContributor: user.username,
-          deck: {
-            deckName: deck.deckName,
-            deckCase: DEFAULT_DECK_CASE,
-            deckYdk: genYdkText(deck),
-          },
-        });
-        if (resp.code !== 0) {
-          message.error(resp.message);
-        } else {
-          message.success(i18n("PublishSuccess", { name: deck.deckName }));
-        }
+      const user = requireLogin("EditorCloud");
+      if (!user) return;
+      // TODO: Deck Case
+      const resp = await uploadDeck({
+        userId: user.id,
+        token: user.token,
+        deckContributor: user.username,
+        deck: {
+          deckName: deck.deckName,
+          deckCase: DEFAULT_DECK_CASE,
+          deckYdk: genYdkText(deck),
+        },
+      });
+      if (resp.code !== 0) {
+        message.error(resp.message);
       } else {
-        message.error(i18n("SignInToPublish"));
+        message.success(i18n("PublishSuccess", { name: deck.deckName }));
       }
+      if (deckLibraryStore.accountId === user.id)
+        await deckLibraryStore.refresh();
     };
 
     const run = async (action: () => Promise<unknown>) => {
@@ -268,8 +271,10 @@ export const DeckSelect: React.FC<{
               title={i18n("RefreshCloud")}
               icon={<ReloadOutlined />}
               loading={library.loading || library.restoring}
-              disabled={library.accountId === undefined}
-              onClick={() => void deckLibraryStore.refresh()}
+              onClick={() => {
+                if (requireLogin("EditorCloud"))
+                  void deckLibraryStore.refresh();
+              }}
             />
             <Dropdown
               menu={{ items }}
@@ -295,14 +300,21 @@ export const DeckSelect: React.FC<{
           >
             {(["cloud", "local"] as const).map((source) => {
               const group = entries.filter((entry) => entry.source === source);
-              const open = !!query || !library.collapsed.includes(source);
+              const guestCloud =
+                source === "cloud" && library.accountId === undefined;
+              const open =
+                !guestCloud && (!!query || !library.collapsed.includes(source));
               return (
                 <section key={source} data-testid={`deck-library-${source}`}>
                   <button
                     type="button"
                     className={styles.groupTitle}
-                    aria-expanded={open}
+                    aria-expanded={guestCloud ? undefined : open}
+                    aria-haspopup={guestCloud ? "dialog" : undefined}
+                    title={guestCloud ? i18n("SignInForCloud") : undefined}
                     onClick={() => {
+                      if (source === "cloud" && !requireLogin("EditorCloud"))
+                        return;
                       revealLocal.current =
                         source === "local" &&
                         !open &&
@@ -310,27 +322,25 @@ export const DeckSelect: React.FC<{
                       deckLibraryStore.toggleGroup(source);
                     }}
                   >
-                    <DownOutlined rotate={open ? 0 : -90} />
-                    {source === "cloud" ? (
-                      <CloudOutlined />
+                    {guestCloud ? (
+                      <LockOutlined aria-hidden />
                     ) : (
-                      <FolderOutlined />
+                      <DownOutlined aria-hidden rotate={open ? 0 : -90} />
+                    )}
+                    {source === "cloud" ? (
+                      <CloudOutlined aria-hidden />
+                    ) : (
+                      <FolderOutlined aria-hidden />
                     )}
                     <span>
                       {source === "cloud"
                         ? i18n("CloudGroup")
                         : i18n("LocalGroup")}
                     </span>
-                    <small>{group.length}</small>
+                    {!guestCloud && <small>{group.length}</small>}
                   </button>
                   {open && (
                     <>
-                      {source === "cloud" &&
-                        library.accountId === undefined && (
-                          <p className={styles.status}>
-                            {i18n("SignInForCloud")}
-                          </p>
-                        )}
                       {source === "cloud" && library.error && (
                         <p role="status" className={styles.status}>
                           {i18n(
@@ -339,20 +349,18 @@ export const DeckSelect: React.FC<{
                           )}
                         </p>
                       )}
-                      {!group.length &&
-                        (source === "local" ||
-                          library.accountId !== undefined) && (
-                          <p className={styles.status}>
-                            {library.restoring ||
-                            (library.loading && source === "cloud")
-                              ? i18n("Loading")
-                              : query
-                              ? i18n("NoMatches")
-                              : source === "cloud"
-                              ? i18n("NoCloudDecks")
-                              : i18n("NoLocalDecks")}
-                          </p>
-                        )}
+                      {!group.length && (
+                        <p className={styles.status}>
+                          {library.restoring ||
+                          (library.loading && source === "cloud")
+                            ? i18n("Loading")
+                            : query
+                            ? i18n("NoMatches")
+                            : source === "cloud"
+                            ? i18n("NoCloudDecks")
+                            : i18n("NoLocalDecks")}
+                        </p>
+                      )}
                       {group.map((entry, index) => {
                         const isCloud = entry.source === "cloud";
                         const active = selectedId
@@ -465,6 +473,7 @@ export const DeckSelect: React.FC<{
                               },
                               {
                                 key: "upload",
+                                "data-tour": "publish",
                                 label: i18n("PublishCloud"),
                                 icon: <UploadOutlined />,
                                 onClick: () =>
@@ -473,10 +482,7 @@ export const DeckSelect: React.FC<{
                                       (item) =>
                                         item.deckName === entry.deckName,
                                     );
-                                    if (deck) {
-                                      await onUploadMdDeck(deck);
-                                      await deckLibraryStore.refresh();
-                                    }
+                                    if (deck) await onUploadMdDeck(deck);
                                   }),
                               },
                               {
@@ -545,6 +551,7 @@ export const DeckSelect: React.FC<{
                                 <Button
                                   type="text"
                                   size="small"
+                                  data-tour={isCloud ? undefined : "actions"}
                                   aria-label={i18n("BuildDeck:DeckActions")}
                                   icon={<MoreOutlined />}
                                 />

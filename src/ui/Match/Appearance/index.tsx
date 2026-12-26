@@ -83,7 +83,7 @@ export const Appearance = ({
         </div>
         <div className={styles.browser}>
           <Input
-            prefix={<SearchOutlined />}
+            prefix={<SearchOutlined aria-hidden />}
             aria-label={t("SleeveSearch")}
             placeholder={t("SleeveSearch")}
             value={query}

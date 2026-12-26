@@ -21,6 +21,7 @@ import {
   placeStore,
 } from "@/stores";
 import { fieldInspection } from "@/stores/fieldInspection";
+import i18next from "@/ui/I18N/resources";
 
 import { linkedZoneKeys, zoneKey } from "../fieldGeometry";
 import { FieldArtwork } from "./FieldArtwork";
@@ -289,7 +290,7 @@ export const Bg: React.FC = () => {
               style={{ position: "absolute", zIndex: 5 }}
               onClick={() => cancelPlacement()}
             >
-              取消选区
+              {i18next.t("Duel:CancelZone")}
             </button>
           )}
           <BgRow snap={snap[SZONE].op} szone opponent />
