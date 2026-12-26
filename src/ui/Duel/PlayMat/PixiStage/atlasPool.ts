@@ -1,6 +1,10 @@
 import { CanvasSource, Rectangle, Texture } from "pixi.js";
 
 import { getCardImgUrl } from "@/api";
+import {
+  cardImageRegistry,
+  shouldUseAnonymousCrossOrigin,
+} from "@/infra/cardImageRegistry";
 
 import {
   ATLAS_MAX_PAGES,
@@ -18,21 +22,13 @@ interface AtlasPageResource {
   dirty: boolean;
 }
 
-interface QueuedFastFrontLoad {
-  url: string;
-  reqGen: number;
-  getPinnedKeys: () => ReadonlySet<string>;
-}
-
 const MAX_FAILED_URLS = 512;
-/** 决斗盘正面卡图主线程异步解码高并发上限（彻底隔离于组卡缩略图 4 并发队列）。 */
-const MAX_FAST_IMAGE_CONCURRENCY = 12;
 /** 场地魔法半场背景目标宽高比（与 Bg/index.module.scss 136% x 50% object-fit: cover 严格对齐）。 */
 const FIELD_ART_TARGET_ASPECT =
   (MAT_BOARD_BASE_WIDTH * 1.36) / (MAT_BOARD_BASE_HEIGHT * 0.5);
 
 /**
- * 主线程图像加载辅助（用于卡背、场地图、UI 状态图标等低频资源）：
+ * 主线程图像加载辅助（用于场地图、UI 状态图标等非卡牌独立资源）：
  * 命中浏览器内存缓存时 0ms 同步返回，否则走 decoding="async" 异步解码。
  */
 function loadImageElement(
@@ -45,7 +41,9 @@ function loadImageElement(
     return;
   }
   const img = new Image();
-  img.crossOrigin = "anonymous";
+  if (shouldUseAnonymousCrossOrigin(url)) {
+    img.crossOrigin = "anonymous";
+  }
   img.decoding = "async";
   img.src = url;
   if (img.complete && img.naturalWidth > 0) {
@@ -212,8 +210,6 @@ export class PixiCardTexturePool {
   private readonly frontTextures = new Map<string, Texture>();
   private readonly frontInFlight = new Set<string>();
   private readonly failedFrontUrls = new Set<string>();
-  private readonly fastLoadQueue: QueuedFastFrontLoad[] = [];
-  private activeFastLoads = 0;
 
   private readonly sleeveTextures = new Map<string, Texture>();
   private readonly sleeveSources = new Map<string, CanvasSource>();
@@ -382,8 +378,6 @@ export class PixiCardTexturePool {
     this.contextLost = true;
     this.generation += 1;
     this.frontInFlight.clear();
-    this.fastLoadQueue.length = 0;
-    this.activeFastLoads = 0;
     this.sleeveInFlight.clear();
     this.fieldInFlight.clear();
     this.iconInFlight.clear();
@@ -391,7 +385,7 @@ export class PixiCardTexturePool {
 
   /**
    * WebGL 上下文恢复自愈（目标 < 80ms）：
-   * 立即销毁旧 GPU 纹理并重建空图集槽与程序化保底卡背/正面底板，释放首帧渲染后回填场上卡图。
+   * 立即销毁旧 GPU 纹理并重建空图集槽与程序化保底卡背/正面底板，释放首帧渲染后从全局保活池 0ms 回填场上卡图。
    */
   handleContextRestored(): void {
     this.destroyGpuResourcesOnly();
@@ -401,8 +395,6 @@ export class PixiCardTexturePool {
     this.failedFieldUrls.clear();
     this.failedIconUrls.clear();
     this.frontInFlight.clear();
-    this.fastLoadQueue.length = 0;
-    this.activeFastLoads = 0;
     this.sleeveInFlight.clear();
     this.fieldInFlight.clear();
     this.iconInFlight.clear();
@@ -410,19 +402,17 @@ export class PixiCardTexturePool {
     this.fallbackFront = createFallbackFrontTexture();
     this.contextLost = false;
     this.generation += 1;
-    // 预加载默认卡背，场上正面卡图随下一帧渲染按需自动回填。
+    // 预加载默认卡背，场上正面卡图随下一帧渲染从全局保活池同步回填。
     this.requestSleeveTexture(getCardImgUrl(0, true));
     this.onTextureReady?.();
   }
 
-  /** 卸载舞台时彻底释放全部离屏 Canvas 与 GPU 纹理显存。 */
+  /** 卸载舞台时彻底释放全部离屏 Canvas 与 GPU 纹理显存（保留全局 cardImageRegistry 内存保活池供后续对局与组卡复用）。 */
   destroy(): void {
     if (this.disposed) return;
     this.disposed = true;
     this.generation += 1;
     this.frontInFlight.clear();
-    this.fastLoadQueue.length = 0;
-    this.activeFastLoads = 0;
     this.sleeveInFlight.clear();
     this.fieldInFlight.clear();
     this.iconInFlight.clear();
@@ -511,117 +501,37 @@ export class PixiCardTexturePool {
     }
 
     const reqGen = this.generation;
-    const probe = new Image();
-    probe.crossOrigin = "anonymous";
-    probe.decoding = "async";
-    probe.src = url;
+    const { immediate, promise } = cardImageRegistry.acquireSyncOrLoad(url, {
+      priority: "high",
+    });
 
-    // 1. 命中浏览器内存缓存：0ms 同步直通写入图集槽位并立即返回纹理！
-    if (probe.complete && probe.naturalWidth > 0) {
-      return this.commitFrontTexture(url, probe, getPinnedKeys());
+    // 1. 命中全局强引用保活池或浏览器同步 MemoryCache：0ms 同步直通写入图集并立即返回子纹理！
+    if (immediate) {
+      return this.commitFrontTexture(url, immediate, getPinnedKeys());
     }
 
-    // 2. 未同步命中：进入高并发（最多 12 路并行）异步快车道
+    // 2. 复用全局唯一在途请求与 12 路高优并发通道（与全部 DOM 弹窗 100% 共享同一解码结果）
     this.frontInFlight.add(url);
-    if (this.activeFastLoads < MAX_FAST_IMAGE_CONCURRENCY) {
-      this.startFastImageLoad(url, probe, reqGen, getPinnedKeys);
-    } else {
-      probe.src = "";
-      this.fastLoadQueue.push({ url, reqGen, getPinnedKeys });
-    }
+    promise.then(
+      (img) => {
+        this.frontInFlight.delete(url);
+        if (this.disposed || this.contextLost || reqGen !== this.generation) {
+          return;
+        }
+        if (img.naturalWidth > 0) {
+          this.commitFrontTexture(url, img, getPinnedKeys());
+        } else {
+          this.recordFailure(this.failedFrontUrls, url);
+        }
+      },
+      () => {
+        this.frontInFlight.delete(url);
+        if (reqGen === this.generation) {
+          this.recordFailure(this.failedFrontUrls, url);
+        }
+      },
+    );
     return null;
-  }
-
-  private startFastImageLoad(
-    url: string,
-    img: HTMLImageElement,
-    reqGen: number,
-    getPinnedKeys: () => ReadonlySet<string>,
-  ): void {
-    this.activeFastLoads += 1;
-    let settled = false;
-
-    const finalize = () => {
-      if (settled) return;
-      settled = true;
-      img.onload = null;
-      img.onerror = null;
-      this.activeFastLoads = Math.max(0, this.activeFastLoads - 1);
-      this.frontInFlight.delete(url);
-      this.pumpFastLoadQueue();
-    };
-
-    const handleReady = () => {
-      if (this.disposed || this.contextLost || reqGen !== this.generation) {
-        finalize();
-        return;
-      }
-      if (img.naturalWidth > 0) {
-        // 异步解码完成瞬间实时读取当前帧钉住集合，绝不使用发起请求时的陈旧快照
-        this.commitFrontTexture(url, img, getPinnedKeys());
-      } else {
-        this.recordFailure(this.failedFrontUrls, url);
-      }
-      finalize();
-    };
-
-    const handleError = () => {
-      if (reqGen === this.generation) {
-        this.recordFailure(this.failedFrontUrls, url);
-      }
-      finalize();
-    };
-
-    img.onload = () => {
-      if (typeof img.decode === "function") {
-        img.decode().then(handleReady, () => {
-          if (img.complete && img.naturalWidth > 0) {
-            handleReady();
-          } else {
-            handleError();
-          }
-        });
-      } else {
-        handleReady();
-      }
-    };
-    img.onerror = handleError;
-
-    if (img.complete && img.naturalWidth > 0) {
-      handleReady();
-    }
-  }
-
-  private pumpFastLoadQueue(): void {
-    if (this.disposed || this.contextLost) {
-      this.fastLoadQueue.length = 0;
-      return;
-    }
-    while (
-      this.activeFastLoads < MAX_FAST_IMAGE_CONCURRENCY &&
-      this.fastLoadQueue.length > 0
-    ) {
-      const next = this.fastLoadQueue.shift();
-      if (!next) break;
-      if (next.reqGen !== this.generation) {
-        this.frontInFlight.delete(next.url);
-        continue;
-      }
-      if (this.frontTextures.has(next.url)) {
-        this.frontInFlight.delete(next.url);
-        continue;
-      }
-      const img = new Image();
-      img.crossOrigin = "anonymous";
-      img.decoding = "async";
-      img.src = next.url;
-      if (img.complete && img.naturalWidth > 0) {
-        this.frontInFlight.delete(next.url);
-        this.commitFrontTexture(next.url, img, next.getPinnedKeys());
-        continue;
-      }
-      this.startFastImageLoad(next.url, img, next.reqGen, next.getPinnedKeys);
-    }
   }
 
   private requestSleeveTexture(url: string): void {
@@ -629,31 +539,41 @@ export class PixiCardTexturePool {
       return;
     }
     const reqGen = this.generation;
-    this.sleeveInFlight.add(url);
+    const commitSleeve = (image: HTMLImageElement) => {
+      if (this.disposed || this.contextLost || reqGen !== this.generation) {
+        return;
+      }
+      if (this.sleeveTextures.has(url)) return;
+      const canvas = document.createElement("canvas");
+      canvas.width = ATLAS_SLOT_WIDTH;
+      canvas.height = ATLAS_SLOT_HEIGHT;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+      const source = new CanvasSource({
+        resource: canvas,
+        scaleMode: "linear",
+        autoGenerateMipmaps: false,
+      });
+      const texture = new Texture({ source });
+      this.sleeveSources.set(url, source);
+      this.sleeveTextures.set(url, texture);
+      this.onTextureReady?.();
+    };
 
-    loadImageElement(
-      url,
+    const { immediate, promise } = cardImageRegistry.acquireSyncOrLoad(url, {
+      priority: "high",
+    });
+    if (immediate) {
+      commitSleeve(immediate);
+      return;
+    }
+
+    this.sleeveInFlight.add(url);
+    promise.then(
       (image) => {
         this.sleeveInFlight.delete(url);
-        if (this.disposed || this.contextLost || reqGen !== this.generation) {
-          return;
-        }
-        if (this.sleeveTextures.has(url)) return;
-        const canvas = document.createElement("canvas");
-        canvas.width = ATLAS_SLOT_WIDTH;
-        canvas.height = ATLAS_SLOT_HEIGHT;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) return;
-        ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-        const source = new CanvasSource({
-          resource: canvas,
-          scaleMode: "linear",
-          autoGenerateMipmaps: false,
-        });
-        const texture = new Texture({ source });
-        this.sleeveSources.set(url, source);
-        this.sleeveTextures.set(url, texture);
-        this.onTextureReady?.();
+        commitSleeve(image);
       },
       () => {
         this.sleeveInFlight.delete(url);

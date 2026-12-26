@@ -3,6 +3,7 @@ import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { subscribe } from "valtio";
 
 import { getCardImgUrl, ygopro } from "@/api";
+import { shouldUseAnonymousCrossOrigin } from "@/infra/cardImageRegistry";
 import { duelAnimation, duelDuration } from "@/infra/duelAnimation";
 import { replayPresentation } from "@/infra/replayPresentation";
 import type { CardType } from "@/stores";
@@ -176,6 +177,9 @@ export function useDestructionEffect() {
               <animated.img
                 key={i}
                 src={image}
+                crossOrigin={
+                  shouldUseAnonymousCrossOrigin(image) ? "anonymous" : undefined
+                }
                 alt=""
                 draggable={false}
                 className={styles.shard}

@@ -1,8 +1,14 @@
 import type { IDeck } from "@/stores/deckStore";
 
+import {
+  cardImageRegistry,
+  type ManagedImageElement,
+  shouldUseAnonymousCrossOrigin,
+} from "../../infra/cardImageRegistry.ts";
+
 // Resolve cards on demand so entering the room only needs two lookups.
 export function preloadDeckImages(
-  deck: Pick<IDeck, "main" | "extra">,
+  deck: Pick<IDeck, "main" | "extra"> & Partial<Pick<IDeck, "side">>,
   resolve: (code: number) => string | undefined,
   isCurrent: () => boolean,
 ) {
@@ -20,12 +26,19 @@ export function preloadDeckImages(
       if (!url || seen.has(url)) continue;
       seen.add(url);
       const image = new Image();
-      if (!/^(?:blob|data):/i.test(url)) {
+      if (shouldUseAnonymousCrossOrigin(url)) {
         image.crossOrigin = "anonymous";
       }
       pending.add(image);
       image.fetchPriority = "low";
-      image.onload = image.onerror = () => {
+      image.onload = () => {
+        cardImageRegistry.retainPreloadedImage(
+          url,
+          image as unknown as ManagedImageElement,
+        );
+        if (pending.delete(image)) next();
+      };
+      image.onerror = () => {
         if (pending.delete(image)) next();
       };
       image.src = url;

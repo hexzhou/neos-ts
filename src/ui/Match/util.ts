@@ -6,6 +6,10 @@ import { getUIContainer, initUIContainer } from "@/container/compat";
 import { WebSocketStream } from "@/infra";
 import { beginLive, bindLive, failLive, leaveLive } from "@/infra/diagnostics";
 import {
+  stopDuelDeckWarmup,
+  warmDuelDeckSession,
+} from "@/infra/duelImageWarmup";
+import {
   initReplaySocket,
   initSocket,
   type LiveDuel,
@@ -44,6 +48,7 @@ export function disconnectSession() {
   clearTimeout(resumeTimer);
   live = undefined;
   leaveLive();
+  stopDuelDeckWarmup();
   attempt += 1;
   replayStore.archive();
   activeConnection?.close();
@@ -337,6 +342,9 @@ export const connectSrvpro = async (params: {
     await initializeApp();
     initialized = true;
     if (token !== attempt) return false;
+    if (params.training?.deck) {
+      warmDuelDeckSession(params.training.deck);
+    }
     if (!params.replay && !navigator.onLine)
       throw new Error("当前网络不可用，请联网后重试");
     let conn: WebSocketStream;

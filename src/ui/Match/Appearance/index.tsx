@@ -4,6 +4,10 @@ import { useTranslation } from "react-i18next";
 import { useSnapshot } from "valtio";
 
 import {
+  cardImageRegistry,
+  shouldUseAnonymousCrossOrigin,
+} from "@/infra/cardImageRegistry";
+import {
   appearanceStore,
   sleeveCatalog,
   type SleeveSlot,
@@ -53,19 +57,29 @@ export const Appearance = ({
       <p className={styles.intro}>{t("SleeveDescription")}</p>
       <div className={styles.studio}>
         <div className={styles.previews}>
-          {slots.map((value) => (
-            <button
-              type="button"
-              key={value}
-              onClick={() => setSlot(value)}
-              aria-pressed={slot === value}
-              data-selected={slot === value}
-              data-testid={`sleeve-slot-${value}`}
-            >
-              <img src={sleeveUrl(selected[value])} alt="" />
-              <span>{t("Sleeve_" + value)}</span>
-            </button>
-          ))}
+          {slots.map((value) => {
+            const url = sleeveUrl(selected[value]);
+            return (
+              <button
+                type="button"
+                key={value}
+                onClick={() => setSlot(value)}
+                aria-pressed={slot === value}
+                data-selected={slot === value}
+                data-testid={`sleeve-slot-${value}`}
+              >
+                <img
+                  src={url}
+                  crossOrigin={
+                    shouldUseAnonymousCrossOrigin(url) ? "anonymous" : undefined
+                  }
+                  alt=""
+                  onLoad={(e) => cardImageRegistry.adopt(url, e.currentTarget)}
+                />
+                <span>{t("Sleeve_" + value)}</span>
+              </button>
+            );
+          })}
         </div>
         <div className={styles.browser}>
           <Input
@@ -86,25 +100,36 @@ export const Appearance = ({
             aria-label={t("SleeveTitle")}
           >
             {!options.length && <Empty />}
-            {options.map((sleeve) => (
-              <button
-                type="button"
-                key={sleeve.id}
-                data-testid="sleeve-option"
-                data-sleeve-id={sleeve.id}
-                aria-pressed={selected[slot] === sleeve.id}
-                onClick={() => {
-                  appearanceStore[slot] = sleeve.id;
-                }}
-              >
-                <img
-                  src={sleeveUrl(sleeve.id)}
-                  alt={sleeve.name}
-                  loading="lazy"
-                />
-                <span>{sleeve.name}</span>
-              </button>
-            ))}
+            {options.map((sleeve) => {
+              const url = sleeveUrl(sleeve.id);
+              return (
+                <button
+                  type="button"
+                  key={sleeve.id}
+                  data-testid="sleeve-option"
+                  data-sleeve-id={sleeve.id}
+                  aria-pressed={selected[slot] === sleeve.id}
+                  onClick={() => {
+                    appearanceStore[slot] = sleeve.id;
+                  }}
+                >
+                  <img
+                    src={url}
+                    crossOrigin={
+                      shouldUseAnonymousCrossOrigin(url)
+                        ? "anonymous"
+                        : undefined
+                    }
+                    alt={sleeve.name}
+                    loading="lazy"
+                    onLoad={(e) =>
+                      cardImageRegistry.adopt(url, e.currentTarget)
+                    }
+                  />
+                  <span>{sleeve.name}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>

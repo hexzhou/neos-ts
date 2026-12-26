@@ -4,6 +4,7 @@ import { getCardImgUrl, ygopro } from "@/api";
 import { isExtraDeckCard } from "@/common";
 import { eventbus, Task } from "@/infra";
 import { duelAnimation, duelDuration } from "@/infra/duelAnimation";
+import { preloadDuelCardCodes } from "@/infra/duelImageWarmup";
 import {
   type CardAttackOptions,
   type CardConfirmOptions,
@@ -217,20 +218,22 @@ export class PixiDuelAnimator {
   }
 
   private maybePreloadCard(card: CardType, force = false): void {
-    if (!this.preloadListener) return;
     const frontCode = card.code === 0 ? card.meta.id : card.code;
     if (frontCode <= 0) return;
     const { zone, position, is_overlay } = card.location;
     if (force) {
-      this.preloadListener(frontCode);
+      preloadDuelCardCodes([frontCode], "high");
+      this.preloadListener?.(frontCode);
       return;
     }
-    if (is_overlay || zone === TZONE) return;
-    if (zone === HAND || zone === MZONE || zone === SZONE) {
-      this.preloadListener(frontCode);
+    if (zone === TZONE) return;
+    if (!is_overlay && (zone === HAND || zone === MZONE || zone === SZONE)) {
+      preloadDuelCardCodes([frontCode], "high");
+      this.preloadListener?.(frontCode);
       return;
     }
     if (
+      !is_overlay &&
       (zone === EXTRA ||
         zone === GRAVE ||
         zone === REMOVED ||
@@ -239,8 +242,12 @@ export class PixiDuelAnimator {
       position !== ygopro.CardPosition.FACEDOWN_ATTACK &&
       position !== ygopro.CardPosition.FACEDOWN_DEFENSE
     ) {
-      this.preloadListener(frontCode);
+      preloadDuelCardCodes([frontCode], "high");
+      this.preloadListener?.(frontCode);
+      return;
     }
+    // 超量素材或牌堆内已知卡号统一进入全局低优保活池，确保点开超量素材/区域抽屉时首帧同步直出
+    preloadDuelCardCodes([frontCode], "low");
   }
 
   /** 挂载到决斗盘生命周期：绑定演出总线、交互栅栏与跳过监听（帧步进统一由 Pixi ticker 驱动）。 */

@@ -11,6 +11,7 @@ import { CardMeta, fetchCard, sendUpdateDeck } from "@/api";
 import { isExtraDeckCard } from "@/common";
 import { getUIContainer } from "@/container/compat";
 import { AudioActionType, changeScene } from "@/infra/audio";
+import { warmDuelDeckSession } from "@/infra/duelImageWarmup";
 import { IDeck, roomStore, SideStage, sideStore } from "@/stores";
 import { Button, Space, useFeedback } from "@/ui/controls";
 
@@ -111,6 +112,10 @@ export const Component: React.FC = () => {
     sendUpdateDeck(container.conn, deck);
     sideStore.setSideDeck(deck);
   };
+
+  useEffect(() => {
+    warmDuelDeckSession(initialDeck);
+  }, [initialDeck]);
 
   useEffect(() => {
     if (stage === SideStage.SIDE_CHANGED) {

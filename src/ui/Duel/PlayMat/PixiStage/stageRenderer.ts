@@ -17,6 +17,7 @@ import { getCardImgUrl, ygopro } from "@/api";
 import { duelAssetUrl } from "@/api/duelAssets";
 import { isExtraDeckCard } from "@/common";
 import { useConfig } from "@/config";
+import { cardImageRegistry } from "@/infra/cardImageRegistry";
 import {
   cardStore,
   type CardType,
@@ -417,6 +418,7 @@ export class PixiDuelStageRenderer {
 
   private readonly currentPinnedFrontUrls = new Set<string>();
   private pinnedFrontUrlsDirty = true;
+  private unregisterRegistryPinned?: () => void;
   private readonly getPinnedFrontUrlsBound = (): ReadonlySet<string> =>
     this.getLatestPinnedFrontUrls();
 
@@ -494,6 +496,10 @@ export class PixiDuelStageRenderer {
     this.pool = new PixiCardTexturePool(() => {
       this.wake();
     });
+    this.unregisterRegistryPinned =
+      cardImageRegistry.registerPinnedUrlsProvider(
+        this.getPinnedFrontUrlsBound,
+      );
 
     // 预加载默认卡背与无效卡图标，确保首帧资源最快就绪
     this.pool.getSleeveTexture(getCardImgUrl(0, true));
@@ -601,6 +607,8 @@ export class PixiDuelStageRenderer {
       );
     }
     this.destroyFieldArtMaskResources();
+    this.unregisterRegistryPinned?.();
+    this.unregisterRegistryPinned = undefined;
     this.pool?.destroy();
     this.pool = null;
     if (this.app) {

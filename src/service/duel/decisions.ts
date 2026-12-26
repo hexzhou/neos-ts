@@ -9,10 +9,14 @@ import {
   sendSelectOptionResponse,
   sendSelectPositionResponse,
   sendSortCardResponse,
-  type ygopro,
+  ygopro,
 } from "@/api";
 import { isDeclarable, isToken } from "@/common";
 import { currentUIContainer, getUIContainer } from "@/container/compat";
+import {
+  preloadDuelCardCodes,
+  preloadDuelPositionImages,
+} from "@/infra/duelImageWarmup";
 import { emptySearchConditions } from "@/middleware/sqlite/fts";
 import { type CardType, matStore } from "@/stores";
 import { DuelChoice } from "@/stores/duelChoice";
@@ -76,6 +80,11 @@ function presentOptions(
 ) {
   const pending = openDuelList(optionsChoice, options, min, adapter);
   if (!pending) return Promise.resolve(undefined);
+  const optionCodes: number[] = [];
+  for (const opt of options) {
+    if (opt.card?.id) optionCodes.push(opt.card.id);
+  }
+  preloadDuelCardCodes(optionCodes, "high");
   const { request, list } = pending;
   Object.assign(optionState, { title, options, min, list });
   offer?.(
@@ -131,6 +140,10 @@ export async function displaySortCardModal(
   options: SortOption[],
   offer?: Offer,
 ) {
+  preloadDuelCardCodes(
+    options.map((opt) => opt.meta.id),
+    "high",
+  );
   const { conn, eligible } = connection();
   const { request, list } = openDuelList(sortChoice, options, options.length, {
     kind: "sort",
@@ -171,6 +184,9 @@ export async function displayYesNoModal(
   offer?: Offer,
   acknowledge: () => boolean = () => true,
 ) {
+  if (code > 0) {
+    preloadDuelCardCodes([code], "high");
+  }
   const { conn, eligible } = connection();
   const request = openAnswers(
     yesNoChoice,
@@ -205,6 +221,12 @@ export async function displayPositionModal(
   code = 0,
   offer?: Offer,
 ) {
+  const includeBack = positions.some(
+    (pos) =>
+      pos === ygopro.CardPosition.FACEDOWN_ATTACK ||
+      pos === ygopro.CardPosition.FACEDOWN_DEFENSE,
+  );
+  preloadDuelPositionImages(code, includeBack);
   const { conn, eligible } = connection();
   const request = openAnswers(positionChoice, "position", positions, {
     eligible,
@@ -229,6 +251,10 @@ export async function displayConfirmCardsModal(
   offer?: Offer,
   codes: number[] = [],
 ) {
+  preloadDuelCardCodes(
+    [...cards.map((c) => c.meta.id || c.code), ...codes],
+    "high",
+  );
   const owner = getUIContainer();
   const request = openAnswers(revealChoice, "confirm", [true], {
     eligible: () => currentUIContainer() === owner,

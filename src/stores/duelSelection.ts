@@ -1,6 +1,7 @@
 import { sendSelectMultiResponse, sendSelectSingleResponse } from "@/api";
 import type { Container } from "@/container";
 import { currentUIContainer } from "@/container/compat";
+import { preloadDuelCardCodes } from "@/infra/duelImageWarmup";
 
 import {
   CardSelectionProcess,
@@ -42,6 +43,14 @@ export function openCardSelection(
   field?: { refresh(): void; close(): void },
 ) {
   markDuelPromptChange();
+  const preloadCodes: number[] = [];
+  for (const item of options.mustSelects) preloadCodes.push(item.meta.id);
+  for (const item of options.selectables) preloadCodes.push(item.meta.id);
+  if (options.selecteds) {
+    for (const item of options.selecteds) preloadCodes.push(item.meta.id);
+  }
+  preloadDuelCardCodes(preloadCodes, "high");
+
   const clearHints = selectionHintCleanup(container.context.matStore);
   return duelSelection.open(
     options,

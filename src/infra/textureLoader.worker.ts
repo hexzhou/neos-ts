@@ -13,6 +13,8 @@ export interface TextureWorkerRequest {
   width: number;
   height: number;
   quality?: number;
+  /** 主线程已解码位图零拷贝直传（彻底避免 Worker 重新 fetch 穿透 302 no-store 网关）。 */
+  sourceBitmap?: ImageBitmap;
 }
 
 export type TextureWorkerResponse =
@@ -48,6 +50,34 @@ function isPositiveSize(width: number, height: number): boolean {
   return (
     Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0
   );
+}
+
+/** 将主线程已传入的 ImageBitmap 按目标尺寸缩放（若已满足尺寸则直接原样复用）。 */
+function scaleExistingBitmap(
+  input: ImageBitmap,
+  width: number,
+  height: number,
+): ImageBitmap {
+  const targetWidth = isPositiveSize(width, height) ? Math.round(width) : 0;
+  const targetHeight = isPositiveSize(width, height) ? Math.round(height) : 0;
+  if (
+    targetWidth <= 0 ||
+    targetHeight <= 0 ||
+    (input.width <= targetWidth && input.height <= targetHeight) ||
+    typeof OffscreenCanvas !== "function"
+  ) {
+    return input;
+  }
+  try {
+    const canvas = new OffscreenCanvas(targetWidth, targetHeight);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return input;
+    ctx.drawImage(input, 0, 0, targetWidth, targetHeight);
+    input.close();
+    return canvas.transferToImageBitmap();
+  } catch {
+    return input;
+  }
 }
 
 /** 优先走浏览器原生硬件降采样，旧环境自动回退到 OffscreenCanvas 缩放。 */
@@ -146,9 +176,9 @@ async function encodeThumbnailBlob(
 }
 
 async function handleRequest(request: TextureWorkerRequest): Promise<void> {
-  const { id, kind, url, width, height } = request;
+  const { id, kind, url, width, height, sourceBitmap } = request;
 
-  if (typeof createImageBitmap !== "function") {
+  if (typeof createImageBitmap !== "function" && !sourceBitmap) {
     const reply: TextureWorkerResponse = {
       id,
       ok: false,
@@ -165,6 +195,7 @@ async function handleRequest(request: TextureWorkerRequest): Promise<void> {
     (typeof OffscreenCanvas !== "function" ||
       typeof OffscreenCanvas.prototype.convertToBlob !== "function")
   ) {
+    sourceBitmap?.close();
     const reply: TextureWorkerResponse = {
       id,
       ok: false,
@@ -177,36 +208,42 @@ async function handleRequest(request: TextureWorkerRequest): Promise<void> {
   }
 
   try {
-    // 同源与跨域公开卡图均允许命中 HTTP 磁盘缓存，零额外网络往返。
-    const response = await fetch(url, {
-      mode: "cors",
-      credentials: "omit",
-    });
-    if (!response.ok) {
-      const reply: TextureWorkerResponse = {
-        id,
-        ok: false,
-        kind,
-        reason: `http-${response.status}`,
-      };
-      self.postMessage(reply);
-      return;
+    let bitmap: ImageBitmap | null = null;
+    if (sourceBitmap) {
+      bitmap = scaleExistingBitmap(sourceBitmap, width, height);
+    } else {
+      // 同源与跨域公开卡图均允许命中 HTTP 磁盘缓存。
+      const response = await fetch(url, {
+        mode: "cors",
+        credentials: "omit",
+      });
+      if (!response.ok) {
+        const reply: TextureWorkerResponse = {
+          id,
+          ok: false,
+          kind,
+          reason: `http-${response.status}`,
+        };
+        self.postMessage(reply);
+        return;
+      }
+
+      const sourceBlob = await response.blob();
+      if (!sourceBlob.size || sourceBlob.type === "image/svg+xml") {
+        // SVG 无法被多数浏览器的 createImageBitmap 直接位图化，直接交回原 URL。
+        const reply: TextureWorkerResponse = {
+          id,
+          ok: false,
+          kind,
+          reason: "unsupported-mime",
+        };
+        self.postMessage(reply);
+        return;
+      }
+
+      bitmap = await decodeScaledBitmap(sourceBlob, width, height);
     }
 
-    const sourceBlob = await response.blob();
-    if (!sourceBlob.size || sourceBlob.type === "image/svg+xml") {
-      // SVG 无法被多数浏览器的 createImageBitmap 直接位图化，直接交回原 URL。
-      const reply: TextureWorkerResponse = {
-        id,
-        ok: false,
-        kind,
-        reason: "unsupported-mime",
-      };
-      self.postMessage(reply);
-      return;
-    }
-
-    const bitmap = await decodeScaledBitmap(sourceBlob, width, height);
     if (!bitmap) {
       const reply: TextureWorkerResponse = {
         id,

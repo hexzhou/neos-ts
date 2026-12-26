@@ -3,6 +3,10 @@ import React from "react";
 import { useSnapshot } from "valtio";
 
 import { getCardImgUrl, ygopro } from "@/api";
+import {
+  cardImageRegistry,
+  shouldUseAnonymousCrossOrigin,
+} from "@/infra/cardImageRegistry";
 import { getLanguage, type Language } from "@/infra/language";
 import { positionState } from "@/service/duel/decisions";
 import { Button } from "@/ui/controls";
@@ -59,33 +63,45 @@ export const PositionModal = () => {
       footer={null}
     >
       <div className={styles.container} data-testid="duel-position-modal">
-        {positions.map((position, idx) => (
-          <Button
-            key={idx}
-            data-testid="duel-position-option"
-            data-position={ygopro.CardPosition[position]}
-            data-position-value={position}
-            aria-label={cardPosition(position)}
-            title={cardPosition(position)}
-            onClick={() => submit?.(position)}
-          >
-            <img
-              src={getCardImgUrl(
-                code,
-                position === ygopro.CardPosition.FACEDOWN_ATTACK ||
-                  position === ygopro.CardPosition.FACEDOWN_DEFENSE,
-              )}
-              alt={cardPosition(position)}
-              draggable={false}
-              className={
-                position === ygopro.CardPosition.FACEUP_DEFENSE ||
-                position === ygopro.CardPosition.FACEDOWN_DEFENSE
-                  ? styles.defense
-                  : undefined
-              }
-            />
-          </Button>
-        ))}
+        {positions.map((position, idx) => {
+          const isFacedown =
+            position === ygopro.CardPosition.FACEDOWN_ATTACK ||
+            position === ygopro.CardPosition.FACEDOWN_DEFENSE;
+          const imgSrc = getCardImgUrl(code, isFacedown);
+          const ready = cardImageRegistry.isReady(imgSrc);
+          return (
+            <Button
+              key={idx}
+              data-testid="duel-position-option"
+              data-position={ygopro.CardPosition[position]}
+              data-position-value={position}
+              aria-label={cardPosition(position)}
+              title={cardPosition(position)}
+              onClick={() => submit?.(position)}
+            >
+              <img
+                src={imgSrc}
+                crossOrigin={
+                  shouldUseAnonymousCrossOrigin(imgSrc)
+                    ? "anonymous"
+                    : undefined
+                }
+                alt={cardPosition(position)}
+                decoding={ready ? "sync" : "async"}
+                draggable={false}
+                onLoad={(event) =>
+                  cardImageRegistry.adopt(imgSrc, event.currentTarget)
+                }
+                className={
+                  position === ygopro.CardPosition.FACEUP_DEFENSE ||
+                  position === ygopro.CardPosition.FACEDOWN_DEFENSE
+                    ? styles.defense
+                    : undefined
+                }
+              />
+            </Button>
+          );
+        })}
       </div>
     </NeosModal>
   );

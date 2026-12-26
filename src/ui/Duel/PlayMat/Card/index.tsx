@@ -13,6 +13,10 @@ import { getCardImgUrl, ygopro } from "@/api";
 import { isExtraDeckCard } from "@/common";
 import { getUIContainer } from "@/container/compat";
 import { eventbus, Task } from "@/infra";
+import {
+  cardImageRegistry,
+  shouldUseAnonymousCrossOrigin,
+} from "@/infra/cardImageRegistry";
 import { duelAnimation, presentationDuration } from "@/infra/duelAnimation";
 import {
   mountedCards,
@@ -480,6 +484,7 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
       ygopro.CardPosition.FACEUP_DEFENSE,
     ].includes(location.position) &&
       !(showStack && location.zone === DECK && mat.deckReserved));
+  const stackImgSrc = stackShowsBack ? backSrc : getCardImgUrl(stackCode);
 
   return (
     <>
@@ -592,11 +597,16 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
           <animated.img
             data-testid="duel-stack-surface"
             className={styles["stack-surface"]}
-            src={stackShowsBack ? backSrc : getCardImgUrl(stackCode)}
+            src={stackImgSrc}
+            crossOrigin={
+              shouldUseAnonymousCrossOrigin(stackImgSrc)
+                ? "anonymous"
+                : undefined
+            }
             alt=""
             aria-hidden
             draggable={false}
-            decoding="async"
+            decoding={cardImageRegistry.isReady(stackImgSrc) ? "sync" : "async"}
             style={{
               transform: to(
                 [spring.z, spring.subZ],
@@ -604,6 +614,9 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
                   `translateZ(${z + Math.min(subZ, 100 - subZ) * 4 + 0.1}px)`,
               ),
               objectFit: stackShowsBack ? "fill" : "contain",
+            }}
+            onLoad={(event) => {
+              cardImageRegistry.adopt(stackImgSrc, event.currentTarget);
             }}
             onError={(event) => {
               const defaultBack = getCardImgUrl(0, true);

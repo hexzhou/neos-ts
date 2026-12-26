@@ -1,4 +1,5 @@
 import { getUIContainer } from "@/container/compat";
+import { preloadDuelCardCodes } from "@/infra/duelImageWarmup";
 import { matStore } from "@/stores";
 import { CardSelectionProcess } from "@/stores/cardSelectionProcess";
 import type {
@@ -23,6 +24,10 @@ export const displaySimpleSelectCardsModal = async (args: {
   signal?: AbortSignal;
 }) => {
   if (args.signal?.aborted) return [];
+  preloadDuelCardCodes(
+    args.selectables.map((item) => item.meta.id),
+    "high",
+  );
   markDuelPromptChange();
   const pending = selection.open(
     {

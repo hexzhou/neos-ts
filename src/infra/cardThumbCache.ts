@@ -1,3 +1,4 @@
+import { cardImageRegistry } from "./cardImageRegistry.ts";
 import type {
   TextureWorkerRequest,
   TextureWorkerResponse,
@@ -163,6 +164,7 @@ interface PendingJob {
   url: string;
   width: number;
   height: number;
+  sourceBitmap?: ImageBitmap;
   resolve: (value: TextureWorkerResponse) => void;
 }
 
@@ -236,6 +238,8 @@ function destroySharedWorker(reason: string): void {
   activeBitmapJobs = 0;
 
   for (const job of failAll) {
+    job.sourceBitmap?.close();
+    job.sourceBitmap = undefined;
     job.resolve({
       id: job.id,
       ok: false,
@@ -333,14 +337,21 @@ function dispatchQueuedJobs(worker: Worker): void {
     if (!nextJob) break;
     activeBitmapJobs += 1;
     pendingMap.set(nextJob.id, nextJob);
+    const bitmap = nextJob.sourceBitmap;
+    nextJob.sourceBitmap = undefined;
     const request: TextureWorkerRequest = {
       id: nextJob.id,
       kind: nextJob.kind,
       url: nextJob.url,
       width: nextJob.width,
       height: nextJob.height,
+      sourceBitmap: bitmap,
     };
-    worker.postMessage(request);
+    if (bitmap) {
+      worker.postMessage(request, [bitmap]);
+    } else {
+      worker.postMessage(request);
+    }
   }
 
   while (activeThumbJobs < MAX_CONCURRENT_THUMB_JOBS && thumbQueue.length > 0) {
@@ -348,14 +359,21 @@ function dispatchQueuedJobs(worker: Worker): void {
     if (!nextJob) break;
     activeThumbJobs += 1;
     pendingMap.set(nextJob.id, nextJob);
+    const bitmap = nextJob.sourceBitmap;
+    nextJob.sourceBitmap = undefined;
     const request: TextureWorkerRequest = {
       id: nextJob.id,
       kind: nextJob.kind,
       url: nextJob.url,
       width: nextJob.width,
       height: nextJob.height,
+      sourceBitmap: bitmap,
     };
-    worker.postMessage(request);
+    if (bitmap) {
+      worker.postMessage(request, [bitmap]);
+    } else {
+      worker.postMessage(request);
+    }
   }
 }
 
@@ -380,16 +398,27 @@ function enqueueWorkerJob(
   url: string,
   width: number,
   height: number,
+  sourceBitmap?: ImageBitmap,
 ): Promise<TextureWorkerResponse> {
   const id = nextRequestId++;
   return new Promise<TextureWorkerResponse>((resolve) => {
-    const job: PendingJob = { id, kind, url, width, height, resolve };
+    const job: PendingJob = {
+      id,
+      kind,
+      url,
+      width,
+      height,
+      sourceBitmap,
+      resolve,
+    };
     if (kind === "bitmap") {
       highPriorityQueue.push(job);
     } else {
       // 快速滑动时限制待处理缩略图队列长度，丢弃最旧未执行任务，优先服务当前视口。
       while (thumbQueue.length >= MAX_QUEUED_THUMB_JOBS) {
         const dropped = thumbQueue.shift();
+        dropped?.sourceBitmap?.close();
+        if (dropped) dropped.sourceBitmap = undefined;
         dropped?.resolve({
           id: dropped.id,
           ok: false,
@@ -403,6 +432,30 @@ function enqueueWorkerJob(
   });
 }
 
+async function captureScaledBitmapFromElement(
+  source: ImageBitmapSource,
+  width: number,
+  height: number,
+): Promise<ImageBitmap | undefined> {
+  if (typeof createImageBitmap !== "function") return undefined;
+  if (width > 0 && height > 0) {
+    try {
+      return await createImageBitmap(source, {
+        resizeWidth: Math.round(width),
+        resizeHeight: Math.round(height),
+        resizeQuality: "medium",
+      } as ImageBitmapOptions);
+    } catch {
+      // 某些内核不支持 resizeWidth 或源为 SVG，继续尝试无参位图化或回退。
+    }
+  }
+  try {
+    return await createImageBitmap(source);
+  } catch {
+    return undefined;
+  }
+}
+
 /** 同步读取已生成的缩略图 ObjectURL（O(1) 零延迟，供首帧垫底与复用）。 */
 export function getCachedThumbUrl(url: string): string | undefined {
   if (!url) return undefined;
@@ -413,13 +466,15 @@ export function getCachedThumbUrl(url: string): string | undefined {
  * 请求某张卡图的降采样缩略图 ObjectURL。
  *
  * - 命中 LRU 缓存立即返回；
- * - 未命中时经由 Worker 从 HTTP 磁盘缓存读取并降采样；
+ * - 若已提供主线程刚解码完成的 `sourceImage` 或命中 `cardImageRegistry` 保活池，
+ *   直接通过 `createImageBitmap` Transferable 移交 Worker 离线编码（Worker 侧 0 次 `fetch`，彻底避免穿透 302 no-store）；
  * - 任何环境不支持或 CORS/解码失败时优雅回退原 URL。
  */
 export function requestCardThumbUrl(
   url: string,
   width = DEFAULT_THUMB_WIDTH,
   height = DEFAULT_THUMB_HEIGHT,
+  sourceImage?: HTMLImageElement | null,
 ): Promise<string> {
   if (!url) return Promise.resolve(url);
 
@@ -433,20 +488,45 @@ export function requestCardThumbUrl(
   const inFlight = inFlightThumbs.get(url);
   if (inFlight) return inFlight;
 
-  const task = enqueueWorkerJob("thumbnail", url, width, height)
-    .then((response) => {
-      if (!response.ok || response.kind !== "thumbnail") {
-        // 仅记录真实失败（非队列拥挤丢弃），避免对无法降采样的地址重复发起请求。
-        if (!response.ok && response.reason !== "queue-evicted") {
-          recordFailedThumbUrl(url);
-        }
+  const readyImg =
+    (sourceImage && sourceImage.complete && sourceImage.naturalWidth > 0
+      ? sourceImage
+      : undefined) ?? cardImageRegistry.getReady(url);
+
+  const task = (async () => {
+    let preDecodedBitmap: ImageBitmap | undefined;
+    if (readyImg) {
+      preDecodedBitmap = await captureScaledBitmapFromElement(
+        readyImg,
+        width,
+        height,
+      );
+      // 若主线程已有元素但无法位图化（例如测试注入的内联 SVG），直接回退原 URL，绝不再派发 Worker 重复 fetch！
+      if (!preDecodedBitmap) {
+        recordFailedThumbUrl(url);
         return url;
       }
+    }
 
-      const objectUrl = URL.createObjectURL(response.blob);
-      thumbCache.set(url, objectUrl);
-      return objectUrl;
-    })
+    const response = await enqueueWorkerJob(
+      "thumbnail",
+      url,
+      width,
+      height,
+      preDecodedBitmap,
+    );
+    if (!response.ok || response.kind !== "thumbnail") {
+      // 仅记录真实失败（非队列拥挤丢弃），避免对无法降采样的地址重复发起请求。
+      if (!response.ok && response.reason !== "queue-evicted") {
+        recordFailedThumbUrl(url);
+      }
+      return url;
+    }
+
+    const objectUrl = URL.createObjectURL(response.blob);
+    thumbCache.set(url, objectUrl);
+    return objectUrl;
+  })()
     .catch(() => {
       recordFailedThumbUrl(url);
       return url;

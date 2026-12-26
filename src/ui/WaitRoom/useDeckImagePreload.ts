@@ -1,20 +1,10 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { useSnapshot } from "valtio";
 
-import { fetchCard, getCardImgUrl } from "@/api/cards";
-import { getUIContainer } from "@/container/compat";
+import { warmDuelDeckSession } from "@/infra/duelImageWarmup";
 import { getCardResourceLocale } from "@/infra/language";
-import {
-  type IDeck,
-  replayStore,
-  RoomStage,
-  roomStore,
-  trainingStore,
-} from "@/stores";
+import { type IDeck, replayStore } from "@/stores";
 import { connectionStore } from "@/stores/connectionStore";
-import { deckLibraryStore } from "@/stores/deckLibraryStore";
-
-import { preloadDeckImages } from "./preloadDeckImages";
 
 const network = (
   navigator as Navigator & {
@@ -35,17 +25,10 @@ function preloadLocale() {
   return network?.saveData ? undefined : getCardResourceLocale();
 }
 
-function imageUrl(code: number) {
-  return fetchCard(code).data.type === undefined
-    ? undefined
-    : getCardImgUrl(code);
-}
-
 export function useDeckImagePreload(
   deck: IDeck | undefined,
   seat: number | undefined,
 ) {
-  const container = getUIContainer();
   const { phase } = useSnapshot(connectionStore);
   const { isReplay } = useSnapshot(replayStore);
   const locale = useSyncExternalStore(subscribe, preloadLocale);
@@ -59,26 +42,8 @@ export function useDeckImagePreload(
       isReplay
     )
       return;
-    const selection = deckLibraryStore.selectedDeck;
-    if (!selection) return;
-    // Image callbacks can run before React cleans up a replaced room.
-    const isCurrent = () =>
-      location.pathname === "/waitroom" &&
-      getUIContainer() === container &&
-      !container.conn.isClosed() &&
-      connectionStore.phase === "connected" &&
-      roomStore.joined &&
-      roomStore.localSeat === seat &&
-      !!roomStore.players[seat] &&
-      roomStore.stage !== RoomStage.DUEL_START &&
-      !trainingStore.session &&
-      !replayStore.isReplay &&
-      !deckLibraryStore.selectingId &&
-      deckLibraryStore.selectedDeck === selection &&
-      preloadLocale() === locale;
-
-    const stop = preloadDeckImages(selection, imageUrl, isCurrent);
-    // The board may need either image immediately. Let the browser share it.
-    return () => stop(roomStore.stage === RoomStage.DUEL_START);
-  }, [container, deck, seat, phase, isReplay, locale]);
+    // 委托至全局 cardImageRegistry 会话级低优 4 并发预热池（覆盖 main + extra + side 与卡套），
+    // 进入 /duel 对局页面后继续无缝完成预热并常驻强引用池，绝不因等待室组件卸载而中断。
+    warmDuelDeckSession(deck);
+  }, [deck, seat, phase, isReplay, locale]);
 }

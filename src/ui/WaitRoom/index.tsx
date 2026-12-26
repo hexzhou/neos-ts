@@ -145,12 +145,7 @@ const ActiveRoom: React.FC = () => {
   const navigate = useNavigate();
 
   useDeckImagePreload(
-    room.joined &&
-      me &&
-      !menu &&
-      !training &&
-      !selectingId &&
-      room.stage !== RoomStage.DUEL_START
+    room.joined && me && !menu && (Boolean(training) || !selectingId)
       ? deck
       : undefined,
     seat,

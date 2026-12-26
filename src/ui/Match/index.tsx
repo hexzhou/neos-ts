@@ -28,6 +28,10 @@ import {
 import { useConfig } from "@/config";
 import { type AIBot, getAIPassword } from "@/config/aiBots";
 import { AudioActionType, changeScene } from "@/infra/audio";
+import {
+  cardImageRegistry,
+  shouldUseAnonymousCrossOrigin,
+} from "@/infra/cardImageRegistry";
 import { accountStore, resetUniverse, roomStore } from "@/stores";
 import { connectionStore } from "@/stores/connectionStore";
 import { deckLibraryStore } from "@/stores/deckLibraryStore";
@@ -337,22 +341,33 @@ export const Component: React.FC = () => {
               <div className={styles.cards} aria-hidden="true">
                 {[...new Set([...selectedDeck.extra, ...selectedDeck.main])]
                   .slice(0, 4)
-                  .map((code) => (
-                    <img
-                      key={code}
-                      src={getCardImgUrl(code)}
-                      loading="lazy"
-                      decoding="async"
-                      alt=""
-                      onError={(e) => {
-                        if (
-                          e.currentTarget.getAttribute("src") !==
-                          getCardImgUrl(0, true)
-                        )
-                          e.currentTarget.src = getCardImgUrl(0, true);
-                      }}
-                    />
-                  ))}
+                  .map((code) => {
+                    const cardUrl = getCardImgUrl(code);
+                    return (
+                      <img
+                        key={code}
+                        src={cardUrl}
+                        crossOrigin={
+                          shouldUseAnonymousCrossOrigin(cardUrl)
+                            ? "anonymous"
+                            : undefined
+                        }
+                        loading="lazy"
+                        decoding="async"
+                        alt=""
+                        onLoad={(e) => {
+                          cardImageRegistry.adopt(cardUrl, e.currentTarget);
+                        }}
+                        onError={(e) => {
+                          if (
+                            e.currentTarget.getAttribute("src") !==
+                            getCardImgUrl(0, true)
+                          )
+                            e.currentTarget.src = getCardImgUrl(0, true);
+                        }}
+                      />
+                    );
+                  })}
               </div>
             </section>
           )}
