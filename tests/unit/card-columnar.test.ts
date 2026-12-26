@@ -16,6 +16,8 @@ import {
   extractCoreColumnarSlice,
   fingerprintArrayBuffer,
   FullColumnarView,
+  readLatestColumnarCacheBlob,
+  touchColumnarCacheSavedAt,
 } from "../../src/api/ocgcore/cardColumnar.ts";
 import {
   CardSources,
@@ -813,6 +815,7 @@ test("本地 YRP 录像重演在零 SQLite 占位资源下无缝通过列式卡�
     packages: "external",
     platform: "node",
     format: "cjs",
+    supported: { "dynamic-import": false },
     write: false,
     plugins: [
       {
@@ -947,6 +950,289 @@ test("本地 YRP 录像重演在零 SQLite 占位资源下无缝通过列式卡�
       });
     }
   }
+
+  // 3. 完全无 IndexedDB / 隐私受限环境下，分别验证直传 columnarBuffer 与按需 loadColumnarBuffer 内存兜底
+  const mainThreadCoreView = new CoreColumnarView(
+    extractCoreColumnarSlice(fullBlob),
+  );
+  assert.equal(
+    mainThreadCoreView.getBuffer().byteLength,
+    mainThreadCoreView.coreByteLength,
+  );
+  const directFallbackResult = await renderYrp(
+    yrp,
+    yrpBytes,
+    {
+      ...resources,
+      locale: "zh-CN",
+      columnarBuffer: mainThreadCoreView.cloneCoreBuffer(),
+      sqlWasm: new ArrayBuffer(0),
+      databases: {
+        release: new ArrayBuffer(0),
+        preRelease: new ArrayBuffer(0),
+      },
+    },
+    () => {},
+  );
+  assert.deepEqual(
+    new Uint8Array(directFallbackResult.replay),
+    new Uint8Array(baseline.replay),
+  );
+
+  let pullCount = 0;
+  const pullFallbackResult = await renderYrp(
+    yrp,
+    yrpBytes,
+    {
+      ...resources,
+      locale: "en-US",
+      sqlWasm: new ArrayBuffer(0),
+      databases: {
+        release: new ArrayBuffer(0),
+        preRelease: new ArrayBuffer(0),
+      },
+    },
+    () => {},
+    {
+      loadColumnarBuffer: async () => {
+        pullCount++;
+        return mainThreadCoreView.cloneCoreBuffer();
+      },
+    },
+  );
+  assert.equal(pullCount, 1);
+  assert.deepEqual(
+    new Uint8Array(pullFallbackResult.replay),
+    new Uint8Array(baseline.replay),
+  );
+});
+
+test("CoreColumnarView 与 FullColumnarView 完整支持回放引擎全部卡片数值字段，且多语言列式缓存精确优先匹配 preferredLocale", async () => {
+  const { _CardDataEntry: CardDataEntry } = await import("koishipro-core.js");
+  const SQL = await initSqlJs();
+  const relDb = new SQL.Database();
+  const preDb = new SQL.Database();
+  relDb.run(FULL_SCHEMA_SQL);
+  preDb.run(FULL_SCHEMA_SQL);
+
+  // 覆盖普通/效果、灵摆（lscale/rscale）、连接（linkMarkers/def）、异画 alias 与同名规则 ruleCode、64 位 setcode
+  insertSeedCards(relDb, [
+    {
+      id: 2000,
+      ot: 3,
+      alias: 0,
+      setcode: "-9223090553277644796",
+      type: 0x1000021, // 灵摆效果怪兽
+      atk: 2500,
+      def: 2000,
+      level: (7 << 24) | (2 << 16) | 7,
+      race: 0x2,
+      attribute: 0x20,
+      category: 0x100,
+      name: "灵摆基准卡",
+      desc: "灵摆测试",
+    },
+    {
+      id: 2005,
+      ot: 3,
+      alias: 2000, // 差值 < 20，属于异画卡，alias 保留为 2000，ruleCode 为 0
+      setcode: 0x00dd,
+      type: 0x1000021,
+      atk: 2500,
+      def: 2000,
+      level: (7 << 24) | (2 << 16) | 7,
+      race: 0x2,
+      attribute: 0x20,
+      category: 0x100,
+      name: "灵摆异画卡",
+      desc: "异画测试",
+    },
+    {
+      id: 3000,
+      ot: 1,
+      alias: 2000, // 差值 >= 20，属于同名规则卡，ruleCode 解析为 2000
+      setcode: 0x1234,
+      type: 0x4000021, // 连接效果怪兽
+      atk: 2300,
+      def: 0x147, // 连接标记位掩码
+      level: 3,
+      race: 0x1000000,
+      attribute: 0x10,
+      category: 0x4,
+      name: "连接规则同名卡",
+      desc: "连接测试",
+    },
+  ]);
+
+  const release = relDb.export().slice().buffer as ArrayBuffer;
+  const preRelease = preDb.export().slice().buffer as ArrayBuffer;
+  relDb.close();
+  preDb.close();
+
+  const fullBlob = compileCardColumnarBlob(SQL, { release, preRelease });
+  const fullView = new FullColumnarView(fullBlob);
+  const clonedCoreBuf = fullView.cloneCoreBuffer();
+  assert.ok(clonedCoreBuf.byteLength <= fullBlob.byteLength);
+  const coreView = new CoreColumnarView(clonedCoreBuf);
+
+  for (const id of [2000, 2005, 3000]) {
+    const coreRow = coreView.readCoreRow(id)!;
+    const fullRow = fullView.readCoreRow(id)!;
+    assert.deepEqual(coreRow, fullRow);
+
+    const entry = new CardDataEntry().fromSqljsRow({
+      id: coreRow.id,
+      ot: coreRow.ot,
+      alias: coreRow.alias,
+      setcode: coreRow.setcode.toString(),
+      type: coreRow.type,
+      atk: coreRow.atk,
+      def: coreRow.def,
+      level: coreRow.level,
+      race: coreRow.race,
+      attribute: coreRow.attribute,
+      category: coreRow.category,
+    } as never);
+
+    if (id === 2000) {
+      assert.equal(entry.code, 2000);
+      assert.equal(entry.level, 7);
+      assert.equal(entry.lscale, 7);
+      assert.equal(entry.rscale, 2);
+      assert.equal(entry.attack, 2500);
+      assert.equal(entry.defense, 2000);
+      assert.equal(entry.race, 0x2);
+      assert.equal(entry.attribute, 0x20);
+    } else if (id === 2005) {
+      assert.equal(entry.alias, 2000);
+      assert.equal(entry.ruleCode, 0);
+    } else if (id === 3000) {
+      assert.equal(entry.alias, 0);
+      assert.equal(entry.ruleCode, 2000);
+      assert.equal(entry.linkMarker, 0x147);
+      assert.equal(entry.defense, 0);
+      assert.equal(entry.level, 3);
+    }
+  }
+
+  // 验证 readLatestColumnarCacheBlob(preferredLocale) 多语言精确匹配、降序回退与 touchColumnarCacheSavedAt
+  const originalIndexedDb = globalThis.indexedDB;
+  const metaMap = new Map<string, Record<string, unknown>>([
+    [
+      "zh-CN",
+      {
+        formatVersion: COLUMNAR_FORMAT_VERSION,
+        locale: "zh-CN",
+        releaseUrl: "zh/cards.cdb",
+        preReleaseUrl: "zh/pre.cdb",
+        releaseFingerprint: "fp-zh",
+        preReleaseFingerprint: "fp-pre-zh",
+        savedAt: 1000,
+        coreByteLength: clonedCoreBuf.byteLength,
+        totalByteLength: fullBlob.byteLength,
+      },
+    ],
+    [
+      "en-US",
+      {
+        formatVersion: COLUMNAR_FORMAT_VERSION,
+        locale: "en-US",
+        releaseUrl: "en/cards.cdb",
+        preReleaseUrl: "en/pre.cdb",
+        releaseFingerprint: "fp-en",
+        preReleaseFingerprint: "fp-pre-en",
+        savedAt: 5000,
+        coreByteLength: clonedCoreBuf.byteLength,
+        totalByteLength: fullBlob.byteLength,
+      },
+    ],
+  ]);
+  const blobMap = new Map<string, ArrayBuffer>([
+    ["zh-CN", clonedCoreBuf],
+    ["en-US", fullBlob],
+  ]);
+  const makeReq = <T,>(fn: () => T) => {
+    const req: { result?: T; onsuccess?: () => void; onerror?: () => void } =
+      {};
+    queueMicrotask(() => {
+      req.result = fn();
+      req.onsuccess?.();
+    });
+    return req;
+  };
+  Object.defineProperty(globalThis, "indexedDB", {
+    configurable: true,
+    value: {
+      open: () => {
+        const openReq: { result?: unknown; onsuccess?: () => void } = {};
+        const db = {
+          objectStoreNames: { contains: () => true },
+          close: () => {},
+          transaction: () => {
+            const tx: {
+              objectStore: (name: string) => unknown;
+              oncomplete?: () => void;
+            } = {
+              objectStore: (name: string) =>
+                name === "meta"
+                  ? {
+                      getAll: () => makeReq(() => [...metaMap.values()]),
+                      get: (key: string) => makeReq(() => metaMap.get(key)),
+                      put: (val: Record<string, unknown>, key: string) =>
+                        makeReq(() => {
+                          metaMap.set(key, val);
+                          return key;
+                        }),
+                    }
+                  : {
+                      get: (key: string) => makeReq(() => blobMap.get(key)),
+                    },
+            };
+            queueMicrotask(() =>
+              queueMicrotask(() =>
+                queueMicrotask(() => tx.oncomplete?.()),
+              ),
+            );
+            return tx;
+          },
+        };
+        queueMicrotask(() => {
+          openReq.result = db;
+          openReq.onsuccess?.();
+        });
+        return openReq;
+      },
+    },
+  });
+
+  try {
+    // 尽管 en-US 的 savedAt (5000) 更新，请求 zh-CN 必须精确命中 zh-CN！
+    const exactZh = await readLatestColumnarCacheBlob("zh-CN");
+    assert.equal(exactZh?.meta.locale, "zh-CN");
+    assert.equal(exactZh?.blob, clonedCoreBuf);
+
+    // 请求尚未缓存的 ja-JP 时，exactLocaleOnly: true 严格返回 null（供回放引擎优先拉取主线程最新同语种 CoreColumnarView），默认模式则按 savedAt 降序回退至 en-US (5000)
+    const exactMissJa = await readLatestColumnarCacheBlob("ja-JP", {
+      exactLocaleOnly: true,
+    });
+    assert.equal(exactMissJa, null);
+    const fallbackEn = await readLatestColumnarCacheBlob("ja-JP");
+    assert.equal(fallbackEn?.meta.locale, "en-US");
+
+    // 刷新 zh-CN 的 savedAt 后，再次回退应命中刚被刷新的 zh-CN (9000)
+    assert.equal(await touchColumnarCacheSavedAt("zh-CN", 9000), true);
+    const fallbackAfterTouch = await readLatestColumnarCacheBlob("ja-JP");
+    assert.equal(fallbackAfterTouch?.meta.locale, "zh-CN");
+  } finally {
+    if (originalIndexedDb === undefined) {
+      delete (globalThis as { indexedDB?: unknown }).indexedDB;
+    } else {
+      Object.defineProperty(globalThis, "indexedDB", {
+        configurable: true,
+        value: originalIndexedDb,
+      });
+    }
+  }
 });
 
 test("isSuperReleaseCard 使用 O(1) Set 索引准确匹配并支持版本记录", async (t) => {
@@ -959,6 +1245,7 @@ test("isSuperReleaseCard 使用 O(1) Set 索引准确匹配并支持版本记录
     packages: "external",
     platform: "node",
     format: "cjs",
+    supported: { "dynamic-import": false },
     write: false,
   });
   const filename = path.join(root, ".super-pre-release-unit.cjs");

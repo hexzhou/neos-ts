@@ -84,6 +84,7 @@ export interface PlainMatSnapshot {
   currentPlayer: number;
   turnCount: number;
   deckReserved: boolean;
+  chainSetting?: MatState["chainSetting"];
   duelEnd: boolean;
   unimplemented: number;
   tossResult?: string;
@@ -170,6 +171,7 @@ export interface DuelStoreAdapter {
     | "turnCount"
     | "isMe"
   > & {
+    chainSetting?: MatState["chainSetting"];
     observerSide: number;
     clearAttackPresentation?: () => void;
     clearPhaseCommands?: () => void;
@@ -460,6 +462,7 @@ export function captureDuelCheckpoint(
     currentPlayer: matStore.currentPlayer,
     turnCount: matStore.turnCount,
     deckReserved: matStore.deckReserved,
+    chainSetting: matStore.chainSetting,
     duelEnd: matStore.duelEnd,
     unimplemented: matStore.unimplemented,
     tossResult: matStore.tossResult,
@@ -816,6 +819,9 @@ export function reconcileDuelCheckpoint(
   matStore.currentPlayer = mat.currentPlayer;
   matStore.turnCount = mat.turnCount;
   matStore.deckReserved = mat.deckReserved;
+  if (mat.chainSetting !== undefined) {
+    matStore.chainSetting = mat.chainSetting;
+  }
   matStore.duelEnd = mat.duelEnd;
   matStore.unimplemented = mat.unimplemented;
   matStore.tossResult = mat.tossResult;

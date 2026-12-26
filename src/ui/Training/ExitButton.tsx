@@ -7,9 +7,9 @@ import { useSnapshot } from "valtio";
 import { sendSurrender } from "@/api";
 import { getUIContainer } from "@/container/compat";
 import { matStore, replayStore, resetUniverse, trainingStore } from "@/stores";
+import { endModalStore } from "@/stores/endModalStore";
 import { Button, useFeedback } from "@/ui/controls";
 import { cancelOnRightClick } from "@/ui/Duel/cancelOnRightClick";
-import { endModalStore } from "@/ui/Duel/Message/EndModal";
 import { disconnectSession } from "@/ui/Match/util";
 import { LobbyDialog } from "@/ui/Shared/LobbyDialog";
 

@@ -35,8 +35,15 @@ export default async (
     if (!host || !dest || dest.zone === ygopro.CardZone.EMPTY) continue;
     const displaced = store.at(dest.zone, dest.controller, dest.sequence);
     if (!displaced || displaced === host) continue;
-    displaced.location.sequence = host.location.sequence;
-    host.location.sequence = dest.sequence;
+    const prevHostSequence = host.location.sequence;
+    displaced.location = new ygopro.CardLocation({
+      ...displaced.location,
+      sequence: prevHostSequence,
+    });
+    host.location = new ygopro.CardLocation({
+      ...host.location,
+      sequence: dest.sequence,
+    });
   }
   const hosts = groups.flatMap(({ host }) => (host ? [host] : []));
   const abort = new AbortController();
@@ -45,7 +52,10 @@ export default async (
     const attachments = groups.flatMap(({ host, materials }) => {
       if (!host) return [];
       return materials.map((material) => {
-        material.location.sequence = host.location.sequence;
+        material.location = new ygopro.CardLocation({
+          ...material.location,
+          sequence: host.location.sequence,
+        });
         return callCardMove(material.uuid);
       });
     });

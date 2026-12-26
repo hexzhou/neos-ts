@@ -19,9 +19,13 @@ const { outputFiles } = await build({
   ],
   bundle: true,
   external: ["idb-keyval", "sql.js", "@/api"],
-  define: { "import.meta.env": '{"DEV":true}' },
+  define: {
+    "import.meta.env": '{"DEV":true}',
+    "import.meta.url": JSON.stringify(import.meta.url),
+  },
   platform: "node",
   format: "cjs",
+  supported: { "dynamic-import": false },
   write: false,
 });
 const load = compileFunction(outputFiles[0].text, [
@@ -45,6 +49,7 @@ function setup(records = new Map<string, CacheEntry>()) {
   const module = {
     exports: {} as typeof import("../../src/middleware/sqlite/index.ts"),
   };
+  const loadedModules: string[] = [];
   const imports = new Map<string, unknown>([
     ["crypto", crypto],
     ["sql.js", initSqlJs],
@@ -72,11 +77,17 @@ function setup(records = new Map<string, CacheEntry>()) {
     module,
     (id: string) => {
       assert.ok(imports.has(id), id);
+      loadedModules.push(id);
       return imports.get(id);
     },
     { getItem: () => null },
   );
-  const { default: sqlite, sqliteCmd, getReplaySqlResources } = module.exports;
+  const {
+    default: sqlite,
+    sqliteCmd,
+    getReplaySqlResources,
+    getCoreColumnarBuffer,
+  } = module.exports;
   const init = (
     preReleaseDbVersion?: string | Promise<string | undefined>,
     overrides?: { preReleaseDbUrl?: string },
@@ -91,8 +102,10 @@ function setup(records = new Map<string, CacheEntry>()) {
     });
   return {
     records,
+    loadedModules,
     init,
     getReplaySqlResources,
+    getCoreColumnarBuffer,
     emptyInit: () => sqlite({ cmd: sqliteCmd.INIT }),
   };
 }
@@ -235,4 +248,110 @@ test("a truncated sql-wasm 200 response is rejected before sql.js caches a faile
   broken = false;
   await init();
   assert.deepEqual(getReplaySqlResources().databases, databases);
+});
+
+test("sql.js and sql-wasm?url are never imported at module evaluation time and worker cache hit skips sql.js entirely", async (t) => {
+  const page = setup();
+  // 首屏模块同步求值期间绝不触发 sql.js 或 sql-wasm?url 加载
+  assert.equal(page.loadedModules.includes("sql.js"), false);
+  assert.equal(
+    page.loadedModules.includes("sql.js/dist/sql-wasm.wasm?url"),
+    false,
+  );
+
+  // 模拟浏览器常驻 cardDb.worker 命中列式缓存：全程不请求 sql.js 也不请求 sql-wasm?url，且无 IndexedDB 时自动附带 CoreColumnarView 二进制兜底
+  const SQL = await initSqlJs();
+  const fullBlob = cardSources.compileCardColumnarBlob(SQL, databases);
+  const coreSlice = cardSources.extractCoreColumnarSlice(fullBlob);
+  const releaseFp = cardSources.fingerprintArrayBuffer(databases.release);
+  const preReleaseFp = cardSources.fingerprintArrayBuffer(databases.preRelease);
+
+  page.records.set(releaseKey, { bytes: databases.release, savedAt: 1 });
+  page.records.set("neos-replay-resource-v1:" + preReleaseDbUrl, {
+    bytes: databases.preRelease,
+    savedAt: 1,
+  });
+
+  const originalWorker = globalThis.Worker;
+  class MockCardDbWorker {
+    onmessage: ((event: { data: unknown }) => void) | null = null;
+    onerror: ((event: unknown) => void) | null = null;
+    postMessage(msg: { id: number; type: string }) {
+      queueMicrotask(() => {
+        if (msg.type === "RESET_SQL_ERROR") {
+          this.onmessage?.({ data: { id: msg.id, ok: true, reset: true } });
+        } else if (msg.type === "READ_META") {
+          this.onmessage?.({
+            data: {
+              id: msg.id,
+              ok: true,
+              meta: {
+                formatVersion: cardSources.COLUMNAR_FORMAT_VERSION,
+                locale: "zh-CN",
+                releaseUrl: releaseDbUrl,
+                preReleaseUrl: preReleaseDbUrl,
+                releaseFingerprint: releaseFp,
+                preReleaseFingerprint: preReleaseFp,
+                savedAt: 1,
+                coreByteLength: coreSlice.byteLength,
+                totalByteLength: fullBlob.byteLength,
+              },
+            },
+          });
+        } else if (msg.type === "LOAD_CACHED") {
+          this.onmessage?.({
+            data: {
+              id: msg.id,
+              ok: true,
+              hit: true,
+              coreBuffer: coreSlice.slice(0),
+            },
+          });
+        } else if (msg.type === "VALIDATE") {
+          this.onmessage?.({ data: { id: msg.id, ok: true, validated: true } });
+        } else if (msg.type === "RELEASE_SQL") {
+          this.onmessage?.({ data: { id: msg.id, ok: true, released: true } });
+        }
+      });
+    }
+    terminate() {}
+  }
+
+  Object.defineProperty(globalThis, "Worker", {
+    configurable: true,
+    value: MockCardDbWorker,
+  });
+  t.mock.method(globalThis, "fetch", async (url: string) => resource(url));
+
+  try {
+    const workerPage = setup(page.records);
+    await workerPage.init();
+    // 前台命中列式指纹缓存完成初始化：全程不加载主线程 sql.js
+    assert.equal(workerPage.loadedModules.includes("sql.js"), false);
+
+    const replayRes = workerPage.getReplaySqlResources() as {
+      locale?: string;
+      columnarBuffer?: ArrayBuffer;
+      sqlWasm: ArrayBuffer;
+    };
+    assert.equal(replayRes.locale, "zh-CN");
+    assert.equal(replayRes.sqlWasm.byteLength, 0);
+    // Node 环境无 indexedDB，自动提供 CoreColumnarSlice 二进制副本供回放引擎兜底
+    assert.ok(replayRes.columnarBuffer instanceof ArrayBuffer);
+    assert.equal(replayRes.columnarBuffer.byteLength, coreSlice.byteLength);
+
+    const cloned = workerPage.getCoreColumnarBuffer();
+    assert.ok(cloned instanceof ArrayBuffer);
+    assert.equal(cloned.byteLength, coreSlice.byteLength);
+    assert.notEqual(cloned, replayRes.columnarBuffer);
+  } finally {
+    if (originalWorker === undefined) {
+      delete (globalThis as { Worker?: unknown }).Worker;
+    } else {
+      Object.defineProperty(globalThis, "Worker", {
+        configurable: true,
+        value: originalWorker,
+      });
+    }
+  }
 });

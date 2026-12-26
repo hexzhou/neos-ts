@@ -113,7 +113,10 @@ export default async (container: Container, updateData: MsgUpdateData) => {
                 zone === ygopro.CardZone.DECK &&
                 facedownPositions.includes(target.location.position) &&
                 facedownPositions.includes(action.location.position);
-              target.location.position = action.location.position;
+              target.location = new ygopro.CardLocation({
+                ...target.location,
+                position: action.location.position,
+              });
               if (
                 ![
                   ygopro.CardPosition.FACEUP,

@@ -1,7 +1,7 @@
 import { type createBrowserRouter, matchRoutes } from "react-router-dom";
 
 import { useConfig } from "@/config";
-import { aiBots, getAIPassword } from "@/config/aiBots";
+import { aiBotMetas, getAIPassword, listAIBotMetas } from "@/config/aiBotMeta";
 import { hasUIConnection } from "@/container/compat";
 import {
   duelResult,
@@ -32,7 +32,7 @@ import {
   selectedLocal,
   selectLocal,
 } from "./decks";
-import prompt from "./guide.md?raw";
+import { getAgentHelpSections } from "./guideText";
 import { openRoomSession } from "./room";
 
 export interface RoomOptions {
@@ -129,7 +129,7 @@ export function createAgentRuntime(
 
   return {
     onRouteReturn,
-    help: () => prompt.trim().split(/\n(?=## )/),
+    help: () => getAgentHelpSections(),
     listRoutes: () => [...routes],
     async navigate(path: string) {
       if (!routes.includes(path) || !canSelect()) return null;
@@ -176,8 +176,7 @@ export function createAgentRuntime(
       });
     },
     selectDeck: (name: string) => run(() => selectLocal(name)),
-    listBots: () =>
-      aiBots.map(({ deck, name, label }) => ({ deck, name, label })),
+    listBots: () => listAIBotMetas(),
     joinRoom(options: RoomOptions) {
       return run(async (signal) => {
         const { mode, deckName, bot, first = true } = structuredClone(options);
@@ -205,7 +204,7 @@ export function createAgentRuntime(
           const server = useConfig().servers.find(
             (item) => item.name === "koishi",
           );
-          const opponent = aiBots.find((item) => item.deck === bot);
+          const opponent = aiBotMetas.find((item) => item.deck === bot);
           if (!server || (bot !== undefined && !opponent)) return null;
           resetUniverse();
           joined = await connectSrvpro({

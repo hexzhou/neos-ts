@@ -3,6 +3,7 @@ import { proxy } from "valtio";
 import {
   type CardMeta,
   fetchCard,
+  searchCardAsync,
   searchCards,
   sendSelectEffectYnResponse,
   sendSelectOptionResponse,
@@ -255,6 +256,12 @@ export async function displayAnnounceModal(opcodes: number[], offer?: Offer) {
       find: fetchCard,
       search: (query, namesOnly) =>
         searchCards({ query, conditions: emptySearchConditions, namesOnly }),
+      searchAsync: (query, namesOnly) =>
+        searchCardAsync({
+          query,
+          conditions: emptySearchConditions,
+          namesOnly,
+        }),
       legal: (card) =>
         !!card.data.type &&
         !isToken(card.data.type) &&

@@ -426,9 +426,8 @@
   }
 }
 
-// 组卡主工作区在 baked / lite 档铺底预烘焙学院模糊图，保持深蓝通透层次且零实时模糊。
-:global(html[data-neos-glass="baked"]),
-:global(html[data-neos-glass="lite"]) {
+// 组卡主工作区仅在 baked 档铺底预烘焙学院模糊图，保持深蓝通透层次且零实时模糊。
+:global(html[data-neos-glass="baked"]) {
   .deck,
   .select {
     @include glass.baked-surface(

@@ -1,9 +1,5 @@
 import type { YgoProPacket } from "../api/ocgcore/ocgAdapter/packet.ts";
 import {
-  MSG_ANNOUNCE_ATTRIB,
-  MSG_ANNOUNCE_CARD,
-  MSG_ANNOUNCE_NUMBER,
-  MSG_ANNOUNCE_RACE,
   MSG_ATTACK,
   MSG_CONFIRM_CARDS,
   MSG_CONFIRM_DECKTOP,
@@ -13,23 +9,9 @@ import {
   MSG_NEW_PHASE,
   MSG_PAY_LP_COST,
   MSG_RECOVER,
-  MSG_SELECT_BATTLE_CMD,
-  MSG_SELECT_CARD,
-  MSG_SELECT_CHAIN,
-  MSG_SELECT_COUNTER,
-  MSG_SELECT_DISFIELD,
-  MSG_SELECT_EFFECTYN,
-  MSG_SELECT_IDLE_CMD,
-  MSG_SELECT_OPTION,
-  MSG_SELECT_PLACE,
-  MSG_SELECT_POSITION,
-  MSG_SELECT_SUM,
-  MSG_SELECT_TRIBUTE,
-  MSG_SELECT_UNSELECT_CARD,
   MSG_SHUFFLE_EXTRA,
   MSG_SHUFFLE_HAND,
   MSG_SHUFFLE_SET_CARD,
-  MSG_SORT_CARD,
   MSG_START,
   MSG_TOSS_COIN,
   MSG_TOSS_DICE,
@@ -40,14 +22,10 @@ import {
   STOC_ERROR_MSG,
   STOC_GAME_MSG,
   STOC_REPLAY,
-  STOC_SELECT_HAND,
-  STOC_SELECT_TP,
   STOC_TIME_LIMIT,
 } from "../api/ocgcore/ocgAdapter/protoDecl.ts";
 
 // protoDecl.ts 未声明但协议层稳定的 YGOPro GAME_MSG 操作码（与 ygopro-msg-encode 严格对齐）
-const MSG_RETRY = 1;
-const MSG_SELECT_YESNO = 13;
 const MSG_SHUFFLE_DECK = 32;
 const MSG_SWAP_GRAVE_DECK = 35;
 const MSG_CONFIRM_EXTRA_TOP = 42;
@@ -61,52 +39,32 @@ const MSG_CHAINED = 71;
 const MSG_CHAIN_SOLVING = 72;
 const MSG_CHAIN_SOLVED = 73;
 const MSG_BATTLE = 111;
-const MSG_ROCK_PAPER_SCISSORS = 132;
 
-/** 交互栅栏允许的最大滞后目标时间（毫秒） */
+/** 终局/异常栅栏允许的最大滞后目标时间（毫秒） */
 export const MAX_BARRIER_LAG_MS = 220;
 
-/** 交互栅栏到达后，在途弹簧平滑收尾最大时长（毫秒） */
+/** 终局/异常栅栏到达后，在途弹簧平滑收尾最大时长（毫秒） */
 export const MAX_BARRIER_SPRING_SETTLE_MS = 45;
 
-/** 交互栅栏到达后，开局停顿与阅读空等折叠上限（毫秒） */
+/** 终局/异常栅栏到达后，开局停顿与阅读空等折叠上限（毫秒） */
 export const MAX_BARRIER_FOLD_DELAY_MS = 30;
 
-/** 顶层 STOC 交互栅栏协议号集合 */
+/**
+ * 顶层 STOC 终局/异常栅栏协议号集合。
+ * 注意：STOC_SELECT_HAND / STOC_SELECT_TP 等常规玩家交互决策不列入栅栏，避免腰斩正常对局动画。
+ */
 const BARRIER_STOC_PROTOS = new Set<number>([
   STOC_ERROR_MSG,
-  STOC_SELECT_HAND,
-  STOC_SELECT_TP,
   STOC_CHANGE_SIDE,
   STOC_DUEL_END,
 ]);
 
-/** STOC_GAME_MSG 内部属于交互栅栏的操作码（ActiveList + 确认弹窗 + 胜负结算） */
-const BARRIER_GAME_MSG_OPCODES = new Set<number>([
-  MSG_RETRY,
-  MSG_WIN,
-  MSG_SELECT_BATTLE_CMD,
-  MSG_SELECT_IDLE_CMD,
-  MSG_SELECT_EFFECTYN,
-  MSG_SELECT_YESNO,
-  MSG_SELECT_OPTION,
-  MSG_SELECT_CARD,
-  MSG_SELECT_CHAIN,
-  MSG_SELECT_PLACE,
-  MSG_SELECT_POSITION,
-  MSG_SELECT_TRIBUTE,
-  MSG_SELECT_COUNTER,
-  MSG_SELECT_SUM,
-  MSG_SELECT_DISFIELD,
-  MSG_SORT_CARD,
-  MSG_SELECT_UNSELECT_CARD,
-  MSG_CONFIRM_CARDS,
-  MSG_ROCK_PAPER_SCISSORS,
-  MSG_ANNOUNCE_RACE,
-  MSG_ANNOUNCE_ATTRIB,
-  MSG_ANNOUNCE_CARD,
-  MSG_ANNOUNCE_NUMBER,
-]);
+/**
+ * STOC_GAME_MSG 内部属于终局栅栏的操作码（仅限胜负结算）。
+ * 常规玩家交互决策包（MSG_SELECT_* / MSG_ANNOUNCE_* / MSG_SORT_CARD / MSG_CONFIRM_CARDS /
+ * MSG_ROCK_PAPER_SCISSORS / MSG_RETRY）绝不列入腰斩栅栏，确保联机对局动画 1:1 原速完整呈现。
+ */
+const BARRIER_GAME_MSG_OPCODES = new Set<number>([MSG_WIN]);
 
 /** 会消耗演出动画或停顿时长的 STOC_GAME_MSG 操作码 */
 const ANIM_GAME_MSG_OPCODES = new Set<number>([
@@ -214,7 +172,7 @@ export function isAnimPacket(packet: PacketLike): boolean {
   return false;
 }
 
-/** 计算三档平滑弹性时间缩放倍率（仅联机非回放态启用） */
+/** 计算三档平滑弹性时间缩放倍率（仅联机非回放态启用；正常对局 <= 5 包严格保持 1.0x 原速） */
 export function computeTimeScale(metrics: {
   pendingAnimPackets: number;
   packetsBeforeBarrier: number;
@@ -237,10 +195,10 @@ export function computeTimeScale(metrics: {
       timeScale: Math.min(8.0, Math.max(2.5, raw)),
     };
   }
-  if (metrics.pendingAnimPackets >= 2) {
+  if (metrics.pendingAnimPackets >= 6) {
     return {
       tier: 2,
-      timeScale: Math.min(3.0, 1.0 + 0.35 * (metrics.pendingAnimPackets - 1)),
+      timeScale: Math.min(1.8, 1.0 + 0.12 * (metrics.pendingAnimPackets - 5)),
     };
   }
   return { tier: 1, timeScale: 1.0 };
@@ -265,6 +223,7 @@ export function computeBarrierFoldedDelayMs(
  */
 export class PacketLookaheadQueue {
   private active: QueuedPacketEntry | null = null;
+  private awaitingInput = false;
   private queued: QueuedPacketEntry[] = [];
   private listeners = new Set<BarrierArrivedListener>();
   private readonly now: () => number;
@@ -298,6 +257,7 @@ export class PacketLookaheadQueue {
 
   /** 消费层开始执行某一协议包时，将其从等待队列移入当前在途槽位。 */
   beginDispatch(packet: PacketLike): void {
+    this.awaitingInput = false;
     const index = this.queued.findIndex((entry) => entry.packet === packet);
     if (index >= 0) {
       const [entry] = this.queued.splice(index, 1);
@@ -312,16 +272,34 @@ export class PacketLookaheadQueue {
     };
   }
 
+  /** 标记当前在途交互包已完成前置演出并进入等待玩家输入挂起态。 */
+  markAwaitingInput(): void {
+    if (this.active !== null) {
+      this.awaitingInput = true;
+    }
+  }
+
   /** 消费层完成某一协议包执行时，释放在途槽位。 */
   endDispatch(packet: PacketLike): void {
     if (this.active?.packet === packet) {
       this.active = null;
+      this.awaitingInput = false;
     }
   }
 
-  /** 当前是否仍有在途执行包或排队待消费包（用于决定 STOC_TIME_LIMIT 是否暂挂权威读秒）。 */
+  /** 当前是否仍有在途执行包或排队待消费包。 */
   hasWorkAhead(): boolean {
     return this.active !== null || this.queued.length > 0;
+  }
+
+  /**
+   * 判断旁路抵达的 STOC_TIME_LIMIT 是否需要暂挂权威读秒：
+   * 若队列中仍有后续待消费包，或当前包尚未抵达交互等待点（如仍在播放移动/确认动画），则暂挂；
+   * 若当前已是队列末尾且已挂起在交互弹窗等待玩家响应，则立即启动读秒。
+   */
+  shouldDeferClock(): boolean {
+    if (this.queued.length > 0) return true;
+    return this.active !== null && !this.awaitingInput;
   }
 
   /** 实时计算前瞻压力指标与三档时间缩放倍率。 */
@@ -382,6 +360,7 @@ export class PacketLookaheadQueue {
 
   clear(): void {
     this.active = null;
+    this.awaitingInput = false;
     this.queued.length = 0;
   }
 

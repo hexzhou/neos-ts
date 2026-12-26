@@ -317,9 +317,14 @@ test("separated set cards cross under cover even when the slots stay put", async
         continue;
       }
       for (const el of [a, b]) {
-        const surface = el.querySelector('[class*="img-wrap"]')!;
+        const surface = el.querySelector('[class*="img-wrap"]');
+        const faceCos = surface
+          ? new DOMMatrix(getComputedStyle(surface).transform).m33
+          : Math.cos(
+              (Number((el as HTMLElement).dataset.cardRy ?? 0) * Math.PI) / 180,
+            );
         if (
-          new DOMMatrix(getComputedStyle(surface).transform).m33 > -0.99 ||
+          faceCos > -0.99 ||
           el.querySelector('[data-testid="duel-set-card-preview"]')
         )
           throw new Error("Exposed a face during the cut");

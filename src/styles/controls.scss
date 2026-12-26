@@ -13,6 +13,7 @@
   --warning: #ffab99;
   --rim: #a5dcff45;
   --glass: rgba(9, 22, 47, 0.66);
+  --lite-glass: rgba(9, 22, 47, 0.72);
   --field-glass: rgba(10, 23, 44, 0.76);
   --reflection: radial-gradient(ellipse at 1% 0%, #aeefff25, transparent 58%),
     linear-gradient(
@@ -1053,7 +1054,7 @@
   border: none;
   background: none;
 }
-@media (any-pointer: coarse) {
+@media (pointer: coarse) {
   .neos-input,
   .neos-number-input,
   .neos-select-selection-search-input {
@@ -1068,11 +1069,11 @@
 }
 
 // 硬件自适应三档深蓝磨砂分级：
-// - baked 档：全站零实时 backdrop-filter，统一走四层光学深蓝磨砂渐变 + 顶部亮边；
-// - lite 档：默认走 baked，仅当前顶层弹窗与下拉菜单开启轻量 blur(10px)；
-// - full 档：保留各面板原始实时 backdrop-filter。
-html[data-neos-glass="baked"],
-html[data-neos-glass="lite"] {
+// - baked 档：独占完全零实时 backdrop-filter 的四层光学深蓝磨砂渐变 + 顶部亮边；
+// - lite 档：通用面板采用轻量低开销 blur(8px) 与通透半透明深蓝底色（去掉高开销多重 saturate），
+//   顶层浮层采用单层 blur(10px)，既节省 GPU 又保留深蓝磨砂玻璃通透层次；
+// - full 档：保留各面板原始 saturate(145%) + blur 完整实时磨砂效果。
+html[data-neos-glass="baked"] {
   --neos-pane-backdrop: none;
   --neos-pane-bg-color: #091731ee;
   --neos-pane-bg-image: var(--neos-baked-pane-image);
@@ -1080,16 +1081,22 @@ html[data-neos-glass="lite"] {
 }
 
 html[data-neos-glass="lite"] {
-  .neos-modal-content,
+  --neos-pane-backdrop: blur(8px);
+  --neos-pane-bg-color: var(--lite-glass);
+  --neos-pane-bg-image: var(--reflection);
+  --neos-pane-border-top: #dbf8ff80;
+
   .neos-dropdown-menu,
-  .neos-select-dropdown:not(.neos-select-dropdown-hidden) {
-    --neos-pane-backdrop: saturate(135%) blur(10px);
+  .neos-select-dropdown:not(.neos-select-dropdown-hidden),
+  .neos-popover,
+  .neos-tooltip,
+  .neos-drawer-content {
+    --neos-pane-backdrop: blur(10px);
     --neos-pane-bg-color: var(--field-glass);
-    --neos-pane-bg-image: var(--reflection);
-    --neos-pane-border-top: #dbf8ff80;
   }
 
   .neos-modal-content {
+    --neos-pane-backdrop: blur(10px);
     --neos-pane-bg-color: var(--glass);
   }
 
@@ -1097,8 +1104,6 @@ html[data-neos-glass="lite"] {
   .neos-modal-body,
   .neos-modal-footer {
     --neos-pane-backdrop: none;
-    --neos-pane-bg-color: #091731ee;
-    --neos-pane-bg-image: var(--neos-baked-pane-image);
-    --neos-pane-border-top: #dbf8ff88;
+    --neos-pane-bg-color: rgba(9, 23, 49, 0.78);
   }
 }

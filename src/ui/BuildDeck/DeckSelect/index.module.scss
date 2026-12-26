@@ -147,9 +147,8 @@
   font: 500 12px/1.5 system-ui;
 }
 
-// 卡组侧栏在 baked / lite 档铺底预烘焙学院模糊图 + 光学深蓝磨砂渐变。
-:global(html[data-neos-glass="baked"]),
-:global(html[data-neos-glass="lite"]) {
+// 卡组侧栏仅在 baked 档铺底预烘焙学院模糊图 + 光学深蓝磨砂渐变。
+:global(html[data-neos-glass="baked"]) {
   .deck-select {
     @include glass.baked-surface(
       var(--arena-art-baked),

@@ -19,7 +19,7 @@
   gap: 14px;
   align-items: center;
   color: #fbfcf6;
-  overflow: hidden;
+  overflow: clip;
   background: linear-gradient(104deg, #73e1ff25, transparent 55%, #acbeff14);
   border-bottom: 1px solid var(--rim);
   &::before {

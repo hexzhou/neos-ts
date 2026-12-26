@@ -10,10 +10,8 @@ import React, {
 import { useTranslation } from "react-i18next";
 import { useSnapshot } from "valtio";
 
-import { type CardMeta, searchCardAsync } from "@/api";
+import { type CardMeta } from "@/api";
 import { quoteCardName } from "@/api/cardText";
-import { isCardDatabaseReady } from "@/middleware/sqlite";
-import { emptySearchConditions } from "@/middleware/sqlite/fts";
 import { declarationState } from "@/service/duel/decisions";
 import { Button, Checkbox, Input, Pagination } from "@/ui/controls";
 import { YgoCard } from "@/ui/Shared";
@@ -30,10 +28,6 @@ const SCOPE_DEBOUNCE_MS = 60;
 export const AnnounceModal: React.FC = () => {
   const { request } = useSnapshot(declarationState);
   const selected = request?.state.selected;
-  const search = request?.search;
-  const lookup = request?.lookup;
-  const current = request?.current;
-  const select = request?.select;
   const id = request?.id;
   const [searchWord, setSearchWord] = useState("");
   const [namesOnly, setNamesOnly] = useState(false);
@@ -66,35 +60,33 @@ export const AnnounceModal: React.FC = () => {
     searchSeqRef.current += 1;
   }, []);
 
-  /** 执行异步零阻塞宣言卡片检索（Worker 全文检索 + 合法宣言卡号校验，严格屏蔽过期回包） */
+  /** 执行宣言卡片检索（优先调用数据源注入的 searchAsync，遵循 request 搜索契约并严格屏蔽过期回包） */
   const executeSearch = useCallback(
     async (word: string, scopeNamesOnly: boolean, seq: number) => {
-      if (!search || !lookup || !current || !current()) return;
-      if (!isCardDatabaseReady()) {
-        if (seq !== searchSeqRef.current || !current()) return;
-        setCardList(search(word, scopeNamesOnly));
+      const activeRequest = declarationState.request;
+      if (!activeRequest || !activeRequest.current()) return;
+      const legalCards = activeRequest.searchAsync
+        ? await activeRequest.searchAsync(word, scopeNamesOnly)
+        : activeRequest.search(word, scopeNamesOnly);
+      if (
+        seq !== searchSeqRef.current ||
+        declarationState.request !== activeRequest ||
+        !activeRequest.current()
+      ) {
         return;
       }
-      const candidates = await searchCardAsync({
-        query: word,
-        conditions: emptySearchConditions,
-        namesOnly: scopeNamesOnly,
-      });
-      if (seq !== searchSeqRef.current || !current()) return;
-      const legalCards = candidates.filter(
-        (card) => lookup(card.id).length > 0,
-      );
       setCardList(legalCards);
     },
-    [current, lookup, search],
+    [],
   );
 
   const scheduleSearch = useCallback(
     (word: string, scopeNamesOnly: boolean, debounceMs = 0) => {
-      if (!search) return;
+      const activeRequest = declarationState.request;
+      if (!activeRequest) return;
       cancelPendingSearch();
       const seq = searchSeqRef.current;
-      select?.();
+      activeRequest.select();
       setPage(1);
       if (debounceMs > 0) {
         debounceTimerRef.current = setTimeout(() => {
@@ -105,7 +97,7 @@ export const AnnounceModal: React.FC = () => {
         void executeSearch(word, scopeNamesOnly, seq);
       }
     },
-    [cancelPendingSearch, executeSearch, search, select],
+    [cancelPendingSearch, executeSearch],
   );
 
   const handleSearch = () => {
@@ -140,7 +132,7 @@ export const AnnounceModal: React.FC = () => {
           type="primary"
           data-testid="duel-announce-submit"
           disabled={selected === undefined}
-          onClick={() => request?.confirm()}
+          onClick={() => declarationState.request?.confirm()}
         >
           确定
         </Button>
@@ -224,7 +216,9 @@ export const AnnounceModal: React.FC = () => {
                   aria-label={item.text.name || `卡片 ${item.id}`}
                   checked={item.id === selected?.id}
                   onChange={(event) =>
-                    select?.(event.target.checked ? item : undefined)
+                    declarationState.request?.select(
+                      event.target.checked ? item : undefined,
+                    )
                   }
                 >
                   <YgoCard

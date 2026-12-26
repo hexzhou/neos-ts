@@ -96,7 +96,7 @@ export async function dispatchSocketMessage(
     // 若前置演出队列已彻底排空且仍存在旁路暂挂的权威读秒，立即兜底激活。
     if (
       lookahead &&
-      !lookahead.hasWorkAhead() &&
+      !lookahead.shouldDeferClock() &&
       !container.conn.cancelled &&
       !container.conn.isClosed() &&
       !replayStore.isReplay &&

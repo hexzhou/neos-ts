@@ -260,11 +260,13 @@ test("deck searches sync stack heights without replaying hidden position updates
   await expect.poll(() => done(page)).toBe(true);
   const top = card(page, "deck-0-29");
   // 检索移走卡片后，层级必须独立于后续 UPDATE_DATA 恢复。
-  const depthAfterMove = await top
-    .locator('[class*="img-wrap"]')
-    .evaluate(
-      (element) => new DOMMatrix(getComputedStyle(element).transform).m43 - 0.1,
-    );
+  const depthAfterMove = await top.evaluate((element) => {
+    const imgWrap = element.querySelector('[class*="img-wrap"]');
+    if (imgWrap) {
+      return new DOMMatrix(getComputedStyle(imgWrap).transform).m43 - 0.1;
+    }
+    return Number((element as HTMLElement).dataset.cardDepth ?? Number.NaN);
+  });
   const query = [
     6,
     0,

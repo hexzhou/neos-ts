@@ -8,30 +8,51 @@ export const DEFAULT_THUMB_WIDTH = 160;
 export const DEFAULT_THUMB_HEIGHT = 232;
 /** 缩略图 ObjectURL LRU 容量上限。 */
 export const DEFAULT_THUMB_CACHE_CAPACITY = 256;
+/** 淘汰缩略图 ObjectURL 的默认延迟回收时长（毫秒），防止在屏原生拖拽 Drag Ghost 失效。 */
+export const DEFAULT_THUMB_REVOKE_DELAY_MS = 30_000;
 
-const MAX_CONCURRENT_JOBS = 4;
+const MAX_CONCURRENT_THUMB_JOBS = 4;
+const MAX_CONCURRENT_BITMAP_JOBS = 8;
 const MAX_QUEUED_THUMB_JOBS = 64;
 const MAX_FAILED_CACHE_SIZE = 512;
 
 export interface LruThumbCacheOptions {
   capacity?: number;
+  revokeDelayMs?: number;
   revokeObjectURL?: (url: string) => void;
+}
+
+interface UnrefableTimer {
+  unref?: () => void;
 }
 
 /**
  * 轻量缩略图 ObjectURL LRU 缓存。
  *
- * 超过容量上限时淘汰最久未使用的条目并自动调用 revokeObjectURL 释放底层内存。
+ * 超过容量上限时淘汰最久未使用的条目，并支持延迟调用 revokeObjectURL 释放底层内存，
+ * 避免正在拖拽的 <YgoCard> Drag Ghost 因即时失效而空白；clear() 时立即清理定时器并全量回收。
  */
 export class LruThumbCache {
   private readonly capacity: number;
+  private readonly revokeDelayMs: number;
   private readonly revoke: (url: string) => void;
   private readonly entries = new Map<string, string>();
+  private readonly pendingRevokes = new Map<
+    string,
+    ReturnType<typeof setTimeout>
+  >();
 
   constructor(options: LruThumbCacheOptions = {}) {
     this.capacity = Math.max(
       1,
       Math.floor(options.capacity ?? DEFAULT_THUMB_CACHE_CAPACITY),
+    );
+    this.revokeDelayMs = Math.max(
+      0,
+      Math.floor(
+        options.revokeDelayMs ??
+          (options.revokeObjectURL ? 0 : DEFAULT_THUMB_REVOKE_DELAY_MS),
+      ),
     );
     this.revoke =
       options.revokeObjectURL ??
@@ -49,6 +70,10 @@ export class LruThumbCache {
     return this.entries.size;
   }
 
+  get pendingRevokeCount(): number {
+    return this.pendingRevokes.size;
+  }
+
   has(key: string): boolean {
     return this.entries.has(key);
   }
@@ -64,11 +89,18 @@ export class LruThumbCache {
 
   /** 写入缓存并在超出容量时淘汰最旧条目并回收 ObjectURL。 */
   set(key: string, objectUrl: string): void {
+    // 若该 ObjectURL 正处于延迟回收队列，重新启用时立即取消回收定时器
+    const pendingTimer = this.pendingRevokes.get(objectUrl);
+    if (pendingTimer !== undefined) {
+      clearTimeout(pendingTimer);
+      this.pendingRevokes.delete(objectUrl);
+    }
+
     const previous = this.entries.get(key);
     if (previous !== undefined) {
       this.entries.delete(key);
       if (previous !== objectUrl) {
-        this.revoke(previous);
+        this.scheduleRevoke(previous);
       }
     }
     this.entries.set(key, objectUrl);
@@ -78,7 +110,7 @@ export class LruThumbCache {
       if (oldest.done) break;
       const [oldestKey, oldestUrl] = oldest.value;
       this.entries.delete(oldestKey);
-      this.revoke(oldestUrl);
+      this.scheduleRevoke(oldestUrl);
     }
   }
 
@@ -86,15 +118,42 @@ export class LruThumbCache {
     const existing = this.entries.get(key);
     if (existing === undefined) return false;
     this.entries.delete(key);
-    this.revoke(existing);
+    this.scheduleRevoke(existing);
     return true;
   }
 
   clear(): void {
+    for (const [pendingUrl, timer] of this.pendingRevokes) {
+      clearTimeout(timer);
+      this.revoke(pendingUrl);
+    }
+    this.pendingRevokes.clear();
+
     for (const objectUrl of this.entries.values()) {
       this.revoke(objectUrl);
     }
     this.entries.clear();
+  }
+
+  private scheduleRevoke(objectUrl: string): void {
+    // 若仍有其他键引用同一个 ObjectURL，暂不回收
+    for (const activeUrl of this.entries.values()) {
+      if (activeUrl === objectUrl) return;
+    }
+    if (this.revokeDelayMs <= 0) {
+      this.revoke(objectUrl);
+      return;
+    }
+    if (this.pendingRevokes.has(objectUrl)) return;
+    const timer = setTimeout(() => {
+      this.pendingRevokes.delete(objectUrl);
+      for (const activeUrl of this.entries.values()) {
+        if (activeUrl === objectUrl) return;
+      }
+      this.revoke(objectUrl);
+    }, this.revokeDelayMs);
+    (timer as unknown as UnrefableTimer).unref?.();
+    this.pendingRevokes.set(objectUrl, timer);
   }
 }
 
@@ -117,7 +176,8 @@ let workerBlobUrl: string | undefined;
 let workerUnsupported = false;
 let thumbUnsupported = false;
 let nextRequestId = 1;
-let activeJobs = 0;
+let activeThumbJobs = 0;
+let activeBitmapJobs = 0;
 
 const pendingMap = new Map<number, PendingJob>();
 const highPriorityQueue: PendingJob[] = [];
@@ -172,7 +232,8 @@ function destroySharedWorker(reason: string): void {
   pendingMap.clear();
   highPriorityQueue.length = 0;
   thumbQueue.length = 0;
-  activeJobs = 0;
+  activeThumbJobs = 0;
+  activeBitmapJobs = 0;
 
   for (const job of failAll) {
     job.resolve({
@@ -231,7 +292,11 @@ function getSharedWorker(): Promise<Worker | null> {
           return;
         }
         pendingMap.delete(response.id);
-        activeJobs = Math.max(0, activeJobs - 1);
+        if (job.kind === "bitmap") {
+          activeBitmapJobs = Math.max(0, activeBitmapJobs - 1);
+        } else {
+          activeThumbJobs = Math.max(0, activeThumbJobs - 1);
+        }
         if (!response.ok && response.unsupported) {
           if (response.kind === "thumbnail") {
             thumbUnsupported = true;
@@ -259,10 +324,29 @@ function getSharedWorker(): Promise<Worker | null> {
 }
 
 function dispatchQueuedJobs(worker: Worker): void {
-  while (activeJobs < MAX_CONCURRENT_JOBS) {
-    const nextJob = highPriorityQueue.shift() ?? thumbQueue.shift();
+  // bitmap 与 thumbnail 并发配额完全隔离，防止组卡缩略图队列阻塞高优位图解码
+  while (
+    activeBitmapJobs < MAX_CONCURRENT_BITMAP_JOBS &&
+    highPriorityQueue.length > 0
+  ) {
+    const nextJob = highPriorityQueue.shift();
     if (!nextJob) break;
-    activeJobs += 1;
+    activeBitmapJobs += 1;
+    pendingMap.set(nextJob.id, nextJob);
+    const request: TextureWorkerRequest = {
+      id: nextJob.id,
+      kind: nextJob.kind,
+      url: nextJob.url,
+      width: nextJob.width,
+      height: nextJob.height,
+    };
+    worker.postMessage(request);
+  }
+
+  while (activeThumbJobs < MAX_CONCURRENT_THUMB_JOBS && thumbQueue.length > 0) {
+    const nextJob = thumbQueue.shift();
+    if (!nextJob) break;
+    activeThumbJobs += 1;
     pendingMap.set(nextJob.id, nextJob);
     const request: TextureWorkerRequest = {
       id: nextJob.id,

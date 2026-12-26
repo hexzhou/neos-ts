@@ -1226,6 +1226,19 @@ export class CoreColumnarView {
     );
   }
 
+  /** 返回当前视图持有的底层二进制缓冲 */
+  getBuffer(): ArrayBuffer {
+    return this.buffer;
+  }
+
+  /** 克隆紧凑核心列式切片（不含 fullBigrams），供跨 Worker 零 SQLite 内存兜底安全传输 */
+  cloneCoreBuffer(): ArrayBuffer {
+    if (this.hasFullBigrams || this.buffer.byteLength > this.coreByteLength) {
+      return extractCoreColumnarSlice(this.buffer);
+    }
+    return this.buffer.slice(0);
+  }
+
   /** 返回当前视图的紧凑二进制体积与索引统计 */
   getStats(): ColumnarMemoryStats {
     const header = new Uint32Array(this.buffer, 0, HEADER_U32_COUNT);
@@ -1822,8 +1835,15 @@ export async function readColumnarCacheBlob(
   });
 }
 
-/** 读取最近写入的一份完整 CardColumnarBlob（供本地回放 Worker 按需零 SQLite 加载） */
-export async function readLatestColumnarCacheBlob(): Promise<{
+/**
+ * 读取完整 CardColumnarBlob（供本地回放 Worker 按需零 SQLite 加载）：
+ * 若指定了 preferredLocale，优先精确匹配该语种且格式版本一致的缓存；
+ * 未命中或未指定时，按 savedAt 降序回退至最近写入的有效缓存。
+ */
+export async function readLatestColumnarCacheBlob(
+  preferredLocale?: string,
+  options?: { exactLocaleOnly?: boolean },
+): Promise<{
   meta: ColumnarCacheMeta;
   blob: ArrayBuffer;
 } | null> {
@@ -1833,6 +1853,7 @@ export async function readLatestColumnarCacheBlob(): Promise<{
     try {
       const tx = db.transaction([STORE_META, STORE_BLOBS], "readonly");
       const metaStore = tx.objectStore(STORE_META);
+      const blobStore = tx.objectStore(STORE_BLOBS);
       const getAllReq = metaStore.getAll();
       getAllReq.onsuccess = () => {
         const metas = (getAllReq.result as ColumnarCacheMeta[]).filter(
@@ -1843,13 +1864,45 @@ export async function readLatestColumnarCacheBlob(): Promise<{
           return;
         }
         metas.sort((a, b) => b.savedAt - a.savedAt);
-        const latest = metas[0];
-        const blobReq = tx.objectStore(STORE_BLOBS).get(latest.locale);
-        blobReq.onsuccess = () => {
-          const blob = blobReq.result;
-          resolve(blob instanceof ArrayBuffer ? { meta: latest, blob } : null);
+        const candidates: ColumnarCacheMeta[] = [];
+        if (preferredLocale) {
+          const exact = metas.find((m) => m.locale === preferredLocale);
+          if (exact) candidates.push(exact);
+          if (options?.exactLocaleOnly && candidates.length === 0) {
+            resolve(null);
+            return;
+          }
+        }
+        if (!options?.exactLocaleOnly || !preferredLocale) {
+          for (const m of metas) {
+            if (!preferredLocale || m.locale !== preferredLocale) {
+              candidates.push(m);
+            }
+          }
+        }
+
+        const tryReadCandidate = (index: number) => {
+          if (index >= candidates.length) {
+            resolve(null);
+            return;
+          }
+          const candidate = candidates[index];
+          const blobReq = blobStore.get(candidate.locale);
+          blobReq.onsuccess = () => {
+            const blob = blobReq.result;
+            if (
+              blob instanceof ArrayBuffer &&
+              blob.byteLength >= HEADER_BYTE_LENGTH
+            ) {
+              resolve({ meta: candidate, blob });
+            } else {
+              tryReadCandidate(index + 1);
+            }
+          };
+          blobReq.onerror = () => tryReadCandidate(index + 1);
         };
-        blobReq.onerror = () => resolve(null);
+
+        tryReadCandidate(0);
       };
       getAllReq.onerror = () => resolve(null);
       tx.oncomplete = () => db.close();
@@ -1858,6 +1911,45 @@ export async function readLatestColumnarCacheBlob(): Promise<{
     } catch {
       db.close();
       resolve(null);
+    }
+  });
+}
+
+/** 轻量刷新指定语种列式缓存的活跃时间戳（仅改写约 200B 元数据，不重写数兆二进制快照） */
+export async function touchColumnarCacheSavedAt(
+  locale: string,
+  savedAt = Date.now(),
+): Promise<boolean> {
+  const db = await openColumnarIdb();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORE_META, "readwrite");
+      const store = tx.objectStore(STORE_META);
+      const getReq = store.get(locale);
+      let updated = false;
+      getReq.onsuccess = () => {
+        const meta = getReq.result as ColumnarCacheMeta | undefined;
+        if (meta && meta.formatVersion === COLUMNAR_FORMAT_VERSION) {
+          store.put({ ...meta, savedAt }, locale);
+          updated = true;
+        }
+      };
+      tx.oncomplete = () => {
+        db.close();
+        resolve(updated);
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve(false);
+      };
+      tx.onabort = () => {
+        db.close();
+        resolve(false);
+      };
+    } catch {
+      db.close();
+      resolve(false);
     }
   });
 }

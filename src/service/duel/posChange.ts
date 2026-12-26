@@ -12,7 +12,10 @@ export default async (container: Container, posChange: MsgPosChange) => {
   const target = context.cardStore.at(location, controller, sequence);
   if (target) {
     if (posChange.card_info.code) target.code = posChange.card_info.code;
-    target.location.position = posChange.cur_position;
+    target.location = new ygopro.CardLocation({
+      ...target.location,
+      position: posChange.cur_position,
+    });
     if (
       ![
         ygopro.CardPosition.FACEUP,

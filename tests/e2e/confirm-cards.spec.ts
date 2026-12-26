@@ -150,26 +150,24 @@ test("enabled animations ignore system reduced motion and reveal hands sequentia
   await expect(first).toHaveAttribute("data-card-confirming", "true");
   await expectCardFace(first, true);
   await expect(second).toHaveAttribute("data-card-confirming", "false");
-  await expect(first.locator('[class*="focus_"]')).toHaveCSS("display", "none");
+  const focusRing = first.locator('[class*="focus_"]');
+  if ((await focusRing.count()) > 0) {
+    await expect(focusRing).toHaveCSS("display", "none");
+  } else {
+    await expect(first).toHaveAttribute("data-card-focusing", "false");
+  }
   await first.evaluate((element) => {
     window.__returnAngles = [];
     const sample = () => {
+      const imgWrap = element.querySelector('[class*="img-wrap"]');
+      const faceCos = imgWrap
+        ? new DOMMatrix(getComputedStyle(imgWrap).transform).m33
+        : Math.cos(
+            (Number((element as HTMLElement).dataset.cardRy ?? 0) * Math.PI) /
+              180,
+          );
       window.__returnAngles.push(
-        (Math.acos(
-          Math.min(
-            1,
-            Math.max(
-              -1,
-              new DOMMatrix(
-                getComputedStyle(
-                  element.querySelector('[class*="img-wrap"]')!,
-                ).transform,
-              ).m33,
-            ),
-          ),
-        ) *
-          180) /
-          Math.PI,
+        (Math.acos(Math.min(1, Math.max(-1, faceCos))) * 180) / Math.PI,
       );
       if (element.getAttribute("data-card-confirming") === "true")
         requestAnimationFrame(sample);
@@ -214,7 +212,7 @@ test("four cards wait for local confirmation without sending a response", async 
   const first = page.getByTestId("duel-confirm-card").first();
   await page.keyboard.press("Tab");
   await first.focus();
-  await expect(first).toHaveCSS("outline-color", "rgb(49, 95, 100)");
+  await expect(first).toHaveCSS("outline-color", "rgb(115, 225, 255)");
   await page.screenshot({ path: info.outputPath("confirm-cards.png") });
   await first.press("Enter");
   await expect(page.getByTestId("duel-card-detail")).toBeVisible();

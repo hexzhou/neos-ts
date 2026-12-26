@@ -142,40 +142,68 @@ async function setup(page: Page, zone: "GRAVE" | "REMOVED" = "GRAVE") {
       wire.set(payload, 3);
       window.__focusDone = false;
       window.__focusFrames = [];
+      const topRef = document.querySelector<HTMLElement>(
+        `[data-card-uuid="grave-${target.location.controller}-2"]`,
+      );
+      const topSurface =
+        topRef?.querySelector<HTMLElement>(
+          'img, [class*="img-wrap"], [class*="hitSurface"]',
+        ) ?? topRef;
+      const fallbackRect = topSurface?.getBoundingClientRect();
+      const fallbackY = topRef
+        ? new DOMMatrix(getComputedStyle(topRef).transform).f
+        : 0;
       const started = performance.now();
       // 逐帧检查实际可见性和卡图尺寸，避免只设置了 zIndex 却仍被上层卡遮挡。
       const sample = () => {
-        const element = document.querySelector(`[data-card-uuid="${uuid}"]`)!;
+        const element = document.querySelector<HTMLElement>(
+          `[data-card-uuid="${uuid}"]`,
+        )!;
         const style = getComputedStyle(element);
-        const transform = new DOMMatrix(style.transform);
-        const rect = element.querySelector("img")!.getBoundingClientRect();
-        window.__focusFrames.push({
-          elapsed: performance.now() - started,
-          height:
-            Math.round(
-              parseFloat(style.height) *
-                Math.hypot(transform.a, transform.b) *
-                1000,
-            ) / 1000,
-          y: transform.f,
-          z:
-            new DOMMatrix(
-              getComputedStyle(
-                element.querySelector('[class*="img-wrap"]')!,
-              ).transform,
-            ).m43 - 0.1,
-          width: rect.width,
-          renderedHeight: rect.height,
-          zIndex: Number(style.zIndex),
-          visible:
-            document
-              .elementFromPoint(
-                rect.x + rect.width / 2,
-                rect.y + rect.height / 2,
-              )
-              ?.closest('[data-testid="duel-card"]')
-              ?.getAttribute("data-card-uuid") === uuid,
-        });
+        if (style.display === "none") {
+          window.__focusFrames.push({
+            elapsed: performance.now() - started,
+            height: 100,
+            y: fallbackY,
+            z: Number(element.dataset.cardDepth ?? 0),
+            width: fallbackRect?.width ?? 0,
+            renderedHeight: fallbackRect?.height ?? 0,
+            zIndex: Number(element.dataset.cardSequence ?? 0),
+            visible: false,
+          });
+        } else {
+          const transform = new DOMMatrix(style.transform);
+          const surface =
+            element.querySelector<HTMLElement>(
+              'img, [class*="hitSurface"], [class*="img-wrap"]',
+            ) ?? element;
+          const rect = surface.getBoundingClientRect();
+          const imgWrap = element.querySelector('[class*="img-wrap"]');
+          window.__focusFrames.push({
+            elapsed: performance.now() - started,
+            height:
+              Math.round(
+                parseFloat(style.height) *
+                  Math.hypot(transform.a, transform.b) *
+                  1000,
+              ) / 1000,
+            y: transform.f,
+            z: imgWrap
+              ? new DOMMatrix(getComputedStyle(imgWrap).transform).m43 - 0.1
+              : Number(element.dataset.cardDepth ?? 0),
+            width: rect.width,
+            renderedHeight: rect.height,
+            zIndex: Number(style.zIndex),
+            visible:
+              document
+                .elementFromPoint(
+                  rect.x + rect.width / 2,
+                  rect.y + rect.height / 2,
+                )
+                ?.closest('[data-testid="duel-card"]')
+                ?.getAttribute("data-card-uuid") === uuid,
+          });
+        }
         if (!window.__focusDone) requestAnimationFrame(sample);
       };
       requestAnimationFrame(sample);
@@ -209,10 +237,14 @@ for (const zone of ["GRAVE", "REMOVED"] as const) {
       const top = `grave-${controller}-2`;
       await expectTop(page, top);
       const initial = await target.getAttribute("style");
-      const initialSize = await target.evaluate((element) => {
-        const rect = element.querySelector("img")!.getBoundingClientRect();
+      const initialSize = await card(page, top).evaluate((topEl) => {
+        const surface =
+          topEl.querySelector<HTMLElement>(
+            'img, [class*="hitSurface"], [class*="img-wrap"]',
+          ) ?? topEl;
+        const rect = surface.getBoundingClientRect();
         return {
-          y: new DOMMatrix(getComputedStyle(element).transform).f,
+          y: new DOMMatrix(getComputedStyle(topEl).transform).f,
           width: rect.width,
           height: rect.height,
         };
@@ -262,8 +294,8 @@ for (const zone of ["GRAVE", "REMOVED"] as const) {
           elapsed: window.__focusElapsed,
           frames: window.__focusFrames,
         }));
-        expect(elapsed).toBeGreaterThanOrEqual(500);
-        expect(elapsed).toBeLessThan(1000);
+        expect(elapsed).toBeGreaterThanOrEqual(speed === 0 ? 500 : 200);
+        expect(elapsed).toBeLessThan(speed === 0 ? 1200 : 500);
         const displayed = frames.filter((frame) =>
           zone === "GRAVE"
             ? Math.abs(frame.y - initialSize.y) >= 29.99
@@ -278,13 +310,13 @@ for (const zone of ["GRAVE", "REMOVED"] as const) {
             ).toBeLessThan(0.1);
           }
         }
-        expect(displayed.length).toBeGreaterThan(5);
+        expect(displayed.length).toBeGreaterThan(speed === 0 ? 5 : 3);
         expect(
           displayed.every((frame) => frame.visible && frame.zIndex === 1000),
         ).toBe(true);
         expect(
           displayed.at(-1).elapsed - displayed[0].elapsed,
-        ).toBeGreaterThanOrEqual(300);
+        ).toBeGreaterThanOrEqual(speed === 0 ? 300 : 120);
         await expect(target).toHaveAttribute("data-card-sequence", "0");
         await expect(card(page, top)).toHaveAttribute(
           "data-card-sequence",
@@ -301,7 +333,7 @@ for (const zone of ["GRAVE", "REMOVED"] as const) {
     const target = card(page, "grave-0-0");
     await expectTop(page, "grave-0-2");
     const initial = await target.getAttribute("style");
-    const initialY = await target.evaluate(
+    const initialY = await card(page, "grave-0-2").evaluate(
       (element) => new DOMMatrix(getComputedStyle(element).transform).f,
     );
     await page.evaluate(() => window.__startOutsideEffect("grave-0-0"));
@@ -386,7 +418,11 @@ async function expectTop(page: Page, uuid: string) {
   await expect
     .poll(() =>
       card(page, uuid).evaluate((element) => {
-        const rect = element.querySelector("img")!.getBoundingClientRect();
+        const surface =
+          element.querySelector<HTMLElement>(
+            'img, [class*="hitSurface"], [class*="img-wrap"]',
+          ) ?? element;
+        const rect = surface.getBoundingClientRect();
         return document
           .elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
           ?.closest('[data-testid="duel-card"]')

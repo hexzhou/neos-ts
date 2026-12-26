@@ -2416,19 +2416,19 @@ test("drawing several cards staggers their movement and waits for the last card"
     [90, 0, 3, ...u32(1000001), ...u32(1000002), ...u32(1000003)],
   );
   await page.clock.runFor(40);
-  expect(await source(page, "draw-0").getAttribute("style")).not.toBe(
-    initial[0],
+  expect(await source(page, "draw-2").getAttribute("style")).not.toBe(
+    initial[2],
   );
   expect(await source(page, "draw-1").getAttribute("style")).toBe(initial[1]);
-  expect(await source(page, "draw-2").getAttribute("style")).toBe(initial[2]);
+  expect(await source(page, "draw-0").getAttribute("style")).toBe(initial[0]);
   await page.clock.runFor(60);
   expect(await source(page, "draw-1").getAttribute("style")).not.toBe(
     initial[1],
   );
-  expect(await source(page, "draw-2").getAttribute("style")).toBe(initial[2]);
+  expect(await source(page, "draw-0").getAttribute("style")).toBe(initial[0]);
   await page.clock.runFor(60);
-  expect(await source(page, "draw-2").getAttribute("style")).not.toBe(
-    initial[2],
+  expect(await source(page, "draw-0").getAttribute("style")).not.toBe(
+    initial[0],
   );
   expect(await page.evaluate(() => window.__pacingFinished)).toBe(false);
   await page.clock.runFor(220);

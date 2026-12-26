@@ -35,8 +35,11 @@ export default async (
       card.meta = fetchCard(card.code);
     }
     card.handCode = code & 0x7fffffff;
-    card.location.zone = ygopro.CardZone.HAND;
-    card.location.sequence = Number(idx) + handsLength;
+    card.location = new ygopro.CardLocation({
+      ...card.location,
+      zone: ygopro.CardZone.HAND,
+      sequence: Number(idx) + handsLength,
+    });
   }
 
   playEffect(AudioActionType.SOUND_DRAW);

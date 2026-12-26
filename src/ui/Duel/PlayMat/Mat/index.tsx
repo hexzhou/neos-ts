@@ -13,6 +13,7 @@ import React, {
 import { useSnapshot } from "valtio";
 
 import { ygopro } from "@/api";
+import { notifyDuelStageMounted } from "@/infra/duelPresentationBus";
 import { cardStore, replayStore } from "@/stores";
 import { connectionStore } from "@/stores/connectionStore";
 import { fieldInspection } from "@/stores/fieldInspection";
@@ -100,6 +101,10 @@ export const Mat: React.FC = () => {
 const DomMat: React.FC = () => {
   useLayoutEffect(() => {
     registerDomDuelPresentation();
+    notifyDuelStageMounted(true);
+    return () => {
+      notifyDuelStageMounted(false);
+    };
   }, []);
 
   return (

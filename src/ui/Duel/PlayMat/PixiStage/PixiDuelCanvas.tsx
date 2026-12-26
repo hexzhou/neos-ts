@@ -64,6 +64,7 @@ export const PixiDuelCanvas: React.FC<PixiDuelCanvasProps> = ({
       const nextViewport = { width, height, scale };
       animator.setViewport(nextViewport);
       rendererRef.current?.resize(width, height);
+      rendererRef.current?.requestRedraw();
       onViewportChangeRef.current?.(nextViewport);
       return nextViewport;
     };

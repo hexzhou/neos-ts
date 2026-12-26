@@ -7,6 +7,7 @@ import {
 import {
   forwardRef,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useSyncExternalStore,
 } from "react";
@@ -18,32 +19,44 @@ import {
 } from "./nativeAdapter";
 
 const COARSE_POINTER_QUERY = "(any-pointer: coarse)";
+const FINE_POINTER_QUERY = "(pointer: fine)";
 
-function getCoarsePointerMedia(): MediaQueryList | undefined {
+function safeMatchMedia(query: string): MediaQueryList | undefined {
   if (
     typeof window === "undefined" ||
     typeof window.matchMedia !== "function"
   ) {
     return undefined;
   }
-  return window.matchMedia(COARSE_POINTER_QUERY);
+  try {
+    return window.matchMedia(query);
+  } catch {
+    return undefined;
+  }
 }
 
-function subscribeCoarsePointer(listener: () => void): () => void {
-  const media = getCoarsePointerMedia();
-  if (!media) return () => undefined;
-  media.addEventListener("change", listener);
-  return () => media.removeEventListener("change", listener);
+function subscribeTouchOnlyPointer(listener: () => void): () => void {
+  const coarseMedia = safeMatchMedia(COARSE_POINTER_QUERY);
+  const fineMedia = safeMatchMedia(FINE_POINTER_QUERY);
+  coarseMedia?.addEventListener?.("change", listener);
+  fineMedia?.addEventListener?.("change", listener);
+  return () => {
+    coarseMedia?.removeEventListener?.("change", listener);
+    fineMedia?.removeEventListener?.("change", listener);
+  };
 }
 
-function getCoarsePointerSnapshot(): boolean {
-  return getCoarsePointerMedia()?.matches ?? false;
+/** 仅当存在粗指针且主指针不是 fine 时，才视为纯触屏移动设备启用原生惯性滚动。 */
+function getTouchOnlyPointerSnapshot(): boolean {
+  const coarsePointer = safeMatchMedia(COARSE_POINTER_QUERY)?.matches ?? false;
+  const finePointer = safeMatchMedia(FINE_POINTER_QUERY)?.matches ?? false;
+  return coarsePointer && !finePointer;
 }
 
 /**
  * @desc 创建漂亮的滚动条，包裹一些可能溢出的元素。
- * @why chrome在113之后，取消了overflow: overlay的支持，所以桌面端使用overlayScrollbars来实现；
- *      触屏设备检测 (any-pointer: coarse) 后直接走轻量原生惯性滚动并保持 ref API 完全等价。
+ * @why Chrome 113 之后移除了 overflow: overlay 支持，桌面与混合指针设备使用 OverlayScrollbars；
+ *      纯触屏移动设备（coarsePointer 且主指针非 fine）走轻量原生惯性滚动并保持 ref API 完全等价。
  */
 export const ScrollableArea = forwardRef<
   OverlayScrollbarsComponentRef<"div">,
@@ -68,12 +81,13 @@ export const ScrollableArea = forwardRef<
     },
     ref,
   ) => {
-    const isCoarsePointer = useSyncExternalStore(
-      subscribeCoarsePointer,
-      getCoarsePointerSnapshot,
+    const isTouchOnlyPointer = useSyncExternalStore(
+      subscribeTouchOnlyPointer,
+      getTouchOnlyPointerSnapshot,
       () => false,
     );
     const osRef = useRef<OverlayScrollbarsComponentRef<"div">>(null);
+    const nativeHostRef = useRef<HTMLDivElement>(null);
     const nativeViewportRef = useRef<HTMLDivElement>(null);
     const nativeContentRef = useRef<HTMLDivElement>(null);
 
@@ -81,11 +95,11 @@ export const ScrollableArea = forwardRef<
       ref,
       () => ({
         getElement: () =>
-          isCoarsePointer
-            ? nativeViewportRef.current
+          isTouchOnlyPointer
+            ? nativeHostRef.current ?? nativeViewportRef.current
             : osRef.current?.getElement() ?? null,
         osInstance: () => {
-          if (!isCoarsePointer) {
+          if (!isTouchOnlyPointer) {
             return osRef.current?.osInstance() ?? null;
           }
           const viewport = nativeViewportRef.current;
@@ -94,12 +108,36 @@ export const ScrollableArea = forwardRef<
             : null;
         },
       }),
-      [isCoarsePointer],
+      [isTouchOnlyPointer],
     );
 
     const { options = {}, ...rest } = scrollProps;
+    const initializedEventRef = useRef<
+      | ((instance: ReturnType<typeof createNativeOverlayInstance>) => void)
+      | undefined
+    >(undefined);
+    initializedEventRef.current =
+      rest.events && typeof rest.events === "object"
+        ? (
+            rest.events as {
+              initialized?: (
+                instance: ReturnType<typeof createNativeOverlayInstance>,
+              ) => void;
+            }
+          ).initialized
+        : undefined;
 
-    if (isCoarsePointer) {
+    useLayoutEffect(() => {
+      if (!isTouchOnlyPointer || !nativeViewportRef.current) return;
+      initializedEventRef.current?.(
+        createNativeOverlayInstance(
+          nativeViewportRef.current,
+          nativeContentRef.current,
+        ),
+      );
+    }, [isTouchOnlyPointer]);
+
+    if (isTouchOnlyPointer) {
       const {
         element: _element,
         events: _events,
@@ -119,27 +157,42 @@ export const ScrollableArea = forwardRef<
 
       return (
         <div
-          ref={nativeViewportRef}
+          ref={nativeHostRef}
           data-testid={testId}
           data-overlayscrollbars="native"
-          data-overlayscrollbars-viewport="native"
-          className={classNames(styles.native, scrollClassName)}
+          className={scrollClassName}
           style={{
+            display: "flex",
+            flexDirection: "row",
+            alignItems: "stretch",
             height: "100%",
             maxHeight: maxHeight ?? "100%",
-            overflowX,
-            overflowY,
+            minHeight: 0,
             ...scrollStyle,
           }}
           {...nativeDivProps}
         >
           <div
-            ref={nativeContentRef}
-            className={className}
-            style={style}
-            {...elementProps}
+            ref={nativeViewportRef}
+            data-overlayscrollbars-viewport="native"
+            data-native-overflow-x={overflowX}
+            data-native-overflow-y={overflowY}
+            className={classNames(styles.native)}
+            style={{
+              flex: "auto",
+              width: "100%",
+              minWidth: 0,
+              minHeight: 0,
+            }}
           >
-            {children}
+            <div
+              ref={nativeContentRef}
+              className={className}
+              style={style}
+              {...elementProps}
+            >
+              {children}
+            </div>
           </div>
         </div>
       );

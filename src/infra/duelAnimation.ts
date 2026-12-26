@@ -36,7 +36,7 @@ export const duelAnimation = {
 export function duelDuration(duration: number) {
   const speed = Math.min(1, Math.max(0, settingStore.animation.speed));
   const base = duration * ((400 - speed * 300) / 190);
-  // 联机非回放态按前瞻队列压力弹性缩放；回放态 getLiveTimeScale 恒为 1.0。
+  // 正常联机对局（<= 5 个待播演出包）与回放态下 getLiveTimeScale 恒为 1.0；仅超长积压或终局栅栏时弹性缩放。
   return base / getLiveTimeScale();
 }
 

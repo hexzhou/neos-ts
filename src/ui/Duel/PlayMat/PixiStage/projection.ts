@@ -89,6 +89,7 @@ export interface CardPose3D {
   opacity: number;
   focusScale: number;
   focusOpacity: number;
+  focusFlash: number;
   focusActive: boolean;
 }
 
@@ -283,6 +284,61 @@ export function projectCardPose(
   };
 }
 
+export interface HitSurfaceCompensation {
+  /** 内层 .hitSurface 相对 .cardAnchor 局部坐标系的 X 补偿平移（px）。 */
+  hitTx: number;
+  /** 内层 .hitSurface 相对 .cardAnchor 局部坐标系的 Y 补偿平移（px）。 */
+  hitTy: number;
+  /** 内层 .hitSurface 的透视放大补偿倍率（对应 quad.center.k）。 */
+  hitScale: number;
+}
+
+/**
+ * 计算内层透明热区 `.hitSurface` 的 3D 透视补偿参数：
+ * - 外层 `.cardAnchor` 严格保持平面 `translate(tx, ty) rotateZ(rz) scale(height / 120)` 不变；
+ * - 将非零 Z 卡片（卡组顶卡 z=39~59、聚焦卡 z=55、攻击抬升卡 z=200）的透视屏幕偏移差
+ *   `(quad.center.dx - s*tx, quad.center.dy - s*ty)` 折算掉外层已有的 `--neos-adaptive-scale`、
+ *   `scale(height / 120)` 与 `rotateZ(rz)`，同透视放大倍率 `quad.center.k` 一并驱动 `.hitSurface`，
+ *   使 `.hitSurface` 的屏幕四角包围盒与 Canvas 投射出的卡面严格 1:1 重合。
+ */
+export function computeHitSurfaceCompensation(
+  pose: CardPose3D,
+  viewport: ViewportProjectionParams,
+  sequence = 0,
+  precomputedQuad?: ProjectedCardQuad,
+): HitSurfaceCompensation {
+  const quad =
+    precomputedQuad ?? projectCardPose(pose, viewport, sequence, 0.96);
+  const s = Math.max(0.01, viewport.scale);
+  const baseScale = Math.max(0, pose.height / MAT_METRICS.DECK_CARD_HEIGHT);
+  const denom = s * baseScale;
+  if (denom <= 1e-6) {
+    return { hitTx: 0, hitTy: 0, hitScale: 1 };
+  }
+
+  const cutOffsetX =
+    pose.deckCut > 0 && pose.deckCut < 1
+      ? deckShuffleX(pose.deckCut, sequence, pose.y, pose.height)
+      : 0;
+  const tx = pose.x + pose.hitX + cutOffsetX;
+  const ty = pose.y + pose.hitY;
+
+  const deltaScreenX = quad.center.dx - s * tx;
+  const deltaScreenY = quad.center.dy - s * ty;
+
+  const ux = deltaScreenX / denom;
+  const uy = deltaScreenY / denom;
+  const rzRad = pose.rz * DEG_TO_RAD;
+  const cosRz = Math.cos(rzRad);
+  const sinRz = Math.sin(rzRad);
+
+  return {
+    hitTx: ux * cosRz + uy * sinRz,
+    hitTy: -ux * sinRz + uy * cosRz,
+    hitScale: quad.center.k,
+  };
+}
+
 export interface StaticCardPoseCardLike {
   readonly code: number;
   readonly location: {
@@ -300,6 +356,73 @@ export interface StaticCardPoseContext {
   readonly isCoarsePointer: boolean;
   readonly extraStackIndex?: number;
   readonly deckReserved: boolean;
+}
+
+/** 己方静止手牌悬停或打开动作菜单时的平面微上浮与透视抬升量。 */
+export const HAND_HOVER_LIFT_Y = 9;
+export const HAND_HOVER_LIFT_Z = 10;
+
+/**
+ * 计算己方静止手牌悬停/打开动作菜单时的同源 3D 视觉位姿（供 Canvas 渲染与透明热区同步复用）。
+ */
+export function computeHoveredHandVisualPose(pose: CardPose3D): CardPose3D {
+  return {
+    ...pose,
+    y: pose.y - HAND_HOVER_LIFT_Y,
+    z: pose.z + HAND_HOVER_LIFT_Z,
+  };
+}
+
+/**
+ * 计算卡片发动效果期间（enter + hold + leave）的卡面强光泛白闪烁脉冲包络 [0..1]：
+ * 与原版 CSS `@keyframes focus`（0% -> 0, 50% -> 1, 100% -> 0, ease-in-out）严格等价。
+ */
+export function computeFocusFlashPulse(
+  elapsedMs: number,
+  durationMs: number,
+): number {
+  if (durationMs <= 0) return 0;
+  const u = Math.max(0, Math.min(1, elapsedMs / durationMs));
+  return 0.5 * (1 - Math.cos(2 * Math.PI * u));
+}
+
+/**
+ * 常规非重建态下同步同区域静止卡片的堆叠层级与手牌公开朝向：
+ * - 严格对齐原版 `Card/index.tsx:160-170`；
+ * - 绝不瞬移覆写 `MZONE / SZONE` 的 `ry / rz / height`，保留反转召唤与表示形式变更的 3D 动画起点。
+ */
+export function syncIdleRestingPoseInPlace(
+  targetPose: CardPose3D,
+  staticPose: CardPose3D,
+  params: {
+    readonly zone: number;
+    readonly sequence: number;
+    readonly isOverlay: boolean;
+    readonly stackIndex: number;
+    readonly deckReservedChanged: boolean;
+  },
+): boolean {
+  if (params.isOverlay) return false;
+  const { zone, sequence, stackIndex, deckReservedChanged } = params;
+  if (zone === DUEL_CARD_ZONE.GRAVE || zone === DUEL_CARD_ZONE.REMOVED) {
+    targetPose.zIndex = sequence;
+    return true;
+  }
+  if (zone === DUEL_CARD_ZONE.DECK || zone === DUEL_CARD_ZONE.EXTRA) {
+    targetPose.z = stackIndex;
+    targetPose.zIndex = stackIndex;
+    if (zone === DUEL_CARD_ZONE.DECK && deckReservedChanged) {
+      targetPose.ry = staticPose.ry;
+    }
+    return true;
+  }
+  if (zone === DUEL_CARD_ZONE.HAND) {
+    targetPose.ry = staticPose.ry;
+    targetPose.zIndex = staticPose.zIndex;
+    return true;
+  }
+  // MZONE / SZONE 等场上区域绝不在 syncCardStore 中直接覆写位姿，交由 callCardMove 缓动驱动。
+  return false;
 }
 
 /** 创建默认静止 3D 姿态（字段完整，避免隐藏类退化）。 */
@@ -320,6 +443,7 @@ export function createCardPose3D(partial?: Partial<CardPose3D>): CardPose3D {
     opacity: 1,
     focusScale: 1,
     focusOpacity: 0,
+    focusFlash: 0,
     focusActive: false,
     ...partial,
   };

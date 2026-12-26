@@ -17,8 +17,14 @@ import {
   type AnchorBucketCardLike,
   computeBoardZoneGeometries,
   computeEffectiveCardZ,
+  computeHitSurfaceCompensation,
+  computeHoveredHandVisualPose,
   computeStaticCardPose,
   createCardPose3D,
+  HAND_HOVER_LIFT_Y,
+  HAND_HOVER_LIFT_Z,
+  MAT_BOARD_BASE_HEIGHT,
+  MAT_BOARD_BASE_WIDTH,
   MAT_METRICS,
   projectCardPose,
   projectPlanePoint,
@@ -115,10 +121,12 @@ test("同源 3D 透视投影公式与 d = 1500*s、k = d/(d-Z) 严格一致", ()
   // 5 己怪 + 5 己魔 + 2 共享额外 + 5 敌怪 + 5 敌魔 + 双方各 5 外围格 = 32 格
   assert.equal(zones.length, 32);
   const myMzone2 = zones.find(
-    (z) => z.zone === DUEL_CARD_ZONE.MZONE && z.controller === 0 && z.sequence === 2,
+    (z) =>
+      z.zone === DUEL_CARD_ZONE.MZONE && z.controller === 0 && z.sequence === 2,
   );
   const opMzone2 = zones.find(
-    (z) => z.zone === DUEL_CARD_ZONE.MZONE && z.controller === 1 && z.sequence === 2,
+    (z) =>
+      z.zone === DUEL_CARD_ZONE.MZONE && z.controller === 1 && z.sequence === 2,
   );
   assert.ok(myMzone2 && opMzone2);
   assert.equal(myMzone2.x, 0);
@@ -418,4 +426,322 @@ test("渲染模式路由支持 ?renderer=dom|webgl、localStorage 覆写与无 W
     }),
     "dom",
   );
+});
+
+test("computeHitSurfaceCompensation 使内层 .hitSurface 屏幕包围盒与 Canvas 非零 Z 投射卡面严格重合", () => {
+  const viewport = { width: 1440, height: 900, scale: 0.78 };
+  const cx = viewport.width / 2;
+  const cy = viewport.height / 2;
+  const baseH = MAT_METRICS.DECK_CARD_HEIGHT;
+  const baseW = baseH * MAT_METRICS.CARD_RATIO;
+  // .hitSurface 具有 inset: 2%，未缩放局部半宽高为 0.48 * baseW / 0.48 * baseH
+  const halfHitW = baseW * 0.48;
+  const halfHitH = baseH * 0.48;
+
+  const scenarios = [
+    // 我方主卡组顶卡 z=39, rz=-30°
+    {
+      pose: createCardPose3D({
+        x: 400,
+        y: 340,
+        z: 39,
+        rz: -30,
+        ry: 180,
+        height: 120,
+      }),
+      sequence: 39,
+    },
+    // 对方主卡组顶卡 z=59, rz=150°
+    {
+      pose: createCardPose3D({
+        x: -400,
+        y: -340,
+        z: 59,
+        rz: 150,
+        ry: 180,
+        height: 120,
+      }),
+      sequence: 59,
+    },
+    // 除外区发动聚焦抬升卡 z=55, height=150
+    {
+      pose: createCardPose3D({
+        x: 380,
+        y: 25,
+        z: 55,
+        rz: 0,
+        ry: 0,
+        height: 150,
+      }),
+      sequence: 2,
+    },
+    // 攻击宣言飞跃抬升卡 z=200, 任意旋转角 rz=37°, 带受击偏移
+    {
+      pose: createCardPose3D({
+        x: 115,
+        y: -85,
+        z: 200,
+        subZ: 20,
+        hitX: 6,
+        hitY: -4,
+        rz: 37,
+        ry: 0,
+        height: 120,
+      }),
+      sequence: 1,
+    },
+  ];
+
+  for (const { pose, sequence } of scenarios) {
+    const quad = projectCardPose(pose, viewport, sequence, 0.96);
+    const comp = computeHitSurfaceCompensation(pose, viewport, sequence, quad);
+
+    // 模拟真实 DOM 变换链：.cardOrigin(scale(s)) -> .cardAnchor(translate(tx, ty) rotateZ(rz) scale(height/120)) -> .hitSurface(translate(hitTx, hitTy) scale(hitScale))
+    const outerScale = pose.height / baseH;
+    const rad = (pose.rz * Math.PI) / 180;
+    const cosR = Math.cos(rad);
+    const sinR = Math.sin(rad);
+    const tx = pose.x + pose.hitX;
+    const ty = pose.y + pose.hitY;
+
+    const projectDomHitCorner = (lx: number, ly: number) => {
+      // 1. .hitSurface: translate(hitTx, hitTy) scale(hitScale)
+      const hx = comp.hitTx + lx * comp.hitScale;
+      const hy = comp.hitTy + ly * comp.hitScale;
+      // 2. .cardAnchor: translate(tx, ty) rotateZ(rz) scale(outerScale)
+      const sx = hx * outerScale;
+      const sy = hy * outerScale;
+      const rx = sx * cosR - sy * sinR + tx;
+      const ry = sx * sinR + sy * cosR + ty;
+      // 3. .cardOrigin: center + scale(viewport.scale)
+      return {
+        x: cx + rx * viewport.scale,
+        y: cy + ry * viewport.scale,
+      };
+    };
+
+    const domCenter = projectDomHitCorner(0, 0);
+    assert.ok(Math.abs(domCenter.x - quad.center.u) < 1e-6);
+    assert.ok(Math.abs(domCenter.y - quad.center.v) < 1e-6);
+
+    const domCorners = [
+      projectDomHitCorner(-halfHitW, -halfHitH),
+      projectDomHitCorner(halfHitW, -halfHitH),
+      projectDomHitCorner(halfHitW, halfHitH),
+      projectDomHitCorner(-halfHitW, halfHitH),
+    ];
+    const domMinX = Math.min(...domCorners.map((p) => p.x));
+    const domMaxX = Math.max(...domCorners.map((p) => p.x));
+    const domMinY = Math.min(...domCorners.map((p) => p.y));
+    const domMaxY = Math.max(...domCorners.map((p) => p.y));
+
+    assert.ok(Math.abs(domMinX - quad.bounds.left) < 1e-5);
+    assert.ok(Math.abs(domMinY - quad.bounds.top) < 1e-5);
+    assert.ok(Math.abs(domMaxX - domMinX - quad.bounds.width) < 1e-5);
+    assert.ok(Math.abs(domMaxY - domMinY - quad.bounds.height) < 1e-5);
+  }
+});
+
+test("手牌悬停上浮、守备(-90°)、对方(180°)、斜放额外(+30°)与墓地 Dropdown 顶边锚点零偏差且不缩底振荡", () => {
+  const viewport = { width: 1440, height: 900, scale: 0.78 };
+  const cx = viewport.width / 2;
+  const cy = viewport.height / 2;
+  const baseH = MAT_METRICS.DECK_CARD_HEIGHT;
+  const baseW = baseH * MAT_METRICS.CARD_RATIO;
+  const halfHitW = baseW * 0.48;
+  const halfHitH = baseH * 0.48;
+
+  const ctx = {
+    isMe: (c: number) => c === 0,
+    handCount: 6,
+    isCoarsePointer: false,
+    extraStackIndex: 14,
+    deckReserved: false,
+  };
+
+  // 1. 己方新抽第 6 张边缘斜放手牌悬停上浮
+  const sixthHandBase = computeStaticCardPose(
+    {
+      code: 46986414,
+      location: {
+        controller: 0,
+        zone: DUEL_CARD_ZONE.HAND,
+        sequence: 5,
+        position: DUEL_CARD_POSITION.FACEUP_ATTACK,
+      },
+    },
+    ctx,
+  );
+  const sixthHandVisual = computeHoveredHandVisualPose(sixthHandBase);
+  assert.equal(sixthHandVisual.y, sixthHandBase.y - HAND_HOVER_LIFT_Y);
+  assert.equal(sixthHandVisual.z, sixthHandBase.z + HAND_HOVER_LIFT_Z);
+
+  const restQuad = projectCardPose(sixthHandBase, viewport, 5, 0.96);
+  const liftedQuad = projectCardPose(sixthHandVisual, viewport, 5, 0.96);
+  const liftedComp = computeHitSurfaceCompensation(
+    sixthHandBase,
+    viewport,
+    5,
+    liftedQuad,
+  );
+
+  const projectAnchorLocal = (
+    pose: ReturnType<typeof createCardPose3D>,
+    comp: ReturnType<typeof computeHitSurfaceCompensation>,
+    lx: number,
+    ly: number,
+  ) => {
+    const outerScale = pose.height / baseH;
+    const rad = (pose.rz * Math.PI) / 180;
+    const cosR = Math.cos(rad);
+    const sinR = Math.sin(rad);
+    const hx = comp.hitTx + lx * comp.hitScale;
+    const hy = comp.hitTy + ly * comp.hitScale;
+    const sx = hx * outerScale;
+    const sy = hy * outerScale;
+    return {
+      x: cx + (sx * cosR - sy * sinR + pose.x) * viewport.scale,
+      y: cy + (sx * sinR + sy * cosR + pose.y) * viewport.scale,
+    };
+  };
+
+  const liftedCorners = [
+    projectAnchorLocal(sixthHandBase, liftedComp, -halfHitW, -halfHitH),
+    projectAnchorLocal(sixthHandBase, liftedComp, halfHitW, -halfHitH),
+    projectAnchorLocal(sixthHandBase, liftedComp, halfHitW, halfHitH),
+    projectAnchorLocal(sixthHandBase, liftedComp, -halfHitW, halfHitH),
+  ];
+  const liftedLeft = Math.min(...liftedCorners.map((p) => p.x));
+  const liftedRight = Math.max(...liftedCorners.map((p) => p.x));
+  const liftedTop = Math.min(...liftedCorners.map((p) => p.y));
+
+  // Dropdown placement="top" 取 target.getBoundingClientRect() 的顶边水平中点 tc：
+  // 必须与上浮后 Canvas 视觉卡面水平中心及最高顶边严格一致
+  assert.ok(
+    Math.abs((liftedLeft + liftedRight) / 2 - liftedQuad.center.u) < 1e-5,
+  );
+  assert.ok(Math.abs(liftedTop - liftedQuad.bounds.top) < 1e-5);
+
+  // 验证底部 16px 伪元素透明护垫完整覆盖原静止卡底（杜绝鼠标在卡底边缘触发 mouseleave/mouseenter 振荡）
+  const padBottomLeft = projectAnchorLocal(
+    sixthHandBase,
+    liftedComp,
+    -halfHitW,
+    halfHitH + 16,
+  );
+  const padBottomRight = projectAnchorLocal(
+    sixthHandBase,
+    liftedComp,
+    halfHitW,
+    halfHitH + 16,
+  );
+  const restBottomY = restQuad.bounds.top + restQuad.bounds.height;
+  assert.ok(Math.min(padBottomLeft.y, padBottomRight.y) > restBottomY);
+
+  // 2. 守备表示怪兽(-90°)、对方怪兽(180°)、斜放额外卡组(+30°)、墓地(0°) 视觉顶边中心对齐校验
+  const pointingTargets = [
+    computeStaticCardPose(
+      {
+        code: 46986414,
+        location: {
+          controller: 0,
+          zone: DUEL_CARD_ZONE.MZONE,
+          sequence: 1,
+          position: DUEL_CARD_POSITION.FACEUP_DEFENSE,
+        },
+      },
+      ctx,
+    ),
+    computeStaticCardPose(
+      {
+        code: 46986414,
+        location: {
+          controller: 1,
+          zone: DUEL_CARD_ZONE.MZONE,
+          sequence: 3,
+          position: DUEL_CARD_POSITION.FACEUP_ATTACK,
+        },
+      },
+      ctx,
+    ),
+    computeStaticCardPose(
+      {
+        code: 46986414,
+        location: {
+          controller: 0,
+          zone: DUEL_CARD_ZONE.EXTRA,
+          sequence: 14,
+          position: DUEL_CARD_POSITION.FACEDOWN_DEFENSE,
+        },
+      },
+      ctx,
+    ),
+    computeStaticCardPose(
+      {
+        code: 46986414,
+        location: {
+          controller: 0,
+          zone: DUEL_CARD_ZONE.GRAVE,
+          sequence: 4,
+          position: DUEL_CARD_POSITION.FACEUP_ATTACK,
+        },
+      },
+      ctx,
+    ),
+  ];
+
+  for (const pose of pointingTargets) {
+    const quad = projectCardPose(pose, viewport, 0, 0.96);
+    const comp = computeHitSurfaceCompensation(pose, viewport, 0, quad);
+    const corners = [
+      projectAnchorLocal(pose, comp, -halfHitW, -halfHitH),
+      projectAnchorLocal(pose, comp, halfHitW, -halfHitH),
+      projectAnchorLocal(pose, comp, halfHitW, halfHitH),
+      projectAnchorLocal(pose, comp, -halfHitW, halfHitH),
+    ];
+    const minX = Math.min(...corners.map((p) => p.x));
+    const maxX = Math.max(...corners.map((p) => p.x));
+    const minY = Math.min(...corners.map((p) => p.y));
+    assert.ok(Math.abs((minX + maxX) / 2 - quad.center.u) < 1e-5);
+    assert.ok(Math.abs(minY - quad.bounds.top) < 1e-5);
+  }
+});
+
+test("SummonEffect 平面桥接圆心与 Z=0 棋盘格投影在桌面、矮横屏及竖屏手机偏移下 100% 重合", () => {
+  const viewports = [
+    { width: 1440, height: 900, scale: 0.92, boardOffsetY: 0 },
+    { width: 667, height: 375, scale: 0.48, boardOffsetY: 0 },
+    { width: 375, height: 667, scale: 0.44, boardOffsetY: -28 },
+  ];
+  const monsterZones = computeBoardZoneGeometries(0).filter(
+    (z) => z.zone === DUEL_CARD_ZONE.MZONE,
+  );
+  assert.equal(monsterZones.length, 12);
+
+  for (const vp of viewports) {
+    // 模拟 .flatCamera (居中 W x H) -> .flatPlane (flex:none, 640x620, transform: scale(s)) -> SummonEffect (left: 50% + x, top: 50% + y, 160x160, margin: -80)
+    const planeCenterX = vp.width / 2;
+    const planeCenterY = vp.height / 2 + vp.boardOffsetY;
+    assert.equal(MAT_BOARD_BASE_WIDTH, 640);
+    assert.equal(MAT_BOARD_BASE_HEIGHT, 620);
+
+    for (const mz of monsterZones) {
+      const proj = projectPlanePoint(mz.x, mz.y, 0, vp);
+      // Z=0 平面严格消除透视外扩因子（k === 1），使关系虚线箭头与光箭 100% 贴合真实边缘格
+      assert.equal(proj.k, 1);
+
+      const canvasScreenX = proj.u;
+      const canvasScreenY = proj.v + vp.boardOffsetY;
+
+      const localLeft = MAT_BOARD_BASE_WIDTH * 0.5 + mz.x - 80;
+      const localTop = MAT_BOARD_BASE_HEIGHT * 0.5 + mz.y - 80;
+      const localCenterDx = localLeft + 80 - MAT_BOARD_BASE_WIDTH * 0.5;
+      const localCenterDy = localTop + 80 - MAT_BOARD_BASE_HEIGHT * 0.5;
+      const summonScreenX = planeCenterX + localCenterDx * vp.scale;
+      const summonScreenY = planeCenterY + localCenterDy * vp.scale;
+
+      assert.ok(Math.abs(summonScreenX - canvasScreenX) < 1e-9);
+      assert.ok(Math.abs(summonScreenY - canvasScreenY) < 1e-9);
+    }
+  }
 });

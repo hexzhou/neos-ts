@@ -90,8 +90,14 @@ export default async (
   start: ygopro.StocGameMessage.MsgStart,
 ) => {
   const context = container.context;
-  // 下一局开局时才清理上一局，结算后等待服务器期间保留最终场地。
-  if (context.cardStore.inner.length) resetDuel();
+  const { finish: finishStartReset, hadAuthoritative } =
+    context.matStore.beginNextDuelStart();
+  try {
+    // 下一局开局时才清理上一局，结算后等待服务器期间保留最终场地。
+    if (context.cardStore.inner.length) resetDuel();
+  } finally {
+    finishStartReset();
+  }
   if (replayStore.isReplay) {
     replayStore.game += 1;
   }
@@ -134,6 +140,15 @@ export default async (
       : start.playerType;
   if (context.roomStore.mode === 2 && !replayStore.isReplay) {
     context.roomStore.startTagDuel(context.matStore.isMe(0) ? 0 : 1);
+  }
+  // 仅当未经过收包层登记本局权威席位时才兜底赋值，绝不覆盖收包层已同步推进的早到 MSG_TAG_SWAP。
+  if (!replayStore.isReplay && !hadAuthoritative) {
+    context.matStore.timeLimits.authoritativeSelfType =
+      context.matStore.selfType;
+    context.matStore.timeLimits.authoritativeTagSeats =
+      context.roomStore.mode === 2 && context.roomStore.tagSeats
+        ? [context.roomStore.tagSeats[0], context.roomStore.tagSeats[1]]
+        : undefined;
   }
   if (replayStore.isReplay) {
     const decks = replayStore.decks.filter(

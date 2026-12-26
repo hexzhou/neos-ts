@@ -18,6 +18,33 @@ import { ChainSetting, InitInfo, MatState } from "./types";
 const getWhom = (controller: number): "me" | "op" =>
   isMe(controller) ? "me" : "op";
 
+let preservingStartGeneration: number | null = null;
+
+/**
+ * 按 decodeGame.ts 与 start.ts 规范将 MSG_START 的原始 playerType 转换为权威 selfType：
+ * - 高半字节非零（含 0x10 观战者标志位）-> Observer (3)
+ * - 低半字节非零（1 后攻）-> SecondStrike (2)
+ * - 其余（0 先攻）-> FirstStrike (1)
+ */
+export function decodeStartSelfType(rawPlayerType: number): {
+  selfType: number;
+  observerSide: number;
+} {
+  if ((rawPlayerType & 0xf0) !== 0) {
+    return {
+      selfType: ygopro.StocGameMessage.MsgStart.PlayerType.Observer,
+      observerSide: rawPlayerType & 1,
+    };
+  }
+  return {
+    selfType:
+      (rawPlayerType & 0xf) !== 0
+        ? ygopro.StocGameMessage.MsgStart.PlayerType.SecondStrike
+        : ygopro.StocGameMessage.MsgStart.PlayerType.FirstStrike,
+    observerSide: 0,
+  };
+}
+
 /**
  * 根据自己的先后手判断是否是自己
  * 原本名字叫judgeSelf
@@ -70,6 +97,10 @@ const initialState: Omit<MatState, "reset" | "clearPhaseCommands"> = {
     receivedAt: 0,
     limit: 0,
     pendingAuthoritative: null,
+    authoritativeSelfType: ygopro.StocTypeChange.SelfType.UNKNOWN,
+    authoritativeTagSeats: undefined,
+    authoritativeGeneration: 0,
+    consumedGeneration: 0,
     // 时间限制
     me: -1,
     op: -1,
@@ -82,16 +113,45 @@ const initialState: Omit<MatState, "reset" | "clearPhaseCommands"> = {
       matStore.timeLimits.activePlayer = controller;
       matStore.timeLimits.receivedAt = Date.now();
     },
+    noteAuthoritativeStart: (selfType: number, tagSeats?: [number, number]) => {
+      const nextGen = matStore.timeLimits.authoritativeGeneration + 1;
+      matStore.timeLimits.authoritativeGeneration = nextGen;
+      matStore.timeLimits.authoritativeSelfType = selfType;
+      matStore.timeLimits.authoritativeTagSeats = tagSeats
+        ? [tagSeats[0], tagSeats[1]]
+        : undefined;
+      const pending = matStore.timeLimits.pendingAuthoritative;
+      if (pending && (pending.generation ?? 0) < nextGen) {
+        matStore.timeLimits.pendingAuthoritative = null;
+      }
+      return nextGen;
+    },
+    noteAuthoritativeTagSwap: (side: number) => {
+      const seats = matStore.timeLimits.authoritativeTagSeats;
+      if (seats && (side === 0 || side === 1)) {
+        seats[side] ^= 1;
+      }
+    },
+    resetAuthoritative: () => {
+      matStore.timeLimits.authoritativeSelfType =
+        ygopro.StocTypeChange.SelfType.UNKNOWN;
+      matStore.timeLimits.authoritativeTagSeats = undefined;
+      matStore.timeLimits.authoritativeGeneration = 0;
+      matStore.timeLimits.consumedGeneration = 0;
+      matStore.timeLimits.pendingAuthoritative = null;
+    },
     stageAuthoritative: (
       controller: number,
       leftTime: number,
       serverArrivedAt: number,
+      generation = matStore.timeLimits.authoritativeGeneration,
     ) => {
       const clamped = Math.max(0, leftTime);
       matStore.timeLimits.pendingAuthoritative = {
         player: controller,
         leftTime: clamped,
         serverArrivedAt,
+        generation,
       };
       matStore.timeLimits.limit = Math.max(matStore.timeLimits.limit, clamped);
     },
@@ -103,6 +163,13 @@ const initialState: Omit<MatState, "reset" | "clearPhaseCommands"> = {
     ) => {
       const pending = matStore.timeLimits.pendingAuthoritative;
       if (!pending) return false;
+      if (
+        pending.generation !== undefined &&
+        pending.generation > matStore.timeLimits.consumedGeneration
+      ) {
+        // 所属新局的 MSG_START 尚未完成异步初始化，继续暂挂直至新局开局就绪。
+        return false;
+      }
       matStore.timeLimits.pendingAuthoritative = null;
       const elapsedMs = Math.max(0, nowPerf - pending.serverArrivedAt);
       const elapsedSec = Math.floor(elapsedMs / 1000);
@@ -118,7 +185,17 @@ const initialState: Omit<MatState, "reset" | "clearPhaseCommands"> = {
       matStore.timeLimits.receivedAt = nowWall - remainderMs;
       return true;
     },
-    clearPendingAuthoritative: () => {
+    clearPendingAuthoritative: (force = false) => {
+      const pending = matStore.timeLimits.pendingAuthoritative;
+      if (!pending) return;
+      if (
+        !force &&
+        pending.generation !== undefined &&
+        pending.generation > matStore.timeLimits.consumedGeneration
+      ) {
+        // 异步队列清理旧局时保留已提前抵达的下一局首回合权威读秒。
+        return;
+      }
       matStore.timeLimits.pendingAuthoritative = null;
     },
   },
@@ -212,7 +289,42 @@ export class MatStore implements MatState, NeosStore {
     this.phase.enableM2 = false;
     this.phase.enableEp = false;
   }
+  /**
+   * 标记正在消费新一局 MSG_START，使局间 resetDuel 保留属于新局世代的旁路权威读秒，
+   * 并返回进入前收包层是否已提前登记过本局权威席位。
+   */
+  beginNextDuelStart(): { finish: () => void; hadAuthoritative: boolean } {
+    const nextConsumed = this.timeLimits.consumedGeneration + 1;
+    const hadAuthoritative =
+      this.timeLimits.authoritativeGeneration >= nextConsumed;
+    if (!hadAuthoritative) {
+      this.timeLimits.authoritativeGeneration = nextConsumed;
+    }
+    this.timeLimits.consumedGeneration = nextConsumed;
+    preservingStartGeneration = nextConsumed;
+    return {
+      hadAuthoritative,
+      finish: () => {
+        if (preservingStartGeneration === nextConsumed) {
+          preservingStartGeneration = null;
+        }
+      },
+    };
+  }
   reset(): void {
+    const targetGen = preservingStartGeneration;
+    const preservedAuthGen = this.timeLimits.authoritativeGeneration;
+    const preservedConsumedGen = this.timeLimits.consumedGeneration;
+    const preservedAuthSelfType = this.timeLimits.authoritativeSelfType;
+    const preservedAuthTagSeats = this.timeLimits.authoritativeTagSeats;
+    const currentPending = this.timeLimits.pendingAuthoritative;
+    const preservedPending =
+      targetGen !== null &&
+      currentPending !== null &&
+      (currentPending.generation ?? 0) >= targetGen
+        ? currentPending
+        : null;
+
     this.clearAttack();
     this.activeActions.reset();
     this.chains = [];
@@ -223,8 +335,22 @@ export class MatStore implements MatState, NeosStore {
     this.timeLimits.op = -1;
     this.timeLimits.activePlayer = null;
     this.timeLimits.receivedAt = 0;
-    this.timeLimits.limit = 0;
-    this.timeLimits.pendingAuthoritative = null;
+    this.timeLimits.limit = preservedPending
+      ? Math.max(0, preservedPending.leftTime)
+      : 0;
+    this.timeLimits.pendingAuthoritative = preservedPending;
+    if (targetGen !== null) {
+      this.timeLimits.authoritativeGeneration = preservedAuthGen;
+      this.timeLimits.consumedGeneration = preservedConsumedGen;
+      this.timeLimits.authoritativeSelfType = preservedAuthSelfType;
+      this.timeLimits.authoritativeTagSeats = preservedAuthTagSeats;
+    } else {
+      this.timeLimits.authoritativeGeneration = 0;
+      this.timeLimits.consumedGeneration = 0;
+      this.timeLimits.authoritativeSelfType =
+        ygopro.StocTypeChange.SelfType.UNKNOWN;
+      this.timeLimits.authoritativeTagSeats = undefined;
+    }
     this.initInfo.me = defaultInitInfo;
     this.initInfo.op = defaultInitInfo;
     this.observerSide = 0;

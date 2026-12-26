@@ -6,8 +6,7 @@
  *
  * */
 
-import initSqlJs, { type SqlJsStatic } from "sql.js";
-import sqlWasmUrl from "sql.js/dist/sql-wasm.wasm?url";
+import type { SqlJsStatic } from "sql.js";
 
 import { isSuperReleaseCard } from "@/api";
 import type { CardMeta } from "@/api/cards";
@@ -64,7 +63,8 @@ export interface sqliteResult {
 }
 
 /** 仅在无 Worker 的回退环境（如 Node 单测）中使用的本地 SQLite 加载状态 */
-let sqlPromise: ReturnType<typeof initSqlJs> | undefined;
+let sqlPromise: Promise<SqlJsStatic> | undefined;
+let sqlWasmUrlPromise: Promise<string> | undefined;
 let sqlWasm: ArrayBuffer | undefined;
 let sqlFailure: ValidationDeferredError | undefined;
 let sqlProgress = 0;
@@ -75,6 +75,8 @@ let activeInitAbort: AbortController | undefined;
 
 /** 主线程常驻的紧凑二进制列式卡库视图（约 6 MiB 纯 ArrayBuffer，0 个常驻卡片 JS 对象） */
 let coreView: CoreColumnarView | undefined;
+/** 当前主线程已挂载列式视图对应的卡库语种 */
+let activeCoreLocale: string | undefined;
 /** 标记常驻 cardDb.worker.ts 是否已挂载完整 FullColumnarView */
 let workerReady = false;
 /** 仅在无 Worker 的主线程回退模式下保留原始回放资源，浏览器 Worker 模式下始终为 undefined */
@@ -98,12 +100,28 @@ export function getCardDatabaseStats(): ColumnarMemoryStats | undefined {
   return coreView?.getStats();
 }
 
+/**
+ * 克隆当前主线程常驻 CoreColumnarView 的紧凑二进制切片（约 6 MiB），
+ * 供本地 .yrp 回放在无 IndexedDB / 隐私受限环境下完成零 SQLite 内存兜底。
+ */
+export function getCoreColumnarBuffer(): ArrayBuffer | undefined {
+  return coreView?.cloneCoreBuffer();
+}
+
 export function getReplaySqlResources() {
   if (!coreView) throw new Error("卡片数据库尚未加载完成");
   if (fallbackReplayResources) return fallbackReplayResources;
   // 浏览器零 SQLite 模式下主线程不再常驻 15+ MiB 原始 .cdb 与 sql.js WASM；
-  // 返回 0 字节占位资源，由 replayYrp.worker.ts 内的 localReplayEngine 按需直读 IndexedDB 列式缓存。
+  // 默认由 replayYrp.worker.ts 按当前会话语种直读 IndexedDB 列式缓存，
+  // 若运行环境缺失 IndexedDB，则直接附带主线程 CoreColumnarView 二进制副本兜底。
+  const locale = activeCoreLocale ?? getCardResourceLocale();
+  const columnarBuffer =
+    typeof globalThis.indexedDB === "undefined"
+      ? coreView.cloneCoreBuffer()
+      : undefined;
   return {
+    locale,
+    ...(columnarBuffer ? { columnarBuffer } : {}),
     sqlWasm: new ArrayBuffer(0),
     databases: {
       release: new ArrayBuffer(0),
@@ -134,6 +152,19 @@ function reportSqlProgress(value: number) {
   for (const listener of sqlListeners) listener(value);
 }
 
+/** 按需动态获取 sql-wasm.wasm 资源地址，彻底避免首屏静态预加载 sql.js */
+function loadSqlWasmUrl(): Promise<string> {
+  sqlWasmUrlPromise ??= import("sql.js/dist/sql-wasm.wasm?url")
+    .then((mod) =>
+      typeof mod === "string" ? mod : (mod as { default: string }).default,
+    )
+    .catch((error) => {
+      sqlWasmUrlPromise = undefined;
+      throw error;
+    });
+  return sqlWasmUrlPromise;
+}
+
 // 多个初始化共用 WASM 加载（仅用于无 Worker 回退路径），失败时清除缓存，让重新加载资源能够再次请求。
 function loadSqlFallback(onProgress?: (progress: number) => void) {
   if (sqlFailure) return Promise.reject(sqlFailure);
@@ -142,21 +173,27 @@ function loadSqlFallback(onProgress?: (progress: number) => void) {
     if (!sqlWasm) sqlListeners.add(onProgress);
   }
   if (!sqlPromise) {
-    sqlPromise = pfetch(sqlWasmUrl, {
-      progressCallback: (value) => reportSqlProgress(value * 0.95),
-    })
-      .then((response) => response.arrayBuffer())
-      .then(async (wasmBinary) => {
-        if (
-          typeof WebAssembly?.validate === "function" &&
-          !WebAssembly.validate(wasmBinary)
-        )
-          throw new Error("数据库引擎文件不完整，请重试");
-        const SQL = await initSqlJs({ wasmBinary });
-        sqlWasm = wasmBinary;
-        reportSqlProgress(1);
-        return SQL;
-      })
+    sqlPromise = Promise.all([
+      loadSqlWasmUrl(),
+      import("sql.js").then((mod) => mod.default ?? mod),
+    ])
+      .then(([rawWasmUrl, initSqlJs]) =>
+        pfetch(rawWasmUrl, {
+          progressCallback: (value) => reportSqlProgress(value * 0.95),
+        })
+          .then((response) => response.arrayBuffer())
+          .then(async (wasmBinary) => {
+            if (
+              typeof WebAssembly?.validate === "function" &&
+              !WebAssembly.validate(wasmBinary)
+            )
+              throw new Error("数据库引擎文件不完整，请重试");
+            const SQL = await initSqlJs({ wasmBinary });
+            sqlWasm = wasmBinary;
+            reportSqlProgress(1);
+            return SQL;
+          }),
+      )
       .catch((error) => {
         sqlProgress = 0;
         sqlWasm = undefined;
@@ -198,9 +235,10 @@ function checkSqliteHeader(bytes: ArrayBuffer) {
     throw new Error("卡片数据库格式无效，请重试");
 }
 
-function resolveAbsoluteWasmUrl(): string {
+async function resolveAbsoluteWasmUrl(): Promise<string> {
+  const rawWasmUrl = await loadSqlWasmUrl();
   const base = globalThis.location?.href;
-  return base ? new URL(sqlWasmUrl, base).href : sqlWasmUrl;
+  return base ? new URL(rawWasmUrl, base).href : rawWasmUrl;
 }
 
 export default function <T extends sqliteCmd>(
@@ -237,7 +275,6 @@ async function initializeWithWorker(
     if (loading && generation === initGeneration)
       info.progressCallback?.(value);
   });
-  const wasmUrl = resolveAbsoluteWasmUrl();
   const progressListener = (value: number) => progress("sql", value);
   cardDbWorkerClient.clearProgressListeners();
   cardDbWorkerClient.addProgressListener(progressListener);
@@ -273,6 +310,7 @@ async function initializeWithWorker(
         await cardDbWorkerClient.resetSqlError();
       }
       try {
+        const wasmUrl = await resolveAbsoluteWasmUrl();
         await cardDbWorkerClient.validate(bytes, source, wasmUrl);
       } finally {
         if (isBackgroundRefresh) {
@@ -331,6 +369,7 @@ async function initializeWithWorker(
       progress("sql", 1);
       coreBuffer = cachedResult.coreBuffer;
     } else {
+      const wasmUrl = await resolveAbsoluteWasmUrl();
       const compiled = await cardDbWorkerClient.compile({
         locale,
         releaseUrl: releaseDbUrl,
@@ -350,6 +389,7 @@ async function initializeWithWorker(
 
     // 主线程只映射 ~6 MiB CoreColumnarSlice，彻底不持有 sql.js WASM 与原始 .cdb 引用
     coreView = new CoreColumnarView(coreBuffer);
+    activeCoreLocale = locale;
     workerReady = true;
     fallbackReplayResources = undefined;
   } catch (error) {
@@ -369,6 +409,7 @@ async function initializeWithWorker(
 async function initializeFallback(
   info: InitInfo,
   generation: number,
+  locale: string,
   releaseDbUrl: string,
   preReleaseDbUrl: string,
   controller: AbortController,
@@ -410,6 +451,7 @@ async function initializeFallback(
     // 立即编译为列式快照并释放两个 SQL.Database 实例
     const fullBuffer = compileCardColumnarBlob(SQL, { release, preRelease });
     coreView = new FullColumnarView(fullBuffer);
+    activeCoreLocale = locale;
     workerReady = false;
     fallbackReplayResources = sqlWasm
       ? { sqlWasm, databases: { release, preRelease } }
@@ -447,6 +489,7 @@ async function initializeDatabases(info: InitInfo, generation: number) {
       await initializeFallback(
         info,
         generation,
+        locale,
         releaseDbUrl,
         preReleaseDbUrl,
         controller,

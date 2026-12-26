@@ -4,13 +4,16 @@
  * 所有长连接/Websocket相关的逻辑都应该收敛在这里。
  *
  * */
+import { roomSeatsBySide } from "@/api/ocgcore/duelSeats";
 import { adaptStoc } from "@/api/ocgcore/ocgAdapter/adapter";
 import { YgoProPacket } from "@/api/ocgcore/ocgAdapter/packet";
 import {
   CTOS_RESPONSE,
   CTOS_UPDATE_DECK,
   MSG_NEW_TURN,
+  MSG_RELOAD_FIELD,
   MSG_START,
+  MSG_TAG_SWAP,
   MSG_WIN,
   STOC_CHAT,
   STOC_DUEL_END,
@@ -24,16 +27,15 @@ import {
   attachLookahead,
   defaultNow,
   detachLookahead,
-  isChatPacket,
   isTimeLimitPacket,
   type PacketLookaheadQueue,
 } from "@/infra/packetLookahead";
 import type { SocketState } from "@/infra/stream";
 import handleTimeLimit from "@/service/duel/timeLimit";
 import { type DuelResume, LiveFrame } from "@/service/duelResume";
-import handleChat from "@/service/room/chat";
 import { SpectatorHistory } from "@/service/spectatorHistory";
 import {
+  decodeStartSelfType,
   matStore,
   replayStore,
   resetDuel,
@@ -99,6 +101,9 @@ export function initSocket(initInfo: {
   const { ip, player, passWd, customOnConnected } = initInfo;
   const { duel, resume } = initInfo;
   const history = initInfo.spectate ? new SpectatorHistory() : undefined;
+  if (!resume && !replayStore.isReplay) {
+    matStore.timeLimits.resetAuthoritative();
+  }
   let lookahead: PacketLookaheadQueue | undefined;
   const conn = new WebSocketStream(
     ip,
@@ -131,30 +136,75 @@ export function initSocket(initInfo: {
         ? [...duel.pendingChats, ...frame.display]
         : packets;
       const container = currentUIContainer();
-      const canBypass =
-        !restoring && !replayStore.isReplay && container?.conn === conn;
+      const isActiveLiveConn =
+        !replayStore.isReplay && container?.conn === conn;
 
       const display: YgoProPacket[] = [];
-      const bypassChats: YgoProPacket[] = [];
-      const bypassTimeLimits: YgoProPacket[] = [];
+      const bypassTimeLimits: {
+        packet: YgoProPacket;
+        generation: number;
+      }[] = [];
+      let passedReloadDisplay = !restoring;
       for (const packet of rawDisplay) {
-        if (canBypass && isChatPacket(packet)) {
-          bypassChats.push(packet);
-          continue;
-        }
-        if (canBypass && isTimeLimitPacket(packet)) {
-          bypassTimeLimits.push(packet);
+        if (
+          passedReloadDisplay &&
+          isActiveLiveConn &&
+          isTimeLimitPacket(packet)
+        ) {
           continue;
         }
         if (packet.proto === STOC_CHAT) duel.pendingChats.add(packet);
         display.push(packet);
+        if (
+          !passedReloadDisplay &&
+          packet.proto === STOC_GAME_MSG &&
+          packet.exData[0] === MSG_RELOAD_FIELD
+        ) {
+          passedReloadDisplay = true;
+        }
       }
 
+      let passedReloadRecord = !restoring;
       for (const [index, packet] of (frame?.recording ?? packets).entries()) {
         const partners = frame?.partners[index];
         if (partners && !replayStore.isReplay)
           replayStore.restoreTagPartners(partners);
+        const canBypassNow = passedReloadRecord && isActiveLiveConn;
+        if (canBypassNow && container && isTimeLimitPacket(packet)) {
+          bypassTimeLimits.push({
+            packet,
+            generation:
+              container.context.matStore.timeLimits.authoritativeGeneration,
+          });
+          continue;
+        }
         if (packet.proto === STOC_GAME_MSG) {
+          if (!passedReloadRecord && packet.exData[0] === MSG_RELOAD_FIELD) {
+            passedReloadRecord = true;
+            if (isActiveLiveConn && container) {
+              const room = container.context.roomStore;
+              const mat = container.context.matStore;
+              if (mat.selfType) {
+                mat.timeLimits.authoritativeSelfType = mat.selfType;
+              }
+              const restoredPartners = resume?.tagPartners;
+              if (
+                room.mode === 2 &&
+                restoredPartners &&
+                room.localSeat !== undefined
+              ) {
+                const [first, second] = roomSeatsBySide(
+                  room.localSeat,
+                  mat.isMe(0) ? 0 : 1,
+                  2,
+                );
+                mat.timeLimits.authoritativeTagSeats = [
+                  first[Number(restoredPartners[0])],
+                  second[Number(restoredPartners[1])],
+                ];
+              }
+            }
+          }
           if (packet.exData[0] === MSG_START) {
             duel.game = "playing";
             duel.terminalPacket = undefined;
@@ -164,6 +214,39 @@ export function initSocket(initInfo: {
             duel.background = false;
             duel.returnedAt = undefined;
             duel.interrupted = false;
+            // 新局开局前的同帧旧读秒包全部作废，并同步推进权威席位与开局世代。
+            bypassTimeLimits.length = 0;
+            if (canBypassNow && container && packet.exData.length > 1) {
+              const { selfType } = decodeStartSelfType(packet.exData[1]);
+              const room = container.context.roomStore;
+              let tagSeats: [number, number] | undefined;
+              if (
+                room.mode === 2 &&
+                (selfType === 1 || selfType === 2) &&
+                room.localSeat !== undefined
+              ) {
+                const [first, second] = roomSeatsBySide(
+                  room.localSeat,
+                  selfType === 1 ? 0 : 1,
+                  2,
+                );
+                tagSeats = [first[0], second[1]];
+              }
+              container.context.matStore.timeLimits.noteAuthoritativeStart(
+                selfType,
+                tagSeats,
+              );
+            }
+          }
+          if (
+            packet.exData[0] === MSG_TAG_SWAP &&
+            canBypassNow &&
+            container &&
+            packet.exData.length > 1
+          ) {
+            container.context.matStore.timeLimits.noteAuthoritativeTagSwap(
+              packet.exData[1],
+            );
           }
           if (packet.exData[0] === MSG_NEW_TURN) duel.turns.push(packet);
           // A surrender request may be declined. Only a server result ends play.
@@ -174,15 +257,16 @@ export function initSocket(initInfo: {
           duel.game = "finished";
           duel.terminalPacket = packet;
           if (hasWinner) duel.winner = packet.exData[1];
+          bypassTimeLimits.length = 0;
           // A result can arrive while the consumer awaits a player response.
           // Cancel that dialog without sending, then drain the queue in order.
-          if (
-            currentUIContainer()?.conn === conn &&
-            [1, 2].includes(matStore.selfType) &&
-            !replayStore.isReplay
-          ) {
-            matStore.timeLimits.clearPendingAuthoritative();
-            resetDuelDialogs("result");
+          if (currentUIContainer()?.conn === conn && !replayStore.isReplay) {
+            const effectiveSelfType =
+              matStore.timeLimits.authoritativeSelfType || matStore.selfType;
+            matStore.timeLimits.clearPendingAuthoritative(true);
+            if ([1, 2].includes(effectiveSelfType)) {
+              resetDuelDialogs("result");
+            }
           }
         }
         if (!replayStore.isReplay) replayStore.record(packet);
@@ -194,20 +278,29 @@ export function initSocket(initInfo: {
         lookahead?.enqueue(display, arrivedAt);
       }
 
-      if (canBypass && container) {
-        for (const packet of bypassChats) {
-          const message = adaptStoc(packet);
-          if (message.msg === "stoc_chat") handleChat(container, message);
-        }
-        for (const packet of bypassTimeLimits) {
-          const message = adaptStoc(packet);
-          if (message.msg === "stoc_time_limit") {
-            handleTimeLimit(container, message.stoc_time_limit, {
-              deferClock: lookahead?.hasWorkAhead() ?? false,
-              serverArrivedAt: arrivedAt,
-            });
+      if (isActiveLiveConn && container && bypassTimeLimits.length > 0) {
+        // 延迟至当前同步事件循环末尾微任务执行：既保持 0ms 绕过决斗动画队列的旁路快车道，
+        // 又确保同一同步宏任务内紧随 onmessage 到达的 onclose/onerror 先落定关闭态，绝不向已关闭连接误发确认。
+        queueMicrotask(() => {
+          if (
+            conn.isClosed() ||
+            conn.cancelled ||
+            replayStore.isReplay ||
+            currentUIContainer()?.conn !== conn
+          ) {
+            return;
           }
-        }
+          for (const { packet, generation } of bypassTimeLimits) {
+            const message = adaptStoc(packet);
+            if (message.msg === "stoc_time_limit") {
+              handleTimeLimit(container, message.stoc_time_limit, {
+                deferClock: lookahead?.shouldDeferClock() ?? false,
+                serverArrivedAt: arrivedAt,
+                generation,
+              });
+            }
+          }
+        });
       }
 
       if (!display.length && !frame) return;
@@ -253,7 +346,7 @@ export function sendSocketData(
       failLive(state === "closed" ? "ws_closed" : "ws_error", conn);
       replayStore.archive();
       resetDuelDialogs(true);
-      matStore.timeLimits.clearPendingAuthoritative();
+      matStore.timeLimits.clearPendingAuthoritative(true);
       matStore.stopClock();
       connectionStore.set(
         state === "closed" ? "disconnected" : "error",
@@ -278,7 +371,7 @@ export function sendSocketData(
     )
       live.duel.deck = payload.slice();
     if (payload[2] === CTOS_RESPONSE && owner === duelPromptVersion) {
-      matStore.timeLimits.clearPendingAuthoritative();
+      matStore.timeLimits.clearPendingAuthoritative(true);
       matStore.stopClock();
       if (owner === duelPromptVersion) matStore.clearPhaseCommands();
     }
@@ -296,6 +389,9 @@ export function sendSocketData(
 }
 
 export function closeSocket(conn: WebSocketStream) {
+  if (currentUIContainer()?.conn === conn) {
+    matStore.timeLimits.clearPendingAuthoritative(true);
+  }
   detachLookahead(conn);
   conn.close();
 }

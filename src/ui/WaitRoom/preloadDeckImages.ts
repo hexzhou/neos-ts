@@ -20,6 +20,9 @@ export function preloadDeckImages(
       if (!url || seen.has(url)) continue;
       seen.add(url);
       const image = new Image();
+      if (!/^(?:blob|data):/i.test(url)) {
+        image.crossOrigin = "anonymous";
+      }
       pending.add(image);
       image.fetchPriority = "low";
       image.onload = image.onerror = () => {

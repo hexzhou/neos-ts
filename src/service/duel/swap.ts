@@ -42,20 +42,26 @@ export default async (
     card2.meta = fetchCard(code2);
   }
 
-  card1.location = location2;
-  card2.location = location1;
+  card1.location = new ygopro.CardLocation(location2);
+  card2.location = new ygopro.CardLocation(location1);
 
   for (const overlay of card1Overlays) {
-    overlay.location.controller = location2.controller;
-    overlay.location.zone = location2.zone;
-    overlay.location.sequence = location2.sequence;
-    overlay.location.position = location2.position;
+    overlay.location = new ygopro.CardLocation({
+      ...overlay.location,
+      controller: location2.controller,
+      zone: location2.zone,
+      sequence: location2.sequence,
+      position: location2.position,
+    });
   }
   for (const overlay of card2Overlays) {
-    overlay.location.controller = location1.controller;
-    overlay.location.zone = location1.zone;
-    overlay.location.sequence = location1.sequence;
-    overlay.location.position = location1.position;
+    overlay.location = new ygopro.CardLocation({
+      ...overlay.location,
+      controller: location1.controller,
+      zone: location1.zone,
+      sequence: location1.sequence,
+      position: location1.position,
+    });
   }
 
   await Promise.all(

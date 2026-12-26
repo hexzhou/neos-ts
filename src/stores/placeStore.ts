@@ -47,6 +47,10 @@ const PLACE_ZONE_SIZES = [
 
 const PLACE_SIDES = ["me", "op"] as const;
 
+const PLACE_ZONE_ORDER: Readonly<Record<number, number>> = Object.fromEntries(
+  PLACE_ZONE_SIZES.map(([zone], index) => [zone, index]),
+);
+
 const genPlaces = (n: number): BlockState[] =>
   Array.from({ length: n }).map(() => ({
     interactivity: undefined,
@@ -134,7 +138,7 @@ export class PlaceStore implements NeosStore {
   ): BlockState | undefined {
     return this.inner[location.zone]?.[
       context.matStore.isMe(location.controller) ? "me" : "op"
-    ][location.sequence];
+    ]?.[location.sequence];
   }
   clearAllInteractivity() {
     for (const who of PLACE_SIDES) {
@@ -174,6 +178,16 @@ export class PlaceStore implements NeosStore {
           disabled: block.disabled,
           chainIndex: [...block.chainIndex],
         });
+      }
+      if (result.length > 1) {
+        // 保持与全量扫描严格一致的区域/阵营/序号确定性顺序，杜绝因槽位写入顺序不同造成快照漂移。
+        result.sort(
+          (a, b) =>
+            (PLACE_ZONE_ORDER[a.zone] ?? a.zone) -
+              (PLACE_ZONE_ORDER[b.zone] ?? b.zone) ||
+            (a.side === b.side ? 0 : a.side === "me" ? -1 : 1) ||
+            a.sequence - b.sequence,
+        );
       }
       return result;
     }
@@ -247,13 +261,14 @@ export function attachPlaceStoreDirtyTracking(store: PlaceStore): () => void {
   target.dirtyState.fullScan = false;
   target.dirtyState.slots.clear();
   return subscribe(
-    store.inner,
+    store,
     (ops) => {
       for (let i = 0; i < ops.length; i++) {
         const path = ops[i][1];
-        if (path.length >= 3) {
+        if (path[0] !== "inner") continue;
+        if (path.length >= 4) {
           target.dirtyState.slots.add(
-            `${String(path[0])}:${String(path[1])}:${String(path[2])}`,
+            `${String(path[1])}:${String(path[2])}:${String(path[3])}`,
           );
         } else {
           target.dirtyState.fullScan = true;

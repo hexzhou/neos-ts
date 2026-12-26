@@ -1,5 +1,9 @@
 import type { ygopro } from "@/api";
 import type { CardType } from "@/stores";
+import {
+  advanceSpectatorResult as defaultAdvanceSpectatorResult,
+  displayEndModal as defaultDisplayEndModal,
+} from "@/stores/endModalStore";
 
 export interface CardMoveOptions {
   immediate?: boolean;
@@ -73,6 +77,50 @@ export interface DuelAgentBridgeHandlers {
 /** 当前已挂载到牌面的卡片 UUID 集合，供协议层与卡片演出层共享。 */
 export const mountedCards = new Set<string>();
 
+let duelStageMounted = false;
+let duelStageMountedAt = 0;
+const duelStageWaiters = new Set<() => void>();
+
+/** 由决斗盘舞台组件在挂载/卸载时同步标记就绪状态，防止路由懒加载期间本地录像提前空跑。 */
+export function notifyDuelStageMounted(mounted: boolean): void {
+  duelStageMounted = mounted;
+  duelStageMountedAt = mounted ? Date.now() : 0;
+  if (mounted && duelStageWaiters.size > 0) {
+    const waiters = [...duelStageWaiters];
+    duelStageWaiters.clear();
+    for (const wake of waiters) wake();
+  }
+}
+
+/** 读取决斗盘舞台最近一次完成挂载的时间戳（未挂载时返回 0）。 */
+export function getDuelStageMountedAt(): number {
+  return duelStageMounted ? duelStageMountedAt : 0;
+}
+
+/** 等待决斗盘舞台挂载就绪（无 DOM 环境或已挂载时同步直通，带超时与取消保护）。 */
+export function waitForDuelStageMounted(
+  isCancelled: () => boolean = () => false,
+  timeoutMs = 600,
+): Promise<void> {
+  if (
+    duelStageMounted ||
+    isCancelled() ||
+    typeof document === "undefined" ||
+    timeoutMs <= 0
+  ) {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      duelStageWaiters.delete(finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    duelStageWaiters.add(finish);
+  });
+}
+
 const defaultHandlers: DuelPresentationHandlers = {
   callCardMove: () => Promise.resolve(),
   callCardFocus: () => Promise.resolve(),
@@ -85,8 +133,8 @@ const defaultHandlers: DuelPresentationHandlers = {
   callSetCardShuffle: () => Promise.resolve(),
   callCardAttack: () => Promise.resolve(),
   callCardHit: () => Promise.resolve(),
-  advanceSpectatorResult: () => undefined,
-  displayEndModal: () => Promise.resolve(),
+  advanceSpectatorResult: defaultAdvanceSpectatorResult,
+  displayEndModal: defaultDisplayEndModal,
 };
 
 const handlers: DuelPresentationHandlers = { ...defaultHandlers };

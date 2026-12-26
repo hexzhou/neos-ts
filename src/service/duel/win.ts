@@ -14,6 +14,7 @@ export default async (container: Container, win: MsgWin) => {
   liveProgress(container.conn, "game_ended");
   context.matStore.deckReserved = false;
   context.matStore.chainCards = [];
+  context.matStore.timeLimits.clearPendingAuthoritative();
   context.matStore.stopClock();
   const { win_player, reason } = win;
 

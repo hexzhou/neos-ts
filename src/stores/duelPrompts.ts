@@ -100,8 +100,9 @@ export function openCounters(
   };
 }
 
-interface DeclarationSource<T> {
+export interface DeclarationSource<T> {
   search(text: string, namesOnly: boolean): T[];
+  searchAsync?(text: string, namesOnly: boolean): Promise<T[]>;
   find(code: number): T;
   legal(card: T): boolean;
 }
@@ -135,6 +136,13 @@ export function openDeclaration<T extends { id: number }>(
     request.edited("human");
     return true;
   }
+  const searchAsync = source.searchAsync
+    ? async (text: string, namesOnly = false): Promise<T[]> => {
+        if (!request.current()) return [];
+        const items = await source.searchAsync!(text, namesOnly);
+        return request.current() ? items.filter(allowed) : [];
+      }
+    : undefined;
   return {
     ...request,
     state,
@@ -144,6 +152,7 @@ export function openDeclaration<T extends { id: number }>(
         ? source.search(text, namesOnly).filter(allowed)
         : [];
     },
+    searchAsync,
     lookup(code: number) {
       return request.current() && valid(code) ? [source.find(code)] : [];
     },

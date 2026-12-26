@@ -9,7 +9,11 @@
 }
 
 .flatCamera {
-  // 拔除 3D 透视与 preserve-3d 合成层，仅作为居中定位桥接壳承载 FieldControls 与 SummonEffect。
+  // 拔除 3D 透视与 preserve-3d 合成层，仅作为居中定位桥接壳承载 FieldControls、ZoneCounts 与 SummonEffect。
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   perspective: none !important;
   transform-style: flat !important;
   pointer-events: none;
@@ -17,12 +21,35 @@
 }
 
 .flatPlane {
+  flex: none;
   transform-style: flat !important;
+  transform-origin: center center;
   transform: scale(var(--neos-adaptive-scale)) !important;
   width: 640px !important;
-  height: 620px;
+  height: 620px !important;
   position: relative;
   pointer-events: none;
+
+  // 场地图视觉已由底层 Pixi Canvas 高清渐变遮罩绘制，此处仅保留零重影零合成层语义探测节点。
+  > img[data-testid="duel-field-artwork"] {
+    opacity: 0 !important;
+    mask-image: none !important;
+    -webkit-mask-image: none !important;
+    transform: none !important;
+    pointer-events: none !important;
+  }
+
+  // 召唤冲击波法阵在平面桥接层内去除 3D Z 偏移，保证桌面与竖屏手机模式下圆心与怪兽格 100% 重合且位于画布上方。
+  [data-testid="duel-summon-effect"] {
+    transform: none;
+  }
+
+  // 恢复平面层内阶段切换与连锁开关按钮的点击/触控命中，其余空白区保持透传不遮挡卡牌锚点。
+  button,
+  [data-testid="duel-phase-select"],
+  [data-testid="duel-chain-setting"] {
+    pointer-events: auto;
+  }
 }
 
 .anchorRoot {
@@ -77,7 +104,8 @@
   );
   top: calc(var(--deck-card-height, 120px) * -0.5);
   background: transparent;
-  pointer-events: auto;
+  // 外层平面基准容器不直接拦截指针，交由经过 3D 透视偏移与倍率补偿的内层 .hitSurface 精确承接点击与悬停。
+  pointer-events: none;
   cursor: pointer;
   user-select: none;
   touch-action: manipulation;
@@ -88,13 +116,69 @@
     outline: 2px solid #73e1ff;
     outline-offset: 2px;
   }
+
+  // 覆写原版 LinkArrows SVG 的 translateZ(3px)，保持平面零 3D 合成层并跟随透视倍率对齐。
+  > svg[data-testid="field-card-link-arrows"] {
+    transform-origin: center center;
+    transform: translate(var(--hit-tx, 0px), var(--hit-ty, 0px))
+      scale(var(--hit-scale, 1));
+    z-index: 4;
+  }
 }
 
 .hitSurface {
   position: absolute;
   inset: 2%;
   background: transparent;
+  pointer-events: auto;
   cursor: pointer;
+  transform-origin: center center;
+  transform: translate(var(--hit-tx, 0px), var(--hit-ty, 0px))
+    scale(var(--hit-scale, 1));
+}
+
+// 悬停或打开菜单的手牌上浮后，通过伪元素向下补齐原静止卡底命中区（不计入 getBoundingClientRect，彻底杜绝边缘缩底振荡）。
+.cardAnchor[data-card-hovered="true"] .hitSurface::after {
+  content: "";
+  position: absolute;
+  left: -2px;
+  right: -2px;
+  top: 100%;
+  height: 16px;
+  background: transparent;
+}
+
+.chainMarkers {
+  --chain-number-size: 32px;
+  position: absolute;
+  top: calc(50% + var(--hit-ty, 0px));
+  left: calc(50% + var(--hit-tx, 0px));
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px;
+  width: 90%;
+  pointer-events: none;
+  z-index: 6;
+  transform-style: flat;
+  transform: translate(-50%, -50%) rotateZ(var(--card-inv-rz, 0deg));
+
+  [data-negated] {
+    filter: sepia(1) saturate(5) hue-rotate(315deg);
+  }
+}
+
+.fieldInfoAnchor {
+  position: absolute;
+  top: calc(50% + var(--hit-ty, 0px));
+  left: calc(50% + var(--hit-tx, 0px));
+  width: var(--block-width, 120px);
+  height: var(--block-height-m, 120px);
+  pointer-events: none;
+  z-index: 5;
+  transform-style: flat;
+  transform: translate(-50%, -50%) rotateZ(var(--card-inv-rz, 0deg))
+    scale(var(--card-inv-scale, 1));
 }
 
 .srTransparent {
@@ -112,55 +196,37 @@
   user-select: none;
 }
 
-.chainMarkerAnchor {
+.setPreviewMarker {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 24px;
-  height: 24px;
+  width: 1px;
+  height: 1px;
   transform: translate(-50%, -50%);
-  color: transparent;
-  background: transparent;
   pointer-events: none;
-  user-select: none;
+  opacity: 0.7;
+  animation: setCardReveal 3.14s ease-in-out infinite;
 }
 
-.relationSigns {
-  position: absolute;
-  top: 22px;
-  right: -10px;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  pointer-events: auto;
-
-  button {
-    width: 33px;
-    height: 20px;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: transparent;
-    cursor: pointer;
-    position: relative;
-
-    &:focus-visible {
-      outline: 2px solid #efd68f;
-      outline-offset: 2px;
-    }
+@keyframes setCardReveal {
+  0%,
+  100% {
+    opacity: 0.5;
+  }
+  50% {
+    opacity: 0.9;
   }
 }
 
-.zoneCountAnchor {
+.semanticSvg {
   position: absolute;
-  transform: translate(-50%, -50%);
-  min-width: 24px;
-  height: 24px;
-  color: transparent;
-  background: transparent;
-  border: 0;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  opacity: 0;
   pointer-events: none;
-  user-select: none;
+  transform-style: flat;
 }
 
 .semanticMarker {
@@ -181,8 +247,31 @@
 
 .dropdown {
   text-align: center;
-}
 
-.dropdownDisabled {
-  display: none;
+  :global(.neos-dropdown-menu) {
+    min-width: 92px;
+  }
+
+  :global(.neos-dropdown-arrow) {
+    width: 9px;
+    height: 9px;
+    background: var(--field-glass, rgba(10, 23, 44, 0.88));
+    border-right: 1px solid var(--rim, #a5dcff45);
+    border-bottom: 1px solid var(--rim, #a5dcff45);
+    transform: translate(-50%, 50%) rotate(45deg);
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  &:global(.neos-dropdown-placement-bottom),
+  &:global(.neos-dropdown-placement-bottomLeft),
+  &:global(.neos-dropdown-placement-bottomRight) {
+    :global(.neos-dropdown-arrow) {
+      border-right: 0;
+      border-bottom: 0;
+      border-left: 1px solid var(--rim, #a5dcff45);
+      border-top: 1px solid var(--rim, #a5dcff45);
+      transform: translate(-50%, -50%) rotate(45deg);
+    }
+  }
 }

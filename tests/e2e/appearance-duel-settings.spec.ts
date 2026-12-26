@@ -62,7 +62,15 @@ test("four sleeve choices persist and apply to the correct player's main and ext
         `[data-testid="duel-card"][data-card-controller="${controller}"][data-card-zone="${zone}"]`,
       )
       .first();
-    await expect(card.locator(`img[src$="${id}.webp"]`).first()).toHaveCount(1);
+    const domImg = card.locator(`img[src$="${id}.webp"]`);
+    if ((await domImg.count()) > 0) {
+      await expect(domImg.first()).toHaveCount(1);
+    } else {
+      await expect(card).toHaveAttribute(
+        "data-card-sleeve-src",
+        new RegExp(`${id}\\.webp$`),
+      );
+    }
   }
 });
 

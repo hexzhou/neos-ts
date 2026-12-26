@@ -250,6 +250,7 @@ export class AudioManager {
   public updateEffects(enabled: boolean, volume: number) {
     this.effectsEnabled = enabled;
     this.effectVolume = clampAudioVolume(volume);
+    this.engine.setEffectsActive(enabled);
     this.engine.setEffectVolume(enabled ? this.effectVolume : 0);
     if (!enabled) {
       this.effectGeneration++;
@@ -263,8 +264,14 @@ export class AudioManager {
 
     this.effectsEnabled = true;
     this.effectVolume = clampAudioVolume(volume);
-    if (!this.engine.getContext()) return;
+    const ctx = this.engine.getContext();
+    if (!ctx) return;
+    this.engine.setEffectsActive(true);
     this.engine.setEffectVolume(this.effectVolume);
+    // 在同步手势调用栈内立即尝试唤醒 AudioContext，避免 await 解码返回后脱离手势栈被 WebKit 拦截。
+    if (ctx.state !== "running" && ctx.state !== "closed") {
+      void this.engine.resumeContext();
+    }
 
     const generation = this.effectGeneration;
     let buffer: AudioBuffer | undefined;
@@ -288,8 +295,10 @@ export class AudioManager {
   /** 释放管理器与关联资源（主要用于单元测试隔离）。 */
   public dispose() {
     this.stopMusic();
+    this.effectsEnabled = false;
     this.effectGeneration++;
     this.engine.stopAllEffects();
+    this.engine.setEffectsActive(false);
     if (this.musicElement) {
       this.musicElement.removeEventListener?.("ended", this.handleMusicEnded);
       this.musicElement.removeEventListener?.("error", this.handleMusicError);

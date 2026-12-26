@@ -56,6 +56,11 @@ export class DeckDraft<T> {
     this.dependencies = dependencies;
   }
 
+  /** 当前编辑器是否存在尚未保存的草稿改动。 */
+  get edited(): boolean {
+    return Boolean(this.dependencies.editor.edited);
+  }
+
   async sync() {
     const { accountId, entry, deleted } = this.dependencies.current();
     const changedAccount = this.state.accountId !== accountId;

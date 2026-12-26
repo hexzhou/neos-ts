@@ -9,6 +9,7 @@ import {
   subscribeBarrierArrived,
 } from "@/infra/packetLookahead";
 import { replayDuration, replayPresentation } from "@/infra/replayPresentation";
+import { registerDuelDialogReset } from "@/stores/duelDialogs";
 import { settingStore } from "@/stores/settingStore";
 
 /** 同步写入插值与 DOM，后台或多张卡同时恢复时不依赖下一帧。 */
@@ -19,7 +20,7 @@ export function setImmediate<T extends {}>(
   raf.sync(() => api.set(values));
 }
 
-/** 统一等待动画；后台或定位重建直接设置终态，交互栅栏到达时在 <= 45ms 内丝滑落位。 */
+/** 统一等待动画；后台或定位重建直接设置终态，常规交互保持原速，仅终局栅栏到达时在 <= 45ms 内收尾。 */
 export const asyncStart = <T extends {}>(
   api: SpringRef<T>,
   immediate = false,
@@ -52,6 +53,7 @@ export const asyncStart = <T extends {}>(
       const cleanup = () => {
         document.removeEventListener("visibilitychange", finishWhenSkipped);
         unsubscribe();
+        unregisterReset();
         unsubscribeBarrier();
       };
 
@@ -69,12 +71,17 @@ export const asyncStart = <T extends {}>(
         reject(error);
       };
 
+      const stopAndSetEnd = () => {
+        runToken += 1;
+        api.stop();
+        setImmediate(api, values as Partial<T>);
+        done();
+      };
+
       const finishWhenSkipped = () => {
         // 动画开始后切到后台或关闭演出，也要结束等待，防止消息队列被浏览器节流阻塞。
         if (document.hidden || !settingStore.animation.enabled) {
-          api.stop();
-          setImmediate(api, values as Partial<T>);
-          done();
+          stopAndSetEnd();
         }
       };
 
@@ -83,7 +90,7 @@ export const asyncStart = <T extends {}>(
         void Promise.all(
           api.start({ ...p, config: nextConfig, immediate: false }),
         ).then(() => {
-          // 若已被交互栅栏接力重设收尾动画，旧 run 取消时不得提前释放等待，杜绝先弹窗后飞卡。
+          // 若已被终局栅栏接力重设收尾动画，旧 run 取消时不得提前释放等待。
           if (token === runToken) done();
         }, fail);
       };
@@ -95,10 +102,7 @@ export const asyncStart = <T extends {}>(
         const remaining = Math.max(0, plannedDuration - elapsed);
         const settleMs = computeBarrierSettleMs(remaining);
         if (settleMs <= 4) {
-          runToken += 1;
-          api.stop();
-          setImmediate(api, values as Partial<T>);
-          done();
+          stopAndSetEnd();
           return;
         }
         launch({
@@ -113,6 +117,10 @@ export const asyncStart = <T extends {}>(
         settingStore.animation,
         finishWhenSkipped,
         true,
+      );
+      const unregisterReset = registerDuelDialogReset(
+        stopAndSetEnd,
+        "presentation",
       );
       const unsubscribeBarrier = subscribeBarrierArrived(onBarrier);
 

@@ -49,16 +49,34 @@ export interface MatState {
     set: (controller: number, time: number) => void;
     /** 队列前方尚有未播完前置包时暂存的权威读秒，避免被中间包的 stopClock 误杀 */
     pendingAuthoritative: PendingAuthoritativeTimeLimit | null;
+    /** 收包层同步扫描 MSG_START 提取的权威实时席位（1=先攻 / 2=后攻 / 3=观战 / 0=未知） */
+    authoritativeSelfType: number;
+    /** 双打模式下收包层同步扫描 MSG_START / MSG_TAG_SWAP 维护的实时活跃席位 */
+    authoritativeTagSeats?: [number, number];
+    /** 收包层同步扫描 MSG_START 递增的权威开局世代 */
+    authoritativeGeneration: number;
+    /** 异步消费队列执行 start.ts 时推进的已消费开局世代 */
+    consumedGeneration: number;
+    /** 收包层同步遇到 MSG_START 时登记权威席位并推进开局世代 */
+    noteAuthoritativeStart: (
+      selfType: number,
+      tagSeats?: [number, number],
+    ) => number;
+    /** 收包层同步遇到 MSG_TAG_SWAP 时同步切换双打活跃席位 */
+    noteAuthoritativeTagSwap: (side: number) => void;
+    /** 新建非重连连接或彻底重置时清空权威前置席位与世代状态 */
+    resetAuthoritative: () => void;
     stageAuthoritative: (
       controller: number,
       leftTime: number,
       serverArrivedAt: number,
+      generation?: number,
     ) => void;
     activatePendingAuthoritative: (
       nowPerf?: number,
       nowWall?: number,
     ) => boolean;
-    clearPendingAuthoritative: () => void;
+    clearPendingAuthoritative: (force?: boolean) => void;
     activePlayer: number | null;
     receivedAt: number;
     limit: number;
@@ -136,6 +154,8 @@ export interface PendingAuthoritativeTimeLimit {
   player: number;
   leftTime: number;
   serverArrivedAt: number;
+  /** 暂存该权威读秒时所属的开局世代 */
+  generation?: number;
 }
 
 export interface HintState {

@@ -1,9 +1,21 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import test from "node:test";
+import { compileFunction } from "node:vm";
+
+import { build } from "esbuild";
+
+import {
+  aiBotMetas,
+  getAIPassword as getMetaPassword,
+  listAIBotMetas,
+} from "../../src/config/aiBotMeta.ts";
+import catalog from "../../src/config/aiBots.json" with { type: "json" };
 import {
   createSession,
   type Projection,
 } from "../../src/service/duel/agent/session.ts";
+import { DeckDraft } from "../../src/stores/deckDraft.ts";
 
 function setup(timeout = 5000, mode: "observe" | "play" = "play") {
   const sent: string[] = [];
@@ -217,4 +229,320 @@ test("optional appearance never invokes an answer accessor", () => {
   assert.equal(receipt, "submitted");
   assert.deepEqual(sent, ["end"]);
   api.stop();
+});
+
+test("aiBotMeta stays lightweight and matches aiBots.json 100% without pulling deck card arrays", () => {
+  const expectedMetas = catalog.bots.map(({ deck, name, label }) => ({
+    deck,
+    name,
+    label,
+  }));
+  assert.deepEqual(listAIBotMetas(), expectedMetas);
+  assert.equal(aiBotMetas.length, catalog.bots.length);
+
+  // 验证返回独立副本，外部修改不污染内部常量
+  const copy = listAIBotMetas();
+  copy[0].name = "mutated";
+  assert.equal(listAIBotMetas()[0].name, catalog.bots[0].name);
+
+  // 验证所有机器人的 AI 房间密码唯一且长度 <= 19
+  const passwords = aiBotMetas.map((bot) => getMetaPassword(bot));
+  assert.equal(new Set(passwords).size, aiBotMetas.length);
+  assert.ok(passwords.every((pw) => pw.length <= 19));
+
+  // 验证 Agent/index.ts 与 aiBotMeta.ts 源码中绝不导入 BuildDeck 或 aiBots.json / .ydk
+  const agentFacadeSource = fs.readFileSync("src/ui/Agent/index.ts", "utf8");
+  const botMetaSource = fs.readFileSync("src/config/aiBotMeta.ts", "utf8");
+  assert.doesNotMatch(agentFacadeSource, /@\/ui\/BuildDeck|\.\.\/BuildDeck/);
+  assert.doesNotMatch(
+    agentFacadeSource,
+    /from\s+["'][^"']*(?:aiBots\.json|\.ydk)/,
+  );
+  assert.doesNotMatch(botMetaSource, /import\s|aiBots\.json['"]|\.ydk/);
+});
+
+test("neosAgent synchronous facade fulfills listBots, help, draft protection, and route-return cleanup before runtime preloads", async () => {
+  const rawGuide = fs.readFileSync("src/ui/Agent/guide.md", "utf8").trim();
+  const expectedSections = rawGuide.split(/\n(?=## )/);
+  assert.ok(expectedSections.length >= 6);
+
+  // 打包 Agent/index.ts 与 guideText.ts（将 ./runtime 设为永不 resolve 的异步导入，严格锁定预热完成前的窗口期）
+  const { outputFiles } = await build({
+    entryPoints: ["src/ui/Agent/index.ts", "src/ui/Agent/guideText.ts"],
+    bundle: true,
+    platform: "node",
+    format: "cjs",
+    outdir: "out",
+    supported: { "dynamic-import": false },
+    write: false,
+    define: {
+      "import.meta.env": '{"DEV":false}',
+    },
+    external: [
+      "./guideText",
+      "./runtime",
+      "@/api",
+      "@/common",
+      "@/container/compat",
+      "@/infra/duelPresentationBus",
+      "@/middleware/sqlite/fts",
+      "@/service/duel/agent/card",
+      "@/service/duel/agent/support",
+      "@/stores",
+      "@/stores/connectionStore",
+      "@/stores/deckDraftStore",
+      "@/stores/deckLibraryStore",
+      "@/ui/Match/util",
+    ],
+    plugins: [
+      {
+        name: "raw-guide-md",
+        setup(b) {
+          b.onResolve({ filter: /guide\.md\?raw$/ }, () => ({
+            path: "guide-raw",
+            namespace: "raw-md",
+          }));
+          b.onLoad({ filter: /.*/, namespace: "raw-md" }, () => ({
+            contents: `export default ${JSON.stringify(rawGuide)};`,
+            loader: "js",
+          }));
+        },
+      },
+    ],
+  });
+
+  let editedFlag = false;
+  let draftResumeCount = 0;
+  let disconnectCount = 0;
+  let resetUniverseCount = 0;
+
+  const draftInstance = new DeckDraft({
+    current: () => ({ accountId: 0, entry: undefined, deleted: false }),
+    select: async () => undefined,
+    save: async () => true,
+    editor: {
+      get edited() {
+        return editedFlag;
+      },
+      set edited(next: boolean) {
+        editedFlag = next;
+      },
+      load() {},
+      snapshot: () => ({ deckName: "", main: [], extra: [], side: [] }),
+    },
+  });
+  assert.equal(draftInstance.edited, false);
+
+  const mockAccountStore = { user: undefined as unknown };
+  const mockDraftStore = {
+    state: { loading: false, saving: false, entryId: "local:Starter" },
+    get edited() {
+      return draftInstance.edited;
+    },
+    resume() {
+      draftResumeCount++;
+    },
+  };
+  const mockTrainingStore = { session: undefined as unknown };
+  const mockRoomStore = { deferDeckUpload: false };
+  const mockInitStore = { ready: true };
+  const mockConnectionStore = { phase: "idle" };
+  const mockDeckLibraryStore = {
+    selectingId: "",
+    selectedEntry: {
+      source: "local",
+      deck: { deckName: "Starter", main: [89631139], extra: [], side: [] },
+    },
+  };
+
+  const mockLocation = {
+    href: "https://neos.example.test/build",
+    pathname: "/build",
+    search: "",
+    hash: "",
+  };
+  const mockWindow = {
+    neosDuelAgent: undefined,
+    setTimeout: () => 0,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  const subscribers: Array<(arg: { location: { pathname: string } }) => void> =
+    [];
+  const mockRouter = {
+    state: {
+      initialized: true,
+      navigation: { state: "idle" },
+      errors: null,
+      location: { pathname: "/build" },
+    },
+    subscribe(fn: (arg: { location: { pathname: string } }) => void) {
+      subscribers.push(fn);
+      return () => {};
+    },
+  };
+
+  const guideMod = {
+    exports: {} as typeof import("../../src/ui/Agent/guideText.ts"),
+  };
+  compileFunction(
+    outputFiles.find((f) => f.path.endsWith("/guideText.js"))!.text,
+    ["module", "require"],
+  )(guideMod, () => ({}));
+  assert.equal(guideMod.exports.AGENT_GUIDE_TEXT, rawGuide);
+  assert.deepEqual(guideMod.exports.getAgentHelpSections(), expectedSections);
+  assert.equal(guideMod.exports.getAgentHelpSections().join("\n"), rawGuide);
+
+  let runtimeSelectCalls = 0;
+  const fakeRuntime = {
+    onRouteReturn: () => {},
+    help: () => guideMod.exports.getAgentHelpSections(),
+    selectDeck: async (name: string) => {
+      runtimeSelectCalls++;
+      return mockDraftStore.state.loading ? null : name;
+    },
+  };
+  const facadeModule = {
+    exports: {} as typeof import("../../src/ui/Agent/index.ts"),
+  };
+  compileFunction(
+    outputFiles.find((f) => f.path.endsWith("/index.js"))!.text,
+    [
+      "module",
+      "require",
+      "window",
+      "location",
+    ],
+  )(
+    facadeModule,
+    (id: string) => {
+      switch (id) {
+        case "./guideText":
+          return guideMod.exports;
+        case "./runtime":
+          return { createAgentRuntime: () => fakeRuntime };
+        case "@/api":
+          return { fetchCard: () => ({ data: {}, text: {} }), searchCards: () => [] };
+        case "@/common":
+          return { isExtraDeckCard: () => false, isToken: () => false };
+        case "@/container/compat":
+          return { hasUIConnection: () => false };
+        case "@/infra/duelPresentationBus":
+          return { getDuelAgentResult: () => null, stopDuelAgent: () => {} };
+        case "@/middleware/sqlite/fts":
+          return { emptySearchConditions: {} };
+        case "@/service/duel/agent/card":
+          return { monsterStats: () => ({}) };
+        case "@/service/duel/agent/support":
+          return { supportsAgent: () => true };
+        case "@/stores":
+          return {
+            accountStore: mockAccountStore,
+            deckStore: { get: () => undefined },
+            initStore: mockInitStore,
+            resetUniverse: () => {
+              resetUniverseCount++;
+              mockTrainingStore.session = undefined;
+              mockRoomStore.deferDeckUpload = false;
+            },
+            roomStore: mockRoomStore,
+            trainingStore: mockTrainingStore,
+          };
+        case "@/stores/connectionStore":
+          return { connectionStore: mockConnectionStore };
+        case "@/stores/deckDraftStore":
+          return { deckDraftStore: mockDraftStore };
+        case "@/stores/deckLibraryStore":
+          return { deckLibraryStore: mockDeckLibraryStore };
+        case "@/ui/Match/util":
+          return {
+            disconnectSession: () => {
+              disconnectCount++;
+            },
+          };
+        default:
+          throw new Error(`Unexpected require in Agent facade: ${id}`);
+      }
+    },
+    mockWindow,
+    mockLocation,
+  );
+
+  const agent = facadeModule.exports.createAgent(mockRouter as never);
+
+  // 1. 第 0 毫秒（runtime 未加载）：listBots() 与 help() 同步返回完整列表与完整章节
+  assert.deepEqual(agent.listBots(), listAIBotMetas());
+  assert.deepEqual(agent.help(), expectedSections);
+
+  // 2. status().canNavigate / canEdit 精确感知草稿 loading / saving / edited 状态
+  assert.equal(agent.status().canNavigate, true);
+  assert.equal(agent.status().canEdit, true);
+
+  mockDraftStore.state.loading = true;
+  assert.equal(agent.status().canNavigate, false);
+  assert.equal(agent.status().canEdit, false);
+  mockDraftStore.state.loading = false;
+
+  mockDraftStore.state.saving = true;
+  assert.equal(agent.status().canNavigate, false);
+  assert.equal(agent.status().canEdit, false);
+  mockDraftStore.state.saving = false;
+
+  editedFlag = true;
+  assert.equal(draftInstance.edited, true);
+  assert.equal(agent.status().canNavigate, false);
+  assert.equal(agent.status().canEdit, false);
+  // 未保存草稿状态下，navigate 在同步外观壳阶段立即拦截返回 null
+  assert.equal(await agent.navigate("/match"), null);
+  editedFlag = false;
+  assert.equal(agent.status().canNavigate, true);
+  assert.equal(agent.status().canEdit, true);
+
+  // 3. 路由返回大厅时（runtime 仍未加载）：
+  // 3a. 非训练态从 /duel 返回 /build：立即同步调用 deckDraftStore.resume()，不触发 disconnectSession
+  const triggerRoute = (pathname: string) => {
+    mockLocation.pathname = pathname;
+    mockLocation.href = `https://neos.example.test${pathname}`;
+    mockRouter.state.location.pathname = pathname;
+    for (const sub of subscribers) sub({ location: { pathname } });
+  };
+
+  triggerRoute("/duel");
+  assert.equal(draftResumeCount, 0);
+  triggerRoute("/build");
+  assert.equal(draftResumeCount, 1);
+  assert.equal(disconnectCount, 0);
+  assert.equal(resetUniverseCount, 0);
+
+  // 3b. 训练态从 /waitroom 返回 /build：第 0 毫秒立即同步清理训练会话并恢复草稿同步
+  triggerRoute("/waitroom");
+  mockTrainingStore.session = { deck: { deckName: "Starter", main: [1], extra: [], side: [] } };
+  triggerRoute("/build");
+  assert.equal(disconnectCount, 1);
+  assert.equal(resetUniverseCount, 1);
+  assert.equal(draftResumeCount, 2);
+  assert.equal(mockTrainingStore.session, undefined);
+
+  // 4. runtime 懒加载微任务等待期间若发生 SSO 账号切换，立即中止返回 null 而不调用底层动作
+  mockDraftStore.state.loading = true;
+  const abortedByAccountSwitch = agent.selectDeck("Starter");
+  mockAccountStore.user = { id: 42, username: "switched" };
+  assert.equal(await abortedByAccountSwitch, null);
+  assert.equal(runtimeSelectCalls, 0);
+
+  // 随后在草稿加载完成后再次调用 selectDeck，已缓存的 runtime 正常执行
+  mockDraftStore.state.loading = false;
+  assert.equal(await agent.selectDeck("Starter"), "Starter");
+  assert.equal(runtimeSelectCalls, 1);
+
+  // 5. registerAgentGuide 在 cachedRuntime 已加载完成后调用 help() 依然一致生效
+  facadeModule.exports.registerAgentGuide("# Header\n## Section A\nBody A\n## Section B\nBody B");
+  assert.deepEqual(agent.help(), [
+    "# Header",
+    "## Section A\nBody A",
+    "## Section B\nBody B",
+  ]);
+  facadeModule.exports.registerAgentGuide(rawGuide);
+  assert.deepEqual(agent.help(), expectedSections);
 });

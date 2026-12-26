@@ -7,8 +7,8 @@ import { useSnapshot } from "valtio";
 import { activeId } from "@/infra/diagnostics";
 import { initStore, replayStore, resetUniverse, trainingStore } from "@/stores";
 import { connectionStore } from "@/stores/connectionStore";
+import { endModalStore } from "@/stores/endModalStore";
 import { Alert, Button, Space } from "@/ui/controls";
-import { endModalStore } from "@/ui/Duel/Message/EndModal";
 import { initializeApp } from "@/ui/Layout/utils";
 import {
   backgroundSession,

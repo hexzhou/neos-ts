@@ -41,9 +41,12 @@ export default async (
         ? fetchCard(operation.code)
         : { id: 0, data: {}, text: {} };
     card.originalData = { ...card.meta.data };
-    card.location.position = operation.faceup
-      ? ygopro.CardPosition.FACEUP_ATTACK
-      : ygopro.CardPosition.FACEDOWN_DEFENSE;
+    card.location = new ygopro.CardLocation({
+      ...card.location,
+      position: operation.faceup
+        ? ygopro.CardPosition.FACEUP_ATTACK
+        : ygopro.CardPosition.FACEDOWN_DEFENSE,
+    });
     await callCardMove(card.uuid);
     if (operation.code > 0)
       await confirmCards(container, {
@@ -67,7 +70,10 @@ export default async (
     card.code = 0;
     card.meta = { id: 0, data: {}, text: {} };
     card.originalData = undefined;
-    card.location.position = ygopro.CardPosition.FACEDOWN_DEFENSE;
+    card.location = new ygopro.CardLocation({
+      ...card.location,
+      position: ygopro.CardPosition.FACEDOWN_DEFENSE,
+    });
   }
   const controller = new AbortController();
   const unregister = registerDuelDialogReset(() => controller.abort());

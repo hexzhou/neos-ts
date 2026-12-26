@@ -83,6 +83,8 @@ export class SharedAudioEngine {
   private activeEffectSources = new Set<AudioBufferSourceNode>();
   private resumeHooks = new Map<() => void, () => boolean>();
   private unlockHolders = new Set<symbol>();
+  private pendingEffectUnlock = false;
+  private effectsActive = false;
   private gestureTarget?: EventTargetLike;
   private visibilityTarget?: DocumentLike;
   private effectVolume = 1;
@@ -119,6 +121,8 @@ export class SharedAudioEngine {
       ctx.addEventListener?.("statechange", this.handleStateChange);
       if (isPausedState(ctx.state)) {
         this.attachUnlockListeners();
+      } else if (ctx.state === "running") {
+        this.pendingEffectUnlock = false;
       }
       this.attachVisibilityListener();
       return ctx;
@@ -142,6 +146,22 @@ export class SharedAudioEngine {
     this.effectVolume = clampAudioVolume(volume);
     if (this.effectGainNode) {
       this.effectGainNode.gain.value = this.effectVolume;
+    }
+  }
+
+  /** 标记短音效通道是否处于开启状态，确保移动端回前台仍暂停时不误拆手势监听。 */
+  public setEffectsActive(active: boolean) {
+    this.effectsActive = active;
+    if (active) {
+      if (this.ctx && isPausedState(this.ctx.state)) {
+        this.attachUnlockListeners();
+      }
+      if (this.ctx && this.ctx.state !== "closed") {
+        this.attachVisibilityListener();
+      }
+    } else {
+      this.pendingEffectUnlock = false;
+      this.pruneListenersIfIdle();
     }
   }
 
@@ -227,13 +247,22 @@ export class SharedAudioEngine {
 
   /** 使用一次性 AudioBufferSourceNode 经由全局 effectGainNode 播放短音效。 */
   public playEffectBuffer(buffer: AudioBuffer): AudioBufferSourceNode | null {
+    this.effectsActive = true;
     const ctx = this.getContext();
     const gain = this.effectGainNode;
     if (!ctx || !gain) return null;
 
     if (isPausedState(ctx.state)) {
+      this.pendingEffectUnlock = true;
       this.attachUnlockListeners();
       void this.resumeContext();
+      if (isPausedState(ctx.state)) {
+        // 非用户手势上下文无法立即恢复，直接丢弃历史瞬时短音效，防止挂在 currentTime=0 造成首次解锁齐射爆音。
+        return null;
+      }
+      this.pendingEffectUnlock = false;
+    } else if (ctx.state === "running") {
+      this.pendingEffectUnlock = false;
     }
 
     const source = ctx.createBufferSource();
@@ -330,6 +359,9 @@ export class SharedAudioEngine {
       if (result && typeof result.then === "function") {
         return result
           .then(() => {
+            if (this.ctx?.state === "running") {
+              this.pendingEffectUnlock = false;
+            }
             this.pruneListenersIfIdle();
           })
           .catch((error) => {
@@ -337,6 +369,9 @@ export class SharedAudioEngine {
               console.warn("Unable to resume audio", error);
             }
           });
+      }
+      if (ctx.state === "running") {
+        this.pendingEffectUnlock = false;
       }
       this.pruneListenersIfIdle();
       return undefined;
@@ -388,6 +423,9 @@ export class SharedAudioEngine {
     if (this.ctx && isPausedState(this.ctx.state)) {
       this.attachUnlockListeners();
     } else {
+      if (this.ctx?.state === "running") {
+        this.pendingEffectUnlock = false;
+      }
       this.pruneListenersIfIdle();
     }
   };
@@ -431,7 +469,13 @@ export class SharedAudioEngine {
 
   private shouldListenForGesture(): boolean {
     if (this.ctx !== undefined && isPausedState(this.ctx.state)) {
-      if (this.unlockHolders.size > 0 || this.resumeHooks.size > 0) {
+      if (
+        this.unlockHolders.size > 0 ||
+        this.resumeHooks.size > 0 ||
+        this.pendingDecodes.size > 0 ||
+        this.pendingEffectUnlock ||
+        this.effectsActive
+      ) {
         return true;
       }
     }
@@ -449,6 +493,7 @@ export class SharedAudioEngine {
       this.resumeHooks.size === 0 &&
       this.unlockHolders.size === 0 &&
       this.activeEffectSources.size === 0 &&
+      !this.effectsActive &&
       (!this.ctx || this.ctx.state === "closed")
     ) {
       this.detachVisibilityListener();
@@ -460,6 +505,8 @@ export class SharedAudioEngine {
     this.stopAllEffects();
     this.resumeHooks.clear();
     this.unlockHolders.clear();
+    this.pendingEffectUnlock = false;
+    this.effectsActive = false;
     this.detachUnlockListeners();
     this.detachVisibilityListener();
     const ctx = this.ctx;

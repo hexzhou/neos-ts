@@ -1,11 +1,15 @@
 @use "/src/styles/glass";
 @use "/src/styles/utils.scss";
 
+.choice:global(.neos-modal) :global(.neos-modal-body) {
+  padding: 10px 16px;
+}
+
 .picker {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  gap: 8px;
+  gap: 6px;
 }
 
 .groups {
@@ -15,8 +19,8 @@
   min-height: 0;
   min-width: 0;
   overflow-y: auto;
-  gap: 16px;
-  padding: 5px;
+  gap: 10px;
+  padding: 2px 5px;
 }
 
 .progress {

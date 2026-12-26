@@ -1,8 +1,14 @@
-import classnames from "classnames";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useSnapshot } from "valtio";
 
-import { fetchStrings, getCardDisplayName, Region, ygopro } from "@/api";
+import { ygopro } from "@/api";
+import { isExtraDeckCard } from "@/common";
 import { getUIContainer } from "@/container/compat";
 import { choosePlace as onBlockClick } from "@/service/duel/choosePlace";
 import {
@@ -14,6 +20,7 @@ import {
   matStore,
   placeStore,
 } from "@/stores";
+import { appearanceStore, sleeveUrl } from "@/stores/appearanceStore";
 import { fieldInteraction } from "@/stores/fieldCards";
 import { fieldInspection } from "@/stores/fieldInspection";
 import { Dropdown, type MenuProps } from "@/ui/controls";
@@ -21,7 +28,16 @@ import { showCardModal as displayCardModal } from "@/ui/Duel/Message/CardModal";
 
 import { displayCardListModal } from "../../Message";
 import { interactTypeToIcon, interactTypeToString } from "../../utils";
-import { faceupField, linkedZoneKeys, zoneKey } from "../fieldGeometry";
+import { FieldCardInfo } from "../Card/FieldCardInfo";
+import { LinkArrows } from "../Card/FieldSigns";
+import { CardChainMarkers } from "../ChainCards";
+import { matConfig } from "../css";
+import {
+  faceupField,
+  fieldPoint,
+  linkedZoneKeys,
+  zoneKey,
+} from "../fieldGeometry";
 import {
   useFieldActiveCards,
   useFieldRelations,
@@ -29,9 +45,7 @@ import {
 import { describeLocation } from "../FieldSelection/location";
 import {
   computeBoardStackMetrics,
-  countZoneCards,
-  DUEL_CARD_ZONE,
-  type PlayerZoneCounts,
+  isCardRestingFaceup,
 } from "../ZoneCounts/perfHelpers";
 import {
   type CardAnimationFlags,
@@ -41,7 +55,6 @@ import {
 import styles from "./index.module.scss";
 import {
   computeBoardZoneGeometries,
-  computeZoneCountPlanePoint,
   projectCardPose,
   projectPlanePoint,
   selectAnchorCardBuckets,
@@ -64,7 +77,8 @@ export interface HitAnchorLayerProps {
 
 /**
  * 顶层同源透视投影透明 DOM 交互锚点层：
- * - 零背景、零 `<img>`、零 `preserve-3d`、零 GPU 合成层；
+ * - 零卡图 `<img>`、零 `preserve-3d`、零 3D GPU 合成层；
+ * - 直接复用原版 `<FieldCardInfo>`、`<LinkArrows>` 与 `<CardChainMarkers>`，100% 还原精致 SVG 场上 UI 与全部 `field-card-*` 契约；
  * - 强制落实动态提权补丁 A：场上/手牌/8 牌堆栈顶/牌堆内可操作卡/动画及带徽章卡挂载真实透明热区；
  * - 其余 ~80 张静态无操作牌堆底卡仅输出 `display: none` 空 `<i>` 节点（0 LayoutObject）。
  */
@@ -87,15 +101,14 @@ export const HitAnchorLayer: React.FC<HitAnchorLayerProps> = ({
     });
   }, [animator]);
 
-  // 单遍计算堆叠区统计与额外卡组叠放序号
+  // 单遍计算堆叠区统计与额外卡组叠放序号（闭包内读取 proxy 状态以遵循 valtio/state-snapshot-rule）
   const { stackSizes, extraStackIndices } = useMemo(
-    // eslint-disable-next-line valtio/state-snapshot-rule -- 派生堆叠索引必须与当前快照同步。
-    () => computeBoardStackMetrics(inner),
+    () => computeBoardStackMetrics(cardStore.inner),
     [inner],
   );
 
-  // 同步 cardStore 与动画器姿态表（含 seek-snap 原地瞬移落位）
-  useEffect(() => {
+  // 同步 cardStore 与动画器姿态表（含 seek-snap 原地瞬移落位，在 layout 阶段完成确保首帧零闪烁）
+  useLayoutEffect(() => {
     animator.syncCardStore(cardStore.inner, {
       placeImmediately,
       deckReserved,
@@ -120,9 +133,9 @@ export const HitAnchorLayer: React.FC<HitAnchorLayerProps> = ({
       const z = c.location.zone;
       return z === MZONE || z === SZONE || z === HAND;
     };
-    for (let i = 0; i < chainCards.length; i++) {
-      // eslint-disable-next-line valtio/state-snapshot-rule -- 派生集合与当前快照版本严格同步。
-      const entry = chainCards[i];
+    const currentChains = matStore.chainCards;
+    for (let i = 0; i < currentChains.length; i++) {
+      const entry = currentChains[i];
       if (entry.cardUuid && isFieldOrHand(entry.cardUuid)) {
         set.add(entry.cardUuid);
       }
@@ -145,13 +158,12 @@ export const HitAnchorLayer: React.FC<HitAnchorLayerProps> = ({
 
   const { interactive, passive } = useMemo(() => {
     void animVersion;
+    const cards = cardStore.inner;
     const indexByUuid = new Map<string, number>();
-    // eslint-disable-next-line valtio/state-snapshot-rule -- 与当前快照列表一一映射索引。
-    const cardsSnap = inner;
-    for (let i = 0; i < cardsSnap.length; i++) {
-      indexByUuid.set(cardsSnap[i].uuid, i);
+    for (let i = 0; i < cards.length; i++) {
+      indexByUuid.set(cards[i].uuid, i);
     }
-    const buckets = selectAnchorCardBuckets(cardsSnap, {
+    const buckets = selectAnchorCardBuckets(cards, {
       stackSizes,
       extraStackIndices,
       activeAnimationUuids: animator.getActiveAnimationUuids(),
@@ -194,6 +206,8 @@ export const HitAnchorLayer: React.FC<HitAnchorLayerProps> = ({
               animator={animator}
               relationActive={activeCards.has(uuid)}
               stackSize={zoneStackSize}
+              extraStackIndex={extraStackIndices.get(uuid)}
+              badged={badgedUuids.has(uuid)}
             />
           );
         })}
@@ -201,10 +215,17 @@ export const HitAnchorLayer: React.FC<HitAnchorLayerProps> = ({
       {passive.map(({ uuid, index }) => {
         const card = cardStore.inner[index];
         if (!card || card.uuid !== uuid) return null;
-        return <PassiveCardAnchor key={uuid} card={card} />;
+        return (
+          <PassiveCardAnchor
+            key={uuid}
+            card={card}
+            deckReserved={deckReserved}
+            extraStackIndex={extraStackIndices.get(uuid)}
+            relationActive={activeCards.has(uuid)}
+          />
+        );
       })}
-      <TransparentZoneCounts viewport={viewport} />
-      <SemanticRelationMarkers />
+      <SemanticRelationMarkers viewport={viewport} />
       <SemanticAttackMarker />
       <SemanticDestructionMarkers animator={animator} viewport={viewport} />
     </div>
@@ -216,6 +237,7 @@ const ZoneAnchorGrid: React.FC<{ viewport: ViewportProjectionParams }> =
   React.memo(({ viewport }) => {
     const container = getUIContainer();
     const { cancelPlacement, inner: snap } = useSnapshot(placeStore);
+    const { inner: cardsSnap } = useSnapshot(cardStore);
     const { selfType } = useSnapshot(matStore);
     selfType;
     const { zones: hintZones, zoneHintAt } = useSnapshot(matStore.hint);
@@ -237,20 +259,34 @@ const ZoneAnchorGrid: React.FC<{ viewport: ViewportProjectionParams }> =
     );
 
     const inspected = hovered ?? pinned;
+    let inspectedLinkSignature = "";
+    if (inspected) {
+      for (let i = 0; i < cardsSnap.length; i++) {
+        const c = cardsSnap[i];
+        if (c.uuid === inspected) {
+          inspectedLinkSignature = `${c.location.zone}:${
+            c.location.controller
+          }:${c.location.sequence}:${c.location.position}:${
+            c.meta.data.type ?? 0
+          }:${c.meta.data.linkMarkers ?? 0}`;
+          break;
+        }
+      }
+    }
     const linkedSet = useMemo(() => {
+      void inspectedLinkSignature;
       if (!inspected) return null;
       const card = cardStore.byUuid(inspected);
       if (!card) return null;
       const set = linkedZoneKeys(card);
       return set.size > 0 ? set : null;
-    }, [inspected]);
+    }, [inspected, inspectedLinkSignature]);
 
     const hintedSet = useMemo(() => {
-      // eslint-disable-next-line valtio/state-snapshot-rule -- 派生提示区域集合与当前渲染快照严格一致。
-      const zonesSnap = hintZones;
-      if (!showHint || !zonesSnap?.length) return null;
+      const currentZones = matStore.hint.zones;
+      if (!showHint || !currentZones?.length) return null;
       const set = new Set<string>();
-      for (const hz of zonesSnap) {
+      for (const hz of currentZones) {
         set.add(
           hz.zone === MZONE
             ? `monster:${zoneKey(hz.controller, hz.sequence)}`
@@ -346,427 +382,267 @@ const ZoneAnchorGrid: React.FC<{ viewport: ViewportProjectionParams }> =
 /**
  * 单个可见透明交互卡片锚点：
  * - 各自独立订阅 `useSnapshot(card)` 与单卡动画标志，杜绝无关卡片重渲染；
- * - 完整复用原版 `<Dropdown>`、点击/键盘/悬停逻辑与全部 `data-card-*` 属性。
+ * - 直接挂载原版 `<FieldCardInfo>`、`<LinkArrows>`、`<CardChainMarkers>` 与 `<Dropdown>`；
+ * - 在 `onMouseEnter` 与 `onPointerDown` 提前同步预备 `dropdownMenu`，实现 0ms 跟手点击反馈。
  */
 const InteractiveCardAnchor: React.FC<{
   card: CardType;
   animator: PixiDuelAnimator;
   relationActive: boolean;
   stackSize: number;
-}> = React.memo(({ card, animator, relationActive, stackSize }) => {
-  const container = getUIContainer();
-  const snap = useSnapshot(card);
-  const fieldClick = useSnapshot(fieldInteraction).click;
-  const selecting = Boolean(fieldClick);
-  const rootRef = useRef<HTMLDivElement | null>(null);
+  extraStackIndex?: number;
+  badged: boolean;
+}> = React.memo(
+  ({ card, animator, relationActive, stackSize, extraStackIndex, badged }) => {
+    const container = getUIContainer();
+    const snap = useSnapshot(card);
+    const appearance = useSnapshot(appearanceStore);
+    const { selfType } = useSnapshot(matStore);
+    selfType;
+    const sleeveSide = isMe(snap.sleeveOwner ?? snap.location.controller)
+      ? "me"
+      : "op";
+    const sleeveDeck =
+      snap.sleeveType === "extra" || isExtraDeckCard(snap.meta.data.type ?? 0)
+        ? "Extra"
+        : "Main";
+    const backSrc = sleeveUrl(appearance[`${sleeveSide}${sleeveDeck}`]);
+    const fieldClick = useSnapshot(fieldInteraction).click;
+    const selecting = Boolean(fieldClick);
+    const rootRef = useRef<HTMLDivElement | null>(null);
 
-  const [flags, setFlags] = useState<CardAnimationFlags>(() =>
-    animator.getFlags(card.uuid),
-  );
+    const [flags, setFlags] = useState<CardAnimationFlags>(() =>
+      animator.getFlags(card.uuid),
+    );
 
-  useEffect(() => {
-    setFlags(animator.getFlags(card.uuid));
-    return animator.subscribeCardFlags(card.uuid, setFlags);
-  }, [animator, card.uuid]);
+    useEffect(() => {
+      setFlags(animator.getFlags(card.uuid));
+      return animator.subscribeCardFlags(card.uuid, setFlags);
+    }, [animator, card.uuid]);
 
-  useEffect(() => {
-    const el = rootRef.current;
-    animator.registerDomAnchor(card.uuid, el);
-    return () => {
-      animator.registerDomAnchor(card.uuid, null);
-    };
-  }, [animator, card.uuid]);
+    useLayoutEffect(() => {
+      const el = rootRef.current;
+      animator.registerDomAnchor(card.uuid, el);
+      return () => {
+        animator.registerDomAnchor(card.uuid, null);
+      };
+    }, [animator, card.uuid]);
 
-  const [dropdownMenu, setDropdownMenu] = useState({
-    items: [] as DropdownItem[],
-  });
-  const [dropdownMenuDisabled, setDropdownMenuDisabled] = useState(false);
-
-  const handleDropdownMenu = (cards: CardType[]) => {
-    const choices = container.context.matStore.activeActions.options(cards);
-    setDropdownMenuDisabled(!choices.length);
-    setDropdownMenu({
-      items: choices.map((choice, key) => ({
-        key,
-        "data-testid": `duel-action-${InteractType[
-          choice.interactType
-        ].toLowerCase()}`,
-        "data-action-type": InteractType[choice.interactType],
-        "data-action-card-count": choice.cards.length,
-        "data-action-response": choice.response,
-        "data-action-response-source": choice.responseSource,
-        label: interactTypeToString(choice.interactType),
-        icon: interactTypeToIcon(choice.interactType),
-        onClick: () => {
-          void choice.choose();
-        },
-      })),
+    const [dropdownMenu, setDropdownMenu] = useState({
+      items: [] as DropdownItem[],
     });
-  };
+    const [menuOpen, setMenuOpen] = useState(false);
 
-  const onClick = () => {
-    if (fieldClick !== fieldInteraction.click) return;
-    fieldInspection.pinned = card.uuid;
-    if (fieldClick) return fieldClick(card, displayCardModal);
+    const resolveTargetCards = (): CardType[] => {
+      const zone = card.location.zone;
+      if (zone === MZONE || zone === SZONE || zone === HAND) {
+        return [card];
+      }
+      if (zone === EXTRA || zone === GRAVE || zone === REMOVED) {
+        return cardStore.at(zone, card.location.controller);
+      }
+      return [];
+    };
 
-    if ([MZONE, SZONE, HAND].includes(card.location.zone)) {
-      displayCardModal(card);
-      handleDropdownMenu([card]);
-      const overlayMaterials = cardStore.findOverlay(
-        card.location.zone,
-        card.location.controller,
-        card.location.sequence,
-      );
-      if (overlayMaterials.length > 0) {
+    const syncDropdownMenu = (): boolean => {
+      if (fieldInteraction.click) return false;
+      const targets = resolveTargetCards();
+      const choices = targets.length
+        ? container.context.matStore.activeActions.options(targets)
+        : [];
+      setDropdownMenu({
+        items: choices.map((choice, key) => ({
+          key,
+          "data-testid": `duel-action-${InteractType[
+            choice.interactType
+          ].toLowerCase()}`,
+          "data-action-type": InteractType[choice.interactType],
+          "data-action-card-count": choice.cards.length,
+          "data-action-response": choice.response,
+          "data-action-response-source": choice.responseSource,
+          label: interactTypeToString(choice.interactType),
+          icon: interactTypeToIcon(choice.interactType),
+          onClick: () => {
+            setMenuOpen(false);
+            void choice.choose();
+          },
+        })),
+      });
+      return choices.length > 0;
+    };
+
+    const handleDropdownOpenChange = (nextOpen: boolean) => {
+      if (!nextOpen || fieldInteraction.click) {
+        setMenuOpen(false);
+        return;
+      }
+      const hasChoices = syncDropdownMenu();
+      setMenuOpen(hasChoices);
+    };
+
+    const onClick = () => {
+      if (fieldClick !== fieldInteraction.click) return;
+      fieldInspection.pinned = card.uuid;
+      if (fieldClick) {
+        setMenuOpen(false);
+        return fieldClick(card, displayCardModal);
+      }
+
+      if ([MZONE, SZONE, HAND].includes(card.location.zone)) {
+        displayCardModal(card);
+        const overlayMaterials = cardStore.findOverlay(
+          card.location.zone,
+          card.location.controller,
+          card.location.sequence,
+        );
+        if (overlayMaterials.length > 0) {
+          displayCardListModal({
+            isZone: false,
+            monster: card,
+          });
+        }
+      } else if ([EXTRA, GRAVE, REMOVED].includes(card.location.zone)) {
         displayCardListModal({
-          isZone: false,
-          monster: card,
+          isZone: true,
+          zone: card.location.zone,
+          controller: card.location.controller,
         });
       }
-    } else if ([EXTRA, GRAVE, REMOVED].includes(card.location.zone)) {
-      displayCardListModal({
-        isZone: true,
-        zone: card.location.zone,
-        controller: card.location.controller,
-      });
-      const cards = cardStore.at(card.location.zone, card.location.controller);
-      handleDropdownMenu(cards);
-    }
-  };
+    };
 
-  const location = snap.location;
-  const disabled = isCardDisabled(snap as CardType);
-  const idleActions = snap.idleInteractivities
-    .map(({ interactType }) => InteractType[interactType])
-    .join(" ");
-  const idleActionResponses = snap.idleInteractivities
-    .map(
-      ({ interactType, response }) =>
-        `${InteractType[interactType]}:${response}`,
-    )
-    .join(" ");
-  const idleActionSources = snap.idleInteractivities
-    .map(
-      ({ interactType, responseSource }) =>
-        `${InteractType[interactType]}:${responseSource ?? "idle"}`,
-    )
-    .join(" ");
-  const attackInteractivity = snap.idleInteractivities.find(
-    ({ interactType }) => interactType === InteractType.ATTACK,
-  );
-  const fieldButton =
-    selecting && (snap.selectInfo.selectable || snap.selectInfo.selected);
-
-  const previewSetCard =
-    location.zone === SZONE &&
-    !location.is_overlay &&
-    [
-      ygopro.CardPosition.FACEDOWN,
-      ygopro.CardPosition.FACEDOWN_ATTACK,
-      ygopro.CardPosition.FACEDOWN_DEFENSE,
-    ].includes(location.position) &&
-    snap.code > 0 &&
-    !flags.confirming &&
-    !flags.focusing &&
-    !flags.shuffling;
-
-  const isFaceupField = faceupField(snap as CardType);
-  const counterEntries = isFaceupField
-    ? Object.entries(snap.counters).filter(([, count]) => count > 0)
-    : [];
-
-  return (
-    <div
-      ref={rootRef}
-      className={styles.cardAnchor}
-      data-testid="duel-card"
-      role={fieldButton ? "button" : undefined}
-      tabIndex={fieldButton ? 0 : undefined}
-      aria-label={
-        fieldButton
-          ? [
-              describeLocation(location),
-              snap.meta.text.name || "未知卡片",
-            ].join(" · ")
-          : undefined
-      }
-      aria-pressed={fieldButton ? snap.selectInfo.selected : undefined}
-      onKeyDown={(event) => {
-        if (fieldButton && (event.key === "Enter" || event.key === " ")) {
-          event.preventDefault();
-          onClick();
-        }
-      }}
-      data-card-uuid={snap.uuid}
-      data-card-code={snap.code}
-      data-card-controller={location.controller}
-      data-card-zone={ygopro.CardZone[location.zone]}
-      data-card-zone-value={location.zone}
-      data-card-sequence={location.sequence}
-      data-card-position={ygopro.CardPosition[location.position]}
-      data-card-position-value={location.position}
-      data-card-is-overlay={location.is_overlay}
-      data-card-overlay-animation={flags.overlayAnimation ?? "none"}
-      data-card-confirming={flags.confirming}
-      data-card-focusing={flags.focusing}
-      data-card-shuffling={flags.shuffling}
-      data-card-attacking={flags.attacking}
-      data-card-details-visible={true}
-      data-card-overlay-sequence={location.overlay_sequence}
-      data-card-is-token={snap.isToken}
-      data-card-status={snap.status}
-      data-card-selectable={snap.selectInfo.selectable}
-      data-card-selected={snap.selectInfo.selected}
-      data-card-undoable={
-        selecting &&
-        snap.selectInfo.selected &&
-        snap.selectInfo.response !== undefined
-      }
-      data-card-targeted={snap.targeted}
-      data-card-disabled={disabled}
-      data-relation-active={relationActive}
-      data-card-idle-actions={idleActions}
-      data-card-idle-responses={idleActionResponses}
-      data-card-idle-response-sources={idleActionSources}
-      data-card-attack-directable={attackInteractivity?.directAttackAble}
-      style={{
-        visibility:
-          flags.hiddenByDestruction ||
-          (location.is_overlay && !flags.overlayAnimation)
-            ? "hidden"
-            : "visible",
-        pointerEvents: location.is_overlay ? "none" : "auto",
-      }}
-      onClick={onClick}
-      onMouseEnter={() => {
-        fieldInspection.hovered = card.uuid;
-      }}
-      onMouseLeave={() => {
-        if (fieldInspection.hovered === card.uuid) {
-          fieldInspection.hovered = null;
-        }
-      }}
-    >
-      <Dropdown
-        disabled={selecting}
-        menu={dropdownMenu}
-        placement="top"
-        overlayClassName={classnames(styles.dropdown, {
-          [styles.dropdownDisabled]: dropdownMenuDisabled,
-        })}
-        arrow
-        trigger={["click"]}
-      >
-        <div className={styles.hitSurface} />
-      </Dropdown>
-      {previewSetCard && (
-        <span
-          className={styles.srTransparent}
-          data-testid="duel-set-card-preview"
-          data-card-code={snap.code}
-          aria-hidden="true"
-        />
-      )}
-      {isFaceupField && snap.hint?.type === 1 && (
-        <span
-          className={styles.srTransparent}
-          data-testid="field-card-turn-counter"
-          title="回合计数"
-        >
-          {snap.hint.value}
-        </span>
-      )}
-      {counterEntries.map(([type, count]) => (
-        <span
-          key={type}
-          className={styles.srTransparent}
-          data-testid="field-card-counter"
-          data-counter-type={type}
-          title={
-            fetchStrings(Region.Counter, `0x${Number(type).toString(16)}`) ||
-            `指示物 ${type}`
-          }
-        >
-          {count}
-        </span>
-      ))}
-      <AnchorChainMarkers
-        card={snap as CardType}
-        focusing={flags.focusing}
-        stackSize={stackSize}
-      />
-      {isFaceupField && <AnchorRelationButtons card={snap as CardType} />}
-    </div>
-  );
-});
-
-/** 仅在当前卡片属于连锁发动卡或非表侧对象时输出透明连锁语义标记（零视觉重影）。 */
-const AnchorChainMarkers: React.FC<{
-  card: CardType;
-  focusing: boolean;
-  stackSize: number;
-}> = React.memo(({ card, focusing, stackSize }) => {
-  const { chainCards } = useSnapshot(matStore);
-  if (chainCards.length === 0) return null;
-  const { location } = card;
-  if (
-    location.is_overlay ||
-    (location.zone !== HAND &&
-      location.zone !== MZONE &&
-      location.zone !== SZONE &&
-      location.zone !== GRAVE &&
-      location.zone !== REMOVED)
-  ) {
-    return null;
-  }
-  const isFaceupOnField = faceupField(card);
-  const coveredOutside =
-    !focusing &&
-    (location.zone === GRAVE || location.zone === REMOVED) &&
-    location.sequence < stackSize - 1;
-  if (coveredOutside) return null;
-
-  return (
-    <>
-      {chainCards.map(
-        (entry, index) =>
-          entry.cardUuid === card.uuid &&
-          entry.code === card.code && (
-            <span
-              key={`chain-${index}`}
-              className={styles.chainMarkerAnchor}
-              data-testid="duel-chain-marker"
-              data-chain-index={index + 1}
-              data-card-uuid={card.uuid}
-              data-card-code={entry.code}
-              data-chain-controller={location.controller}
-              data-chain-zone={ygopro.CardZone[location.zone]}
-              data-chain-sequence={location.sequence}
-              data-solved={entry.solved}
-              data-building={entry.building ?? false}
-              data-resolving={entry.resolving ?? false}
-              data-negated={entry.negated}
-              title={
-                entry.negated
-                  ? entry.negated === "activation"
-                    ? "发动无效"
-                    : "效果无效"
-                  : undefined
-              }
-            >
-              {index + 1}
-            </span>
-          ),
-      )}
-      {!isFaceupOnField &&
-        chainCards.map((entry, index) =>
-          entry.targets?.includes(card.uuid) ? (
-            <span
-              key={`target-${index}`}
-              className={styles.srTransparent}
-              data-testid="field-card-chain-relation"
-              data-role="target"
-              data-relation-number={index + 1}
-              title={`连锁 ${index + 1} 对象`}
-            >
-              {index + 1}
-            </span>
-          ) : null,
-        )}
-    </>
-  );
-});
-
-/** 表侧场上关联角标的透明交互按钮（与 FieldSigns/RelationshipSigns 100% 语义和交互等价）。 */
-const AnchorRelationButtons: React.FC<{ card: CardType }> = React.memo(
-  ({ card }) => {
-    const { relations: allRelations, inspected, pinned } = useFieldRelations();
-    const relations = allRelations.filter(
-      ({ source, target }) =>
-        source.uuid === card.uuid || target.uuid === card.uuid,
-    );
-    if (!relations.length) return null;
-
-    return (
-      <div className={styles.relationSigns}>
-        {relations.map(({ source, target, kind, number }) => {
-          const outgoing = source.uuid === card.uuid;
-          const role =
-            kind === "chain"
-              ? outgoing
-                ? "连锁发动卡"
-                : "连锁对象"
-              : kind === "equip"
-              ? outgoing
-                ? "装备卡"
-                : "被装备卡"
-              : outgoing
-              ? "效果来源"
-              : "持续效果对象";
-          const sourceName = getCardDisplayName(
-            source.meta,
-            source.originalData,
-          ).name;
-          const targetName = getCardDisplayName(
-            target.meta,
-            target.originalData,
-          ).name;
-          const label = `${role} · ${number}：${sourceName ?? "?"} → ${
-            target.code ? targetName ?? "?" : "盖卡"
-          }`;
-          return (
-            <button
-              key={`${source.uuid}-${target.uuid}-${kind}-${number}`}
-              type="button"
-              data-testid={`field-card-${kind}-relation`}
-              data-kind={kind}
-              data-role={outgoing ? "source" : "target"}
-              data-relation-number={number}
-              data-source={source.uuid}
-              data-target={target.uuid}
-              data-active={
-                source.uuid === inspected || target.uuid === inspected
-              }
-              aria-label={label}
-              title={label}
-              aria-pressed={pinned === card.uuid}
-              onFocus={() => {
-                fieldInspection.hovered = card.uuid;
-              }}
-              onBlur={() => {
-                if (fieldInspection.hovered === card.uuid) {
-                  fieldInspection.hovered = null;
-                }
-              }}
-              onClick={(event) => {
-                event.stopPropagation();
-                fieldInspection.pinned =
-                  pinned === card.uuid ? null : card.uuid;
-              }}
-            >
-              {number}
-            </button>
-          );
-        })}
-      </div>
-    );
-  },
-);
-
-/**
- * 纯静态无操作牌堆底卡的零布局开销语义占位（`display: none` -> 0 LayoutObject、0 合成层），
- * 100% 满足 `snapshotDuelDom` 的 `deckCounts` / `extraCounts` 统计。
- */
-const PassiveCardAnchor: React.FC<{ card: CardType }> = React.memo(
-  ({ card }) => {
-    const snap = useSnapshot(card);
     const location = snap.location;
+    const locationKey = `${location.controller}:${location.zone}:${
+      location.sequence
+    }:${location.position}:${Boolean(location.is_overlay)}`;
+    const prevLocationKeyRef = useRef(locationKey);
+
+    // 一旦卡片发生任何区域/序号/控制权/表示形式变更或进入选卡态，立即自动收起过期菜单，杜绝飞卡后菜单悬空错指。
+    useEffect(() => {
+      if (prevLocationKeyRef.current !== locationKey) {
+        prevLocationKeyRef.current = locationKey;
+        setMenuOpen(false);
+      }
+    }, [locationKey]);
+
+    useEffect(() => {
+      if (selecting || flags.hiddenByDestruction) {
+        setMenuOpen(false);
+      }
+    }, [selecting, flags.hiddenByDestruction]);
+
+    // 菜单处于展开态时，若服务端新协议包刷新导致当前卡/牌堆已无可执行动作，立即自动收起。
+    useEffect(() => {
+      if (!menuOpen) return;
+      const targets = resolveTargetCards();
+      const choices = targets.length
+        ? container.context.matStore.activeActions.options(targets)
+        : [];
+      if (!choices.length) {
+        setMenuOpen(false);
+      }
+    }, [menuOpen, snap.idleInteractivities, container]);
+
+    // 联动动画器：手牌动作菜单展开期间保持手牌稳定微上浮，卸载或关闭时仅释放自身锁。
+    useLayoutEffect(() => {
+      if (menuOpen) {
+        animator.setMenuOpenCard(card.uuid);
+        return () => {
+          animator.clearMenuOpenCard(card.uuid);
+        };
+      }
+      animator.clearMenuOpenCard(card.uuid);
+      return undefined;
+    }, [animator, card.uuid, menuOpen]);
+    const disabled = isCardDisabled(snap as CardType);
+    const idleActions = snap.idleInteractivities
+      .map(({ interactType }) => InteractType[interactType])
+      .join(" ");
+    const idleActionResponses = snap.idleInteractivities
+      .map(
+        ({ interactType, response }) =>
+          `${InteractType[interactType]}:${response}`,
+      )
+      .join(" ");
+    const idleActionSources = snap.idleInteractivities
+      .map(
+        ({ interactType, responseSource }) =>
+          `${InteractType[interactType]}:${responseSource ?? "idle"}`,
+      )
+      .join(" ");
+    const attackInteractivity = snap.idleInteractivities.find(
+      ({ interactType }) => interactType === InteractType.ATTACK,
+    );
+    const fieldButton =
+      selecting && (snap.selectInfo.selectable || snap.selectInfo.selected);
+
+    const isStackZone =
+      location.zone === DECK ||
+      location.zone === EXTRA ||
+      location.zone === GRAVE ||
+      location.zone === REMOVED;
+    const stackIndex =
+      location.zone === EXTRA
+        ? extraStackIndex ?? location.sequence
+        : location.sequence;
+    const isActionable =
+      snap.idleInteractivities.length > 0 ||
+      snap.selectInfo.selectable ||
+      snap.selectInfo.selected;
+    const isAnimating =
+      flags.presenting ||
+      flags.confirming ||
+      flags.focusing ||
+      (flags.shuffling && location.zone !== DECK) ||
+      flags.attacking ||
+      Boolean(flags.overlayAnimation);
+    const isCoveredIdleBuffer =
+      !location.is_overlay &&
+      isStackZone &&
+      stackIndex < stackSize - 1 &&
+      !isAnimating &&
+      !isActionable &&
+      !badged;
+    const detailsVisible = !isCoveredIdleBuffer;
+
+    const previewSetCard =
+      detailsVisible &&
+      location.zone === SZONE &&
+      !location.is_overlay &&
+      [
+        ygopro.CardPosition.FACEDOWN,
+        ygopro.CardPosition.FACEDOWN_ATTACK,
+        ygopro.CardPosition.FACEDOWN_DEFENSE,
+      ].includes(location.position) &&
+      snap.code > 0 &&
+      !flags.confirming &&
+      !flags.focusing &&
+      !flags.shuffling;
+
     return (
-      <i
+      <div
+        ref={rootRef}
+        className={styles.cardAnchor}
         data-testid="duel-card"
-        style={{ display: "none" }}
+        role={fieldButton ? "button" : undefined}
+        tabIndex={fieldButton ? 0 : undefined}
+        aria-label={
+          fieldButton
+            ? [
+                describeLocation(location),
+                snap.meta.text.name || "未知卡片",
+              ].join(" · ")
+            : undefined
+        }
+        aria-pressed={fieldButton ? snap.selectInfo.selected : undefined}
+        onKeyDown={(event) => {
+          if (fieldButton && (event.key === "Enter" || event.key === " ")) {
+            event.preventDefault();
+            onClick();
+          }
+        }}
         data-card-uuid={snap.uuid}
         data-card-code={snap.code}
+        data-card-sleeve-src={backSrc}
         data-card-controller={location.controller}
         data-card-zone={ygopro.CardZone[location.zone]}
         data-card-zone-value={location.zone}
@@ -774,103 +650,201 @@ const PassiveCardAnchor: React.FC<{ card: CardType }> = React.memo(
         data-card-position={ygopro.CardPosition[location.position]}
         data-card-position-value={location.position}
         data-card-is-overlay={location.is_overlay}
-        data-card-overlay-animation="none"
-        data-card-confirming={false}
-        data-card-focusing={false}
-        data-card-shuffling={false}
-        data-card-attacking={false}
-        data-card-details-visible={false}
+        data-card-overlay-animation={flags.overlayAnimation ?? "none"}
+        data-card-confirming={flags.confirming}
+        data-card-focusing={flags.focusing}
+        data-card-shuffling={flags.shuffling}
+        data-card-attacking={flags.attacking}
+        data-card-details-visible={detailsVisible}
         data-card-overlay-sequence={location.overlay_sequence}
         data-card-is-token={snap.isToken}
         data-card-status={snap.status}
         data-card-selectable={snap.selectInfo.selectable}
         data-card-selected={snap.selectInfo.selected}
-        data-card-undoable={false}
+        data-card-undoable={
+          selecting &&
+          snap.selectInfo.selected &&
+          snap.selectInfo.response !== undefined
+        }
         data-card-targeted={snap.targeted}
-        data-card-disabled={false}
-        data-relation-active={false}
-        data-card-idle-actions=""
-        data-card-idle-responses=""
-        data-card-idle-response-sources=""
-      />
+        data-card-disabled={disabled}
+        data-relation-active={relationActive}
+        data-card-idle-actions={idleActions}
+        data-card-idle-responses={idleActionResponses}
+        data-card-idle-response-sources={idleActionSources}
+        data-card-attack-directable={attackInteractivity?.directAttackAble}
+        style={{
+          visibility:
+            flags.hiddenByDestruction ||
+            (location.is_overlay && !flags.overlayAnimation)
+              ? "hidden"
+              : "visible",
+        }}
+        onPointerDown={() => {
+          syncDropdownMenu();
+        }}
+        onClick={onClick}
+        onMouseEnter={() => {
+          fieldInspection.hovered = card.uuid;
+          animator.setHoveredCard(card.uuid);
+          syncDropdownMenu();
+        }}
+        onMouseLeave={() => {
+          if (fieldInspection.hovered === card.uuid) {
+            fieldInspection.hovered = null;
+          }
+          animator.clearHoveredCard(card.uuid);
+        }}
+      >
+        {detailsVisible && (
+          <>
+            <Dropdown
+              disabled={selecting}
+              open={menuOpen}
+              onOpenChange={handleDropdownOpenChange}
+              minOverlayWidthMatchTrigger={false}
+              menu={dropdownMenu}
+              placement="top"
+              overlayClassName={styles.dropdown}
+              arrow
+              trigger={["click"]}
+            >
+              <div
+                className={styles.hitSurface}
+                style={{
+                  pointerEvents:
+                    location.is_overlay || flags.hiddenByDestruction
+                      ? "none"
+                      : undefined,
+                }}
+              />
+            </Dropdown>
+            {previewSetCard && (
+              <span
+                className={styles.setPreviewMarker}
+                data-testid="duel-set-card-preview"
+                data-card-code={snap.code}
+                aria-hidden="true"
+              />
+            )}
+            <div className={styles.chainMarkers}>
+              <CardChainMarkers
+                card={snap as CardType}
+                focusing={flags.focusing}
+              />
+            </div>
+            <LinkArrows card={snap as CardType} />
+            <div className={styles.fieldInfoAnchor}>
+              <FieldCardInfo card={snap as CardType} />
+            </div>
+          </>
+        )}
+      </div>
     );
   },
 );
 
-/** 8 个透明无重影牌堆数量语义锚点（视觉数字已由 PixiJS Canvas 高清绘制）。 */
-const TransparentZoneCounts: React.FC<{
-  viewport: ViewportProjectionParams;
-}> = React.memo(({ viewport }) => {
-  const { inner } = useSnapshot(cardStore);
-  const view = useSnapshot(matStore);
-  const counts = countZoneCards(inner);
-  const isPortrait =
-    typeof document !== "undefined" &&
-    document.documentElement.hasAttribute("data-duel-portrait");
-
-  const zones: readonly {
-    zone: ygopro.CardZone;
-    key: keyof PlayerZoneCounts;
-    name: string;
-    numZone: number;
-  }[] = [
-    {
-      zone: DECK,
-      key: "deck",
-      name: "主卡组",
-      numZone: DUEL_CARD_ZONE.DECK,
-    },
-    {
-      zone: EXTRA,
-      key: "extra",
-      name: "额外卡组",
-      numZone: DUEL_CARD_ZONE.EXTRA,
-    },
-    {
-      zone: GRAVE,
-      key: "grave",
-      name: "墓地",
-      numZone: DUEL_CARD_ZONE.GRAVE,
-    },
-    {
-      zone: REMOVED,
-      key: "removed",
-      name: "除外",
-      numZone: DUEL_CARD_ZONE.REMOVED,
-    },
-  ];
+/**
+ * 纯静态无操作牌堆底卡的零布局开销语义占位（`display: none` -> 0 LayoutObject、0 合成层），
+ * 完整携带 `data-card-facing`、`data-card-depth`、`data-relation-active` 与 `data-card-disabled` 契约。
+ */
+const PassiveCardAnchor: React.FC<{
+  card: CardType;
+  deckReserved: boolean;
+  extraStackIndex?: number;
+  relationActive: boolean;
+}> = React.memo(({ card, deckReserved, extraStackIndex, relationActive }) => {
+  const snap = useSnapshot(card);
+  const appearance = useSnapshot(appearanceStore);
+  const { selfType } = useSnapshot(matStore);
+  selfType;
+  const location = snap.location;
+  const sleeveSide = isMe(snap.sleeveOwner ?? location.controller)
+    ? "me"
+    : "op";
+  const sleeveDeck =
+    snap.sleeveType === "extra" || isExtraDeckCard(snap.meta.data.type ?? 0)
+      ? "Extra"
+      : "Main";
+  const backSrc = sleeveUrl(appearance[`${sleeveSide}${sleeveDeck}`]);
+  const faceup = isCardRestingFaceup({
+    zone: location.zone,
+    position: location.position,
+    code: snap.code,
+    deckReserved: location.zone === DECK ? deckReserved : false,
+  });
+  const depth =
+    !location.is_overlay && location.zone === DECK
+      ? location.sequence
+      : !location.is_overlay && location.zone === EXTRA
+      ? extraStackIndex ?? location.sequence
+      : 0;
+  const disabled = isCardDisabled(snap as CardType);
 
   return (
-    <>
-      {([0, 1] as const).map((controller) => {
-        const own = isMe(controller, view);
-        const playerCounts = counts[controller];
-        return zones.map(({ zone, key, name, numZone }) => {
-          const count = playerCounts[key];
-          const pt = computeZoneCountPlanePoint(numZone, own, isPortrait);
-          const proj = projectPlanePoint(pt.x, pt.y, 1, viewport);
-          return (
-            <span
-              key={`${controller}-${zone}`}
-              className={styles.zoneCountAnchor}
-              data-testid="duel-zone-count"
-              data-controller={controller}
-              data-zone={ygopro.CardZone[zone]}
-              data-empty={count === 0}
-              aria-label={`${own ? "我方" : "对方"}${name} ${count} 张`}
-              style={{ left: `${proj.u}px`, top: `${proj.v}px` }}
-            >
-              {count}
-            </span>
-          );
-        });
-      })}
-    </>
+    <i
+      data-testid="duel-card"
+      style={{ display: "none" }}
+      data-card-uuid={snap.uuid}
+      data-card-code={snap.code}
+      data-card-sleeve-src={backSrc}
+      data-card-controller={location.controller}
+      data-card-zone={ygopro.CardZone[location.zone]}
+      data-card-zone-value={location.zone}
+      data-card-sequence={location.sequence}
+      data-card-position={ygopro.CardPosition[location.position]}
+      data-card-position-value={location.position}
+      data-card-facing={faceup ? "front" : "back"}
+      data-card-depth={depth}
+      data-card-is-overlay={location.is_overlay}
+      data-card-overlay-animation="none"
+      data-card-confirming={false}
+      data-card-focusing={false}
+      data-card-shuffling={false}
+      data-card-attacking={false}
+      data-card-details-visible={false}
+      data-card-overlay-sequence={location.overlay_sequence}
+      data-card-is-token={snap.isToken}
+      data-card-status={snap.status}
+      data-card-selectable={snap.selectInfo.selectable}
+      data-card-selected={snap.selectInfo.selected}
+      data-card-undoable={false}
+      data-card-targeted={snap.targeted}
+      data-card-disabled={disabled}
+      data-relation-active={relationActive}
+      data-card-idle-actions=""
+      data-card-idle-responses=""
+      data-card-idle-response-sources=""
+    />
   );
 });
 
-/** 活跃关系连线透明语义标记（视觉贝塞尔虚线已由 PixiJS Canvas 绘制）。 */
-const SemanticRelationMarkers: React.FC = React.memo(() => {
+/** 计算关系连线在卡片外缘的停靠点，与原版 FieldConnections 避让卡面几何完全一致。 */
+function computeRelationCardEdge(card: CardType, dx: number, dy: number) {
+  const { BLOCK_HEIGHT_M, BLOCK_HEIGHT_S, CARD_HEIGHT_O, CARD_RATIO } =
+    matConfig;
+  let height =
+    card.location.zone === MZONE
+      ? BLOCK_HEIGHT_M
+      : card.location.sequence === 5
+      ? CARD_HEIGHT_O
+      : BLOCK_HEIGHT_S;
+  let width = height * CARD_RATIO;
+  if (card.location.position === ygopro.CardPosition.FACEUP_DEFENSE) {
+    [width, height] = [height, width];
+  }
+  const offset = Math.min(
+    Math.abs(dx) > 1e-6 ? (width / 2 + 5) / Math.abs(dx) : Infinity,
+    Math.abs(dy) > 1e-6 ? (height / 2 + 5) / Math.abs(dy) : Infinity,
+  );
+  const center = fieldPoint(card.location);
+  return { x: center.x + dx * offset, y: center.y + dy * offset };
+}
+
+/** 活跃关系连线同源透视投影透明 SVG 语义路径（视觉贝塞尔虚线已由 PixiJS Canvas 绘制）。 */
+const SemanticRelationMarkers: React.FC<{
+  viewport: ViewportProjectionParams;
+}> = React.memo(({ viewport }) => {
   const { relations, inspected } = useFieldRelations();
   if (!inspected || !relations.length) return null;
   const links = relations.filter(
@@ -880,24 +854,75 @@ const SemanticRelationMarkers: React.FC = React.memo(() => {
       (source.uuid === inspected || target.uuid === inspected),
   );
   if (!links.length) return null;
+
+  const project = (pt: { x: number; y: number }) =>
+    projectPlanePoint(pt.x, pt.y, 0, viewport);
+
   return (
-    <div
-      className={styles.semanticMarker}
+    <svg
+      className={styles.semanticSvg}
       role="img"
       aria-label="卡片关系：箭头从来源指向对象"
       data-testid="field-connections"
     >
-      {links.map(({ source, target, kind, number }) => (
-        <span
-          key={`${source.uuid}-${target.uuid}-${kind}-${number}`}
-          data-testid="field-relation"
-          data-kind={kind}
-          data-source={source.uuid}
-          data-target={target.uuid}
-          data-relation-number={number}
-        />
-      ))}
-    </div>
+      {links.map(({ source, target, kind, number }) => {
+        const origin = fieldPoint(source.location);
+        const destination = fieldPoint(target.location);
+        const distance = Math.hypot(
+          destination.x - origin.x,
+          destination.y - origin.y,
+        );
+        if (!distance) return null;
+        const dx = (destination.x - origin.x) / distance;
+        const dy = (destination.y - origin.y) / distance;
+        const from = computeRelationCardEdge(source, dx, dy);
+        const to = computeRelationCardEdge(target, -dx, -dy);
+        const bend = kind === "equip" ? 14 : -14;
+        const mid = {
+          x: (from.x + to.x) / 2 - dy * bend,
+          y: (from.y + to.y) / 2 + dx * bend,
+        };
+        const close =
+          Math.abs(dy) > Math.abs(dx) &&
+          Math.hypot(to.x - from.x, to.y - from.y) < 36;
+        const side = kind === "equip" ? 1 : -1;
+        const sideFrom = close
+          ? computeRelationCardEdge(source, side, 0)
+          : from;
+        const sideTo = close ? computeRelationCardEdge(target, side, 0) : to;
+        const rail =
+          side > 0
+            ? Math.max(sideFrom.x, sideTo.x) + 22
+            : Math.min(sideFrom.x, sideTo.x) - 22;
+
+        let path: string;
+        if (close) {
+          const p0 = project(sideFrom);
+          const c1 = project({ x: rail, y: sideFrom.y });
+          const c2 = project({ x: rail, y: sideTo.y });
+          const p1 = project(sideTo);
+          path = `M${p0.u},${p0.v} C${c1.u},${c1.v} ${c2.u},${c2.v} ${p1.u},${p1.v}`;
+        } else {
+          const p0 = project(from);
+          const pm = project(mid);
+          const p1 = project(to);
+          path = `M${p0.u},${p0.v} Q${pm.u},${pm.v} ${p1.u},${p1.v}`;
+        }
+
+        return (
+          <path
+            key={`${source.uuid}-${target.uuid}-${kind}-${number}`}
+            data-testid="field-relation"
+            data-kind={kind}
+            data-source={source.uuid}
+            data-target={target.uuid}
+            data-relation-number={number}
+            d={path}
+            fill="none"
+          />
+        );
+      })}
+    </svg>
   );
 });
 

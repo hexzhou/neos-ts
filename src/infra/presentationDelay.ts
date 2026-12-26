@@ -15,7 +15,7 @@ import {
 } from "./packetLookahead";
 import { isRebuilding, replayDuration } from "./replayPresentation";
 
-/** 演出停留时间；取消、后台和关闭动画均立即释放等待，交互栅栏到达时自动截断。 */
+/** 演出停留时间；取消、后台和关闭动画均立即释放等待，常规交互绝不截断，仅终局栅栏到达时收尾。 */
 export function presentationDelay(
   duration: number,
   signal?: AbortSignal,
@@ -29,7 +29,7 @@ export function presentationDelay(
   )
     return Promise.resolve();
 
-  // 阅读停留平时不受加速影响；联机前方已有交互栅栏时立即折叠至 <= 30ms。
+  // 阅读停留平时不受加速影响；仅在联机前方已有终局栅栏时折叠至 <= 30ms。
   const initialDelay =
     timing === "reading"
       ? hasLivePendingBarrier()

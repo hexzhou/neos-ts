@@ -29,8 +29,8 @@ const { FACEDOWN, FACEDOWN_ATTACK, FACEDOWN_DEFENSE } = ygopro.CardPosition;
 export default async (container: Container, move: MsgMove) => {
   const context = container.context;
   const code = move.code;
-  const from = move.from;
-  const to = move.to;
+  const from = new ygopro.CardLocation(move.from);
+  const to = new ygopro.CardLocation(move.to);
   const reason = move.reason;
   const fromEmpty = from.zone === EMPTY;
   const toEmpty = to.zone === EMPTY;
@@ -63,7 +63,7 @@ export default async (container: Container, move: MsgMove) => {
     target = genCard({
       uuid: v4uuid(),
       code,
-      location: to,
+      location: new ygopro.CardLocation(to),
       counters: {},
       idleInteractivities: [],
       meta,
@@ -141,9 +141,17 @@ export default async (container: Container, move: MsgMove) => {
       ),
     }));
     for (const { card, materials } of groups) {
-      card.location.sequence += delta;
-      for (const material of materials)
-        material.location.sequence = card.location.sequence;
+      const nextSequence = card.location.sequence + delta;
+      card.location = new ygopro.CardLocation({
+        ...card.location,
+        sequence: nextSequence,
+      });
+      for (const material of materials) {
+        material.location = new ygopro.CardLocation({
+          ...material.location,
+          sequence: nextSequence,
+        });
+      }
     }
   };
   if (
@@ -173,7 +181,10 @@ export default async (container: Container, move: MsgMove) => {
       from.sequence,
     )) {
       if (overlay.location.overlay_sequence > overlay_sequence) {
-        overlay.location.overlay_sequence--;
+        overlay.location = new ygopro.CardLocation({
+          ...overlay.location,
+          overlay_sequence: overlay.location.overlay_sequence - 1,
+        });
       }
     }
   }
@@ -213,7 +224,7 @@ export default async (container: Container, move: MsgMove) => {
       [FACEDOWN, FACEDOWN_ATTACK, FACEDOWN_DEFENSE].includes(to.position))
   )
     context.cardStore.resetFieldState(target);
-  target.location = to;
+  target.location = new ygopro.CardLocation(to);
   if (fromEmpty) {
     context.cardStore.inner.push(target);
   }
@@ -235,10 +246,13 @@ export default async (container: Container, move: MsgMove) => {
     context.historyStore.putMove(context, code, from, to);
 
   for (const material of attachedMaterials) {
-    material.location.zone = to.zone;
-    material.location.controller = to.controller;
-    material.location.sequence = to.sequence;
-    material.location.position = to.position;
+    material.location = new ygopro.CardLocation({
+      ...material.location,
+      zone: to.zone,
+      controller: to.controller,
+      sequence: to.sequence,
+      position: to.position,
+    });
   }
 
   // 维护完了之后，开始播放音效和动画

@@ -157,15 +157,14 @@ test("restores the rendered board immediately when rewinding or swapping during 
     "data-replay-index",
     index!,
   );
-  expect(
-    await card.evaluate((e) => ({
-      transform: e.style.transform,
-      height: getComputedStyle(e).height,
-    })),
-  ).toEqual({
-    transform: "translate(0px, -130px) rotateX(0deg) rotateZ(180deg) scale(1)",
-    height: "120px",
-  });
+  const swappedPose = await card.evaluate((e) => ({
+    transform: e.style.transform,
+    height: getComputedStyle(e).height,
+  }));
+  expect(swappedPose.height).toBe("120px");
+  expect(swappedPose.transform).toMatch(
+    /^translate\(0px, -130px\)(?: rotateX\(0deg\))? rotateZ\(180deg\) scale\(1\)$/,
+  );
   await expect(page.getByTestId("replay-toggle")).toHaveAttribute(
     "data-replay-paused",
     "true",
@@ -553,13 +552,17 @@ test("hand shuffle changes covered faces, restores the fan and survives seeking"
   const left = page.locator('[data-card-zone="HAND"][data-card-sequence="0"]');
   const before = await left.evaluate((el) => el.style.transform);
   const sampling = left.evaluate(async (el, initial) => {
-    const surface = el.querySelector('[class*="img-wrap"]')!;
+    const surface = el.querySelector('[class*="img-wrap"]');
     const samples = [];
     do {
       samples.push({
         code: Number(el.getAttribute("data-card-code")),
         x: new DOMMatrix(getComputedStyle(el).transform).e,
-        face: new DOMMatrix(getComputedStyle(surface).transform).m33,
+        face: surface
+          ? new DOMMatrix(getComputedStyle(surface).transform).m33
+          : Math.cos(
+              (Number((el as HTMLElement).dataset.cardRy ?? 0) * Math.PI) / 180,
+            ),
       });
       await new Promise(requestAnimationFrame);
     } while (

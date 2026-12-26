@@ -3,11 +3,14 @@ import { expect, type Locator } from "@playwright/test";
 export async function expectCardFace(card: Locator, faceup: boolean) {
   await expect
     .poll(() =>
-      card
-        .locator('[class*="img-wrap"]')
-        .evaluate(
-          (element) => new DOMMatrix(getComputedStyle(element).transform).m33,
-        ),
+      card.evaluate((element) => {
+        const imgWrap = element.querySelector('[class*="img-wrap"]');
+        if (imgWrap) {
+          return new DOMMatrix(getComputedStyle(imgWrap).transform).m33;
+        }
+        const facing = element.getAttribute("data-card-facing");
+        return facing === "front" ? 1 : facing === "back" ? -1 : Number.NaN;
+      }),
     )
     .toBeCloseTo(faceup ? 1 : -1, 4);
 }
@@ -15,12 +18,14 @@ export async function expectCardFace(card: Locator, faceup: boolean) {
 export async function expectCardDepth(card: Locator, depth: number) {
   await expect
     .poll(() =>
-      card
-        .locator('[class*="img-wrap"]')
-        .evaluate(
-          (element) =>
-            new DOMMatrix(getComputedStyle(element).transform).m43 - 0.1,
-        ),
+      card.evaluate((element) => {
+        const imgWrap = element.querySelector('[class*="img-wrap"]');
+        if (imgWrap) {
+          return new DOMMatrix(getComputedStyle(imgWrap).transform).m43 - 0.1;
+        }
+        const raw = element.getAttribute("data-card-depth");
+        return raw === null ? Number.NaN : Number(raw);
+      }),
     )
     .toBeCloseTo(depth, 4);
 }

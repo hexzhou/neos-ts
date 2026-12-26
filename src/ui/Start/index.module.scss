@@ -255,9 +255,8 @@
   }
 }
 
-// 首页欢迎卡片在 baked / lite 档铺底预烘焙 neos-arrival 模糊图 + 光学渐变与顶部亮边。
-:global(html[data-neos-glass="baked"]),
-:global(html[data-neos-glass="lite"]) {
+// 首页欢迎卡片仅在 baked 档铺底预烘焙 neos-arrival 模糊图 + 光学渐变与顶部亮边。
+:global(html[data-neos-glass="baked"]) {
   .intro {
     @include glass.baked-surface(
       var(--neos-arrival-baked),
@@ -269,8 +268,7 @@
 }
 
 @media (max-width: 767px) {
-  :global(html[data-neos-glass="baked"]),
-  :global(html[data-neos-glass="lite"]) {
+  :global(html[data-neos-glass="baked"]) {
     .intro {
       @include glass.baked-surface(
         var(--neos-arrival-baked),

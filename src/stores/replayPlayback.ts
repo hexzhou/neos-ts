@@ -92,6 +92,7 @@ const GAME_MSG_ADVANCE_FLAGS: Record<string, number> = {
   update_counter: ReplayAdvanceFlag.UPDATE_COUNTER,
   update_data: ReplayAdvanceFlag.UPDATE_DATA,
   shuffle_deck: ReplayAdvanceFlag.DECK,
+  refresh_deck: ReplayAdvanceFlag.DECK,
 };
 
 export interface ReplayPlaybackState {

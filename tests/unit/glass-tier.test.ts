@@ -35,59 +35,152 @@ class MemoryStorage {
   }
 }
 
-test("触屏、低内存、低核数、减少透明或不支持 backdrop-filter 自动命中 baked 档", () => {
-  const highEndDesktop: GlassEnvironment = {
+test("纯触屏手机、极低配桌面、减少透明或不支持 backdrop-filter 自动命中 baked 档", () => {
+  const standardDesktop: GlassEnvironment = {
     coarsePointer: false,
+    finePointer: true,
     reducedTransparency: false,
     deviceMemory: 8,
-    hardwareConcurrency: 12,
+    hardwareConcurrency: 8,
     supportsBackdropFilter: true,
   };
 
-  assert.equal(resolveAutoGlassTier(highEndDesktop), "full");
+  assert.equal(resolveAutoGlassTier(standardDesktop), "full");
+  // 纯触屏移动设备（coarsePointer 为 true 且 finePointer 为 false 或未提供）
   assert.equal(
-    resolveAutoGlassTier({ ...highEndDesktop, coarsePointer: true }),
+    resolveAutoGlassTier({
+      ...standardDesktop,
+      coarsePointer: true,
+      finePointer: false,
+    }),
     "baked",
   );
   assert.equal(
-    resolveAutoGlassTier({ ...highEndDesktop, reducedTransparency: true }),
+    resolveAutoGlassTier({
+      coarsePointer: true,
+      reducedTransparency: false,
+      deviceMemory: 8,
+      hardwareConcurrency: 8,
+      supportsBackdropFilter: true,
+    }),
+    "baked",
+  );
+  // 开启系统减少透明度或浏览器不支持 backdrop-filter
+  assert.equal(
+    resolveAutoGlassTier({ ...standardDesktop, reducedTransparency: true }),
     "baked",
   );
   assert.equal(
-    resolveAutoGlassTier({ ...highEndDesktop, deviceMemory: 4 }),
+    resolveAutoGlassTier({ ...standardDesktop, supportsBackdropFilter: false }),
+    "baked",
+  );
+  // 明确极低配桌面（内存 <= 2GB 或核心数 <= 2 核）
+  assert.equal(
+    resolveAutoGlassTier({ ...standardDesktop, deviceMemory: 2 }),
     "baked",
   );
   assert.equal(
-    resolveAutoGlassTier({ ...highEndDesktop, deviceMemory: 2 }),
+    resolveAutoGlassTier({ ...standardDesktop, deviceMemory: 1 }),
     "baked",
   );
   assert.equal(
-    resolveAutoGlassTier({ ...highEndDesktop, hardwareConcurrency: 4 }),
-    "baked",
-  );
-  assert.equal(
-    resolveAutoGlassTier({ ...highEndDesktop, supportsBackdropFilter: false }),
+    resolveAutoGlassTier({ ...standardDesktop, hardwareConcurrency: 2 }),
     "baked",
   );
 });
 
-test("中配桌面自动命中 lite 均衡档，高配桌面与未知内存环境保留 full 档", () => {
+test("明确双低配桌面命中 lite 档，带触控屏笔记本与常规桌面默认保持 full 档", () => {
+  // 明确双低配（deviceMemory <= 4 且 hardwareConcurrency <= 4，均高于极低配阈值 2）
   assert.equal(
     resolveAutoGlassTier({
       coarsePointer: false,
+      finePointer: true,
       reducedTransparency: false,
-      deviceMemory: 8,
-      hardwareConcurrency: 6,
+      deviceMemory: 4,
+      hardwareConcurrency: 4,
       supportsBackdropFilter: true,
     }),
     "lite",
   );
   assert.equal(
     resolveAutoGlassTier({
-      coarsePointer: false,
+      coarsePointer: true,
+      finePointer: true,
+      reducedTransparency: false,
+      deviceMemory: 4,
+      hardwareConcurrency: 4,
+      supportsBackdropFilter: true,
+    }),
+    "lite",
+  );
+
+  // 带触控屏笔记本 / 随航 / 数位板（coarsePointer: true 且 finePointer: true）保持 full
+  assert.equal(
+    resolveAutoGlassTier({
+      coarsePointer: true,
+      finePointer: true,
+      reducedTransparency: false,
+      deviceMemory: 8,
+      hardwareConcurrency: 8,
+      supportsBackdropFilter: true,
+    }),
+    "full",
+  );
+  assert.equal(
+    resolveAutoGlassTier({
+      coarsePointer: true,
+      finePointer: true,
       reducedTransparency: false,
       deviceMemory: undefined,
       hardwareConcurrency: 8,
+      supportsBackdropFilter: true,
+    }),
+    "full",
+  );
+
+  // Chrome 指纹保护常见的 4GB / 8 核常规桌面与 8GB / 4 核桌面均保持 full
+  assert.equal(
+    resolveAutoGlassTier({
+      coarsePointer: false,
+      finePointer: true,
+      reducedTransparency: false,
+      deviceMemory: 4,
+      hardwareConcurrency: 8,
+      supportsBackdropFilter: true,
+    }),
+    "full",
+  );
+  assert.equal(
+    resolveAutoGlassTier({
+      coarsePointer: false,
+      finePointer: true,
+      reducedTransparency: false,
+      deviceMemory: 8,
+      hardwareConcurrency: 4,
+      supportsBackdropFilter: true,
+    }),
+    "full",
+  );
+
+  // 6 核 Mac/PC 桌面与未暴露 deviceMemory 的 Safari/Firefox 桌面均保持 full
+  assert.equal(
+    resolveAutoGlassTier({
+      coarsePointer: false,
+      finePointer: true,
+      reducedTransparency: false,
+      deviceMemory: 8,
+      hardwareConcurrency: 6,
+      supportsBackdropFilter: true,
+    }),
+    "full",
+  );
+  assert.equal(
+    resolveAutoGlassTier({
+      coarsePointer: false,
+      finePointer: true,
+      reducedTransparency: false,
+      deviceMemory: undefined,
+      hardwareConcurrency: 4,
       supportsBackdropFilter: true,
     }),
     "full",
@@ -177,16 +270,22 @@ test("initGlassTier 与 setGlassTierPreference 在 DOM 环境中联动更新并�
     },
   };
   let coarseMatches = true;
+  let fineMatches = false;
   const mediaListeners = new Map<string, Set<() => void>>();
 
   const origWindow = globalThis.window;
   const origDocument = globalThis.document;
   const origLocalStorage = globalThis.localStorage;
+  const origNavigator = globalThis.navigator;
 
   t.after(() => {
     setGlassTierPreference("auto");
     if (origWindow === undefined) Reflect.deleteProperty(globalThis, "window");
-    else Object.defineProperty(globalThis, "window", { value: origWindow, configurable: true });
+    else
+      Object.defineProperty(globalThis, "window", {
+        value: origWindow,
+        configurable: true,
+      });
     if (origDocument === undefined)
       Reflect.deleteProperty(globalThis, "document");
     else
@@ -201,8 +300,19 @@ test("initGlassTier 与 setGlassTierPreference 在 DOM 环境中联动更新并�
         value: origLocalStorage,
         configurable: true,
       });
+    if (origNavigator === undefined)
+      Reflect.deleteProperty(globalThis, "navigator");
+    else
+      Object.defineProperty(globalThis, "navigator", {
+        value: origNavigator,
+        configurable: true,
+      });
   });
 
+  Object.defineProperty(globalThis, "navigator", {
+    value: { deviceMemory: 8, hardwareConcurrency: 8 },
+    configurable: true,
+  });
   Object.defineProperty(globalThis, "localStorage", {
     value: storage,
     configurable: true,
@@ -221,7 +331,9 @@ test("initGlassTier 与 setGlassTierPreference 在 DOM 环境中联动更新并�
         }
         return {
           get matches() {
-            return query === "(any-pointer: coarse)" ? coarseMatches : false;
+            if (query === "(any-pointer: coarse)") return coarseMatches;
+            if (query === "(pointer: fine)") return fineMatches;
+            return false;
           },
           addEventListener(_type: string, cb: () => void) {
             listeners?.add(cb);
@@ -241,18 +353,27 @@ test("initGlassTier 与 setGlassTierPreference 在 DOM 环境中联动更新并�
   });
   t.after(unsubscribe);
 
+  // 纯触屏设备（coarse=true, fine=false）初始自动命中 baked
   const initial = initGlassTier({ assetsPath: "/neos-assets" });
   assert.equal(initial, "baked");
   assert.equal(fakeRoot.dataset.neosGlass, "baked");
+
+  // 接入鼠标/触控板变为混合指针设备（coarse=true, fine=true）时自动升级为 full
+  fineMatches = true;
+  for (const listener of mediaListeners.get("(pointer: fine)") ?? []) {
+    listener();
+  }
+  assert.equal(fakeRoot.dataset.neosGlass, "full");
 
   const forced = setGlassTierPreference("lite");
   assert.equal(forced, "lite");
   assert.equal(fakeRoot.dataset.neosGlass, "lite");
   assert.equal(storage.getItem(GLASS_TIER_STORAGE_KEY), "lite");
-  assert.ok(notifications >= 1);
+  assert.ok(notifications >= 2);
 
   coarseMatches = false;
   setGlassTierPreference("auto");
+  assert.equal(fakeRoot.dataset.neosGlass, "full");
   assert.equal(storage.getItem(GLASS_TIER_STORAGE_KEY), null);
 });
 
@@ -337,4 +458,30 @@ test("预烘焙模糊背景图全部存在且体积小于 3KB，所有卡套均�
       `卡套 ${name} 尺寸超标: ${dims.width}x${dims.height}`,
     );
   }
+});
+
+test("controls.scss 保持 baked 与 lite 分离且 Scrollbar 区分主指针 fine", () => {
+  const root = process.cwd();
+  const controlsScss = readFileSync(
+    path.join(root, "src", "styles", "controls.scss"),
+    "utf8",
+  );
+  assert.doesNotMatch(
+    controlsScss,
+    /html\[data-neos-glass="baked"\],\s*html\[data-neos-glass="lite"\]/,
+  );
+  const liteBlockMatch = controlsScss.match(
+    /html\[data-neos-glass="lite"\]\s*\{[\s\S]*$/,
+  );
+  assert.ok(liteBlockMatch, "应定义独立的 html[data-neos-glass=\"lite\"] 样式块");
+  assert.match(liteBlockMatch[0], /--neos-pane-backdrop:\s*blur\(8px\)/);
+  assert.doesNotMatch(liteBlockMatch[0], /saturate\(/);
+
+  const scrollbarTsx = readFileSync(
+    path.join(root, "src", "ui", "Shared", "Scrollbar", "index.tsx"),
+    "utf8",
+  );
+  assert.match(scrollbarTsx, /\(any-pointer:\s*coarse\)/);
+  assert.match(scrollbarTsx, /\(pointer:\s*fine\)/);
+  assert.match(scrollbarTsx, /coarsePointer\s*&&\s*!finePointer/);
 });

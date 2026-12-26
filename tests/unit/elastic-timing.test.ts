@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
+import * as nodeCrypto from "node:crypto";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { compileFunction } from "node:vm";
+
+import { build } from "esbuild";
+import * as wire from "ygopro-msg-encode";
 
 import { YgoProPacket } from "../../src/api/ocgcore/ocgAdapter/packet.ts";
 import {
+  CTOS_TIME_CONFIRM,
   MSG_ANNOUNCE_CARD,
   MSG_ATTACK,
   MSG_CONFIRM_CARDS,
@@ -14,10 +21,12 @@ import {
   MSG_SELECT_BATTLE_CMD,
   MSG_SELECT_CARD,
   MSG_SELECT_CHAIN,
+  MSG_SELECT_EFFECTYN,
   MSG_SELECT_IDLE_CMD,
   MSG_SELECT_OPTION,
   MSG_SELECT_PLACE,
   MSG_START,
+  MSG_TAG_SWAP,
   MSG_UPDATE_DATA,
   MSG_WAITING,
   MSG_WIN,
@@ -56,35 +65,48 @@ const stoc = (proto: number, ...payload: number[]) =>
 const game = (opcode: number, ...rest: number[]) =>
   stoc(STOC_GAME_MSG, opcode, ...rest);
 
-test("精准识别旁路快车道包、交互栅栏包与演出动画包", () => {
+test("精准识别旁路快车道包、终局栅栏包、常规交互包（非腰斩栅栏）与演出动画包", () => {
   assert.equal(isTimeLimitPacket(stoc(STOC_TIME_LIMIT, 0, 180, 0)), true);
   assert.equal(isChatPacket(stoc(STOC_CHAT, 0, 0, 0, 0)), true);
   assert.equal(isBarrierPacket(stoc(STOC_TIME_LIMIT, 0, 180, 0)), false);
   assert.equal(isBarrierPacket(stoc(STOC_CHAT, 0, 0, 0, 0)), false);
 
-  // 顶层 STOC 栅栏与 GAME_MSG 交互/确认/胜负栅栏
+  // 仅真正的终局/换边/错误包属于紧急栅栏
   for (const packet of [
     stoc(STOC_DUEL_END),
     stoc(STOC_CHANGE_SIDE),
     stoc(STOC_ERROR_MSG),
+    game(MSG_WIN),
+  ]) {
+    assert.equal(
+      isBarrierPacket(packet),
+      true,
+      `proto=${packet.proto} op=${packet.exData[0]}`,
+    );
+  }
+
+  // 常规玩家交互决策包与确认包全部移出腰斩栅栏，确保正常对局动画 1:1 原速完整播放
+  for (const promptPacket of [
     stoc(STOC_SELECT_HAND),
     stoc(STOC_SELECT_TP),
-    game(MSG_WIN),
+    game(1), // MSG_RETRY
     game(MSG_SELECT_IDLE_CMD),
     game(MSG_SELECT_BATTLE_CMD),
     game(MSG_SELECT_CHAIN),
+    game(MSG_SELECT_EFFECTYN),
     game(MSG_SELECT_CARD),
     game(MSG_SELECT_OPTION),
     game(MSG_SELECT_PLACE),
     game(MSG_CONFIRM_CARDS),
     game(MSG_ANNOUNCE_CARD),
     game(13), // MSG_SELECT_YESNO
+    game(25), // MSG_SORT_CARD
     game(132), // MSG_ROCK_PAPER_SCISSORS
   ]) {
     assert.equal(
-      isBarrierPacket(packet),
-      true,
-      `proto=${packet.proto} op=${packet.exData[0]}`,
+      isBarrierPacket(promptPacket),
+      false,
+      `prompt proto=${promptPacket.proto} op=${promptPacket.exData[0]} should not be barrier`,
     );
   }
 
@@ -95,6 +117,7 @@ test("精准识别旁路快车道包、交互栅栏包与演出动画包", () =>
     game(MSG_MOVE),
     game(MSG_NEW_PHASE),
     game(MSG_ATTACK),
+    game(MSG_CONFIRM_CARDS),
     game(70), // MSG_CHAINING
     game(111), // MSG_BATTLE
   ]) {
@@ -112,36 +135,29 @@ test("精准识别旁路快车道包、交互栅栏包与演出动画包", () =>
   }
 });
 
-test("三档时间缩放严格符合无积压 1.0、积压平滑提速与 Prompt Barrier 冲刺公式", () => {
-  // 档位 1：无积压、无栅栏
-  assert.deepEqual(
-    computeTimeScale({
-      pendingAnimPackets: 0,
-      packetsBeforeBarrier: 0,
-      animPacketsBeforeBarrier: 0,
-      hasPendingBarrier: false,
-      barrierWaitMs: 0,
-    }),
-    { tier: 1, timeScale: 1.0 },
-  );
-  assert.deepEqual(
-    computeTimeScale({
-      pendingAnimPackets: 1,
-      packetsBeforeBarrier: 0,
-      animPacketsBeforeBarrier: 0,
-      hasPendingBarrier: false,
-      barrierWaitMs: 0,
-    }),
-    { tier: 1, timeScale: 1.0 },
-  );
+test("三档时间缩放严格符合正常对局(<=5包) 1.0x 原速、超长积压(>=6包)温和提速与终局栅栏冲刺公式", () => {
+  // 档位 1：正常对局（pendingAnimPackets <= 5）且无终局栅栏，严格保持 1.0x 原速
+  for (const pending of [0, 1, 2, 3, 4, 5]) {
+    assert.deepEqual(
+      computeTimeScale({
+        pendingAnimPackets: pending,
+        packetsBeforeBarrier: 0,
+        animPacketsBeforeBarrier: 0,
+        hasPendingBarrier: false,
+        barrierWaitMs: 0,
+      }),
+      { tier: 1, timeScale: 1.0 },
+      `pending=${pending} must stay tier 1 (1.0x)`,
+    );
+  }
 
-  // 档位 2：无栅栏且积压 >= 2 包 -> min(3.0, 1.0 + 0.35 * (N - 1))
+  // 档位 2：无终局栅栏且超长积压 >= 6 包 -> min(1.8, 1.0 + 0.12 * (N - 5))
   const tier2Cases: [number, number][] = [
-    [2, 1.35],
-    [3, 1.7],
-    [5, 2.4],
-    [7, 3.0],
-    [20, 3.0],
+    [6, 1.12],
+    [7, 1.24],
+    [10, 1.6],
+    [12, 1.8],
+    [20, 1.8],
   ];
   for (const [pending, expected] of tier2Cases) {
     const res = computeTimeScale({
@@ -158,7 +174,7 @@ test("三档时间缩放严格符合无积压 1.0、积压平滑提速与 Prompt
     );
   }
 
-  // 档位 3：交互栅栏 -> clamp(K * 200 / max(40, 220 - barrierWaitMs), 2.5, 8.0)
+  // 档位 3：终局/异常栅栏 -> clamp(K * 200 / max(40, 220 - barrierWaitMs), 2.5, 8.0)
   assert.equal(MAX_BARRIER_LAG_MS, 220);
   const b1 = computeTimeScale({
     pendingAnimPackets: 1,
@@ -198,34 +214,57 @@ test("三档时间缩放严格符合无积压 1.0、积压平滑提速与 Prompt
   assert.deepEqual(b4, { tier: 3, timeScale: 5.0 });
 });
 
-test("前瞻队列精确追踪积压与栅栏生命周期，并在中途栅栏抵达时广播收尾信号", () => {
+test("前瞻队列在常规交互包紧随到达时保持 1.0x 不腰斩，仅在超长积压切入档位 2、终局栅栏抵达时广播收尾信号", () => {
   let clock = 1000;
   const queue = new PacketLookaheadQueue(() => clock);
   const signals: number[] = [];
   queue.onBarrierArrived((pressure) => signals.push(pressure.timeScale));
 
-  // 单包进入并开始执行：档位 1，无栅栏信号
+  // 真实联机典型合并帧：[MSG_NEW_PHASE, MSG_DRAW, MSG_MOVE, MSG_CHAINING, MSG_SELECT_IDLE_CMD]
+  // 含 4 个动画包 + 1 个常规玩家交互决策包：严格保持档位 1 (1.0x) 且绝不触发腰斩栅栏！
+  const phase1 = game(MSG_NEW_PHASE);
+  const draw1 = game(MSG_DRAW);
   const move1 = game(MSG_MOVE);
-  queue.enqueue([move1], clock);
-  queue.beginDispatch(move1);
-  assert.equal(queue.getPressure().tier, 1);
-  assert.equal(queue.getPressure().timeScale, 1.0);
+  const chain1 = game(70); // MSG_CHAINING
+  const idlePrompt = game(MSG_SELECT_IDLE_CMD);
+  queue.enqueue([phase1, draw1, move1, chain1, idlePrompt], clock);
+  queue.beginDispatch(phase1);
+  const pNormal = queue.getPressure();
+  assert.equal(pNormal.pendingAnimPackets, 4);
+  assert.equal(pNormal.hasPendingBarrier, false);
+  assert.equal(pNormal.tier, 1);
+  assert.equal(pNormal.timeScale, 1.0);
   assert.equal(signals.length, 0);
 
-  // 追加两个动画包：切入档位 2（pendingAnimPackets = 3 => 1.7x）
+  // 追加 3 个动画包（pendingAnimPackets = 7 >= 6）：温和切入档位 2（1.24x），仍不触发腰斩栅栏
   const move2 = game(MSG_MOVE);
-  const draw1 = game(MSG_DRAW);
-  queue.enqueue([move2, draw1], clock);
+  const move3 = game(MSG_MOVE);
+  const draw2 = game(MSG_DRAW);
+  queue.enqueue([move2, move3, draw2], clock);
   const p2 = queue.getPressure();
   assert.equal(p2.tier, 2);
-  assert.equal(p2.pendingAnimPackets, 3);
-  assert.ok(Math.abs(p2.timeScale - 1.7) < 1e-9);
+  assert.equal(p2.pendingAnimPackets, 7);
+  assert.ok(Math.abs(p2.timeScale - 1.24) < 1e-9);
   assert.equal(signals.length, 0);
 
-  // 中途交互栅栏包抵达：立刻触发 onBarrierArrived，进入档位 3
+  // 消化前 5 个包，剩余 move2(在途), move3, draw2（共 3 个动画包）
+  queue.endDispatch(phase1);
+  queue.beginDispatch(draw1);
+  queue.endDispatch(draw1);
+  queue.beginDispatch(move1);
+  queue.endDispatch(move1);
+  queue.beginDispatch(chain1);
+  queue.endDispatch(chain1);
+  queue.beginDispatch(idlePrompt);
+  queue.endDispatch(idlePrompt);
+  queue.beginDispatch(move2);
+  assert.equal(queue.getPressure().tier, 1);
+  assert.equal(queue.getPressure().timeScale, 1.0);
+
+  // 中途真正终局栅栏包（MSG_WIN）抵达：立刻触发 onBarrierArrived，进入档位 3
   clock = 1050;
-  const prompt = game(MSG_SELECT_IDLE_CMD);
-  queue.enqueue([prompt], clock);
+  const winPacket = game(MSG_WIN);
+  queue.enqueue([winPacket], clock);
   assert.equal(signals.length, 1);
   assert.ok(signals[0] >= 2.5);
   const p3 = queue.getPressure(1150);
@@ -236,21 +275,21 @@ test("前瞻队列精确追踪积压与栅栏生命周期，并在中途栅栏�
   assert.equal(p3.barrierWaitMs, 100);
   assert.ok(Math.abs(p3.timeScale - 600 / 120) < 1e-9);
 
-  // 逐个消化前置包后，轮到交互栅栏包自身开始执行时自动退出档位 3
-  queue.endDispatch(move1);
-  queue.beginDispatch(move2);
-  assert.equal(queue.getPressure(1150).packetsBeforeBarrier, 2);
+  // 逐个消化前置包后，轮到终局栅栏包自身开始执行时自动退出档位 3
   queue.endDispatch(move2);
-  queue.beginDispatch(draw1);
+  queue.beginDispatch(move3);
+  assert.equal(queue.getPressure(1150).packetsBeforeBarrier, 2);
+  queue.endDispatch(move3);
+  queue.beginDispatch(draw2);
   assert.equal(queue.getPressure(1150).packetsBeforeBarrier, 1);
-  queue.endDispatch(draw1);
+  queue.endDispatch(draw2);
 
-  queue.beginDispatch(prompt);
-  const atPrompt = queue.getPressure(1160);
-  assert.equal(atPrompt.hasPendingBarrier, false);
-  assert.equal(atPrompt.tier, 1);
-  assert.equal(atPrompt.timeScale, 1.0);
-  queue.endDispatch(prompt);
+  queue.beginDispatch(winPacket);
+  const atWin = queue.getPressure(1160);
+  assert.equal(atWin.hasPendingBarrier, false);
+  assert.equal(atWin.tier, 1);
+  assert.equal(atWin.timeScale, 1.0);
+  queue.endDispatch(winPacket);
   assert.equal(queue.hasWorkAhead(), false);
 });
 
@@ -278,7 +317,7 @@ test("全局活跃联机队列支持解绑隔离（回放态恒 1.0）且旧连�
 
   const qA = attachLookahead(connA, () => 2000);
   const m1 = game(MSG_MOVE);
-  qA.enqueue([m1, game(MSG_SELECT_CHAIN)], 2000);
+  qA.enqueue([m1, game(MSG_WIN)], 2000);
   assert.equal(barrierCount, 1);
   assert.equal(hasLivePendingBarrier(), true);
   assert.ok(getLiveTimeScale() >= 2.5);
@@ -286,8 +325,19 @@ test("全局活跃联机队列支持解绑隔离（回放态恒 1.0）且旧连�
   // 切换到新连接 B 后再销毁旧连接 A，不得影响 B
   const qB = attachLookahead(connB, () => 3000);
   detachLookahead(connA);
-  qB.enqueue([game(MSG_MOVE), game(MSG_DRAW)], 3000);
+  qB.enqueue(
+    [
+      game(MSG_MOVE),
+      game(MSG_DRAW),
+      game(MSG_MOVE),
+      game(MSG_DRAW),
+      game(MSG_MOVE),
+      game(MSG_DRAW),
+    ],
+    3000,
+  );
   assert.equal(getLiveLookaheadPressure().tier, 2);
+  assert.ok(Math.abs(getLiveTimeScale() - 1.12) < 1e-9);
 
   // 进入回放调用 detachLookahead() 后，全局缩放立即回归 1.0
   detachLookahead();
@@ -355,4 +405,1126 @@ test("权威读秒 pendingAuthoritative 在中间非交互包 stopClock 后仍�
   // 再过 649ms 尚未满整秒仍显示 178；再过 650ms 刚好满 3000ms 跳到 177
   assert.equal(remainingTime(sides.me, receivedAt, 102_350 + 649), 178);
   assert.equal(remainingTime(sides.me, receivedAt, 102_350 + 650), 177);
+});
+
+// 打包真实的 socket.ts + handleTimeLimit + start.ts + matStore，端到端验证跨队列时序与权威席位确认。
+const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
+const { outputFiles: liveTimingBundle } = await build({
+  stdin: {
+    loader: "ts",
+    contents: `
+      export { subscribe } from "valtio";
+      export { ygopro } from "@/api/ocgcore/protocol";
+      export { Container } from "@/container";
+      export { getUIContainer, initUIContainer } from "@/container/compat";
+      export { registerDuelPresentation } from "@/infra/duelPresentationBus";
+      export { detachLookahead, getLookahead } from "@/infra/packetLookahead";
+      export {
+        closeSocket,
+        initSocket,
+      } from "@/middleware/socket";
+      export { DuelResume } from "@/service/duelResume";
+      export { default as onMsgDraw } from "@/service/duel/draw";
+      export { default as onMsgMove } from "@/service/duel/move";
+      export { default as onMsgPosChange } from "@/service/duel/posChange";
+      export { default as onMsgShuffleDeck } from "@/service/duel/shuffleDeck";
+      export { default as onMsgShuffleSetCard } from "@/service/duel/shuffleSetCard";
+      export { default as onMsgStart } from "@/service/duel/start";
+      export { default as onMsgSwap } from "@/service/duel/swap";
+      export { default as onMsgSwapGraveDeck } from "@/service/duel/swapGraveDeck";
+      export { default as handleTimeLimit } from "@/service/duel/timeLimit";
+      export { default as onMsgUpdateData } from "@/service/duel/updateData";
+      export {
+        cardStore,
+        decodeStartSelfType,
+        matStore,
+        placeStore,
+        replayStore,
+        resetUniverse,
+        roomStore,
+      } from "@/stores";
+    `,
+    resolveDir: repoRoot,
+  },
+  tsconfig: fileURLToPath(new URL("../../tsconfig.json", import.meta.url)),
+  bundle: true,
+  platform: "node",
+  format: "cjs",
+  write: false,
+  define: {
+    "import.meta.env.DEV": "false",
+    "import.meta.env.BASE_URL": '"/"',
+    "import.meta.env.MODE": '"test"',
+    "import.meta.env.NEOS_DIAGNOSTICS_RELEASE": '""',
+  },
+  plugins: [
+    {
+      name: "stub-heavy-browser-deps",
+      setup(b) {
+        b.onResolve({ filter: /deckStore$/ }, () => ({
+          path: "stub-deck-store",
+          namespace: "stub",
+        }));
+        b.onLoad({ filter: /^stub-deck-store$/, namespace: "stub" }, () => ({
+          contents: `
+            export const emptyDeck = { deckName: "", main: [], extra: [], side: [] };
+            export const deckStore = { reset() {} };
+          `,
+          loader: "ts",
+        }));
+        b.onResolve({ filter: /^@\/middleware\/sqlite/ }, () => ({
+          path: "stub-sqlite",
+          namespace: "stub",
+        }));
+        b.onLoad({ filter: /^stub-sqlite$/, namespace: "stub" }, () => ({
+          contents: `
+            export const sqliteCmd = {};
+            export const emptySearchConditions = {};
+            export const isCardDatabaseReady = () => false;
+            export const searchCardAsync = async () => [];
+            export default () => ({});
+          `,
+          loader: "ts",
+        }));
+        b.onResolve({ filter: /^@\/infra\/diagnostics$/ }, () => ({
+          path: "stub-diag",
+          namespace: "stub",
+        }));
+        b.onLoad({ filter: /^stub-diag$/, namespace: "stub" }, () => ({
+          contents: `
+            export const failLive = () => {};
+            export const liveProgress = () => {};
+            export const activeId = () => "";
+          `,
+          loader: "ts",
+        }));
+        b.onResolve({ filter: /^@\/api\/cards$/ }, () => ({
+          path: "stub-api-cards",
+          namespace: "stub",
+        }));
+        b.onLoad({ filter: /^stub-api-cards$/, namespace: "stub" }, () => ({
+          contents: `
+            export function fetchCard(id) {
+              return { id, data: {}, text: { name: id ? "Card-" + id : "" } };
+            }
+          `,
+          loader: "ts",
+        }));
+        b.onResolve({ filter: /^@\/infra\/audio$/ }, () => ({
+          path: "stub-audio",
+          namespace: "stub",
+        }));
+        b.onLoad({ filter: /^stub-audio$/, namespace: "stub" }, () => ({
+          contents: `
+            export const AudioActionType = {};
+            export function playEffect() {}
+          `,
+          loader: "ts",
+        }));
+        b.onResolve({ filter: /^@\/api$/ }, () => ({
+          path: "stub-api",
+          namespace: "stub",
+        }));
+        b.onLoad({ filter: /^stub-api$/, namespace: "stub" }, () => ({
+          contents: `
+            export { ygopro } from "@/api/ocgcore/protocol";
+            import { CTOS_TIME_CONFIRM } from "@/api/ocgcore/ocgAdapter/protoDecl";
+            export const Region = { System: "system", Victory: "victory" };
+            export const DESCRIPTION_LIMIT = 10000;
+            export function sendTimeConfirm(conn) {
+              const pkt = new Uint8Array([1, 0, CTOS_TIME_CONFIRM]);
+              conn.ws.send(pkt);
+            }
+            export function fetchCard(id) {
+              return { id, data: {}, text: { name: id ? "Card-" + id : "" } };
+            }
+            export function getCardDisplayName(id) {
+              return id ? "Card-" + id : "";
+            }
+            export const searchCards = () => [];
+            export const searchCardAsync = async () => [];
+            export const sendSelectMultiResponse = () => {};
+            export const sendSelectSingleResponse = () => {};
+            export const sendSelectPlaceResponse = () => {};
+            export const sendSelectCounterResponse = () => {};
+            export const sendSelectEffectYnResponse = () => {};
+            export const sendSelectOptionResponse = () => {};
+            export const sendSelectPositionResponse = () => {};
+            export const sendSortCardResponse = () => {};
+            export function fetchStrings() {
+              return "";
+            }
+            export function getStrings() {
+              return "";
+            }
+          `,
+          resolveDir: repoRoot,
+          loader: "ts",
+        }));
+        b.onResolve({ filter: /^@\/hook$/ }, () => ({
+          path: "stub-hook",
+          namespace: "stub",
+        }));
+        b.onLoad({ filter: /^stub-hook$/, namespace: "stub" }, () => ({
+          contents: `export const useEnv = () => ({ DEV: false });`,
+          loader: "ts",
+        }));
+        b.onResolve({ filter: /^@\/infra$/ }, () => ({
+          path: "stub-infra",
+          namespace: "stub",
+        }));
+        b.onLoad({ filter: /^stub-infra$/, namespace: "stub" }, () => ({
+          contents: `
+            export const sleep = () => Promise.resolve();
+            export class LocalReplayStream {}
+            export class WebSocketStream {
+              ip;
+              ws;
+              cancelled = false;
+              _closed = false;
+              _onMessage;
+              constructor(ip, _onOpen, _onState, onMessage) {
+                this.ip = ip;
+                this._onMessage = onMessage;
+                this.ws = {
+                  readyState: 1,
+                  sent: [],
+                  send(payload) {
+                    this.sent.push(new Uint8Array(payload));
+                  },
+                };
+              }
+              isClosed() {
+                return this._closed;
+              }
+              close() {
+                this._closed = true;
+                this.cancelled = true;
+                this.ws.readyState = 3;
+              }
+              async receiveFrame(packets) {
+                const chunks = packets.map((p) => p.serialize());
+                const total = chunks.reduce((s, c) => s + c.byteLength, 0);
+                const merged = new Uint8Array(total);
+                let offset = 0;
+                for (const c of chunks) {
+                  merged.set(c, offset);
+                  offset += c.byteLength;
+                }
+                const frame = this._onMessage({ data: merged.buffer });
+                await Promise.resolve();
+                return frame;
+              }
+            }
+          `,
+          loader: "ts",
+        }));
+        b.onResolve({ filter: /onSocketOpen$/ }, () => ({
+          path: "stub-open",
+          namespace: "stub",
+        }));
+        b.onLoad({ filter: /^stub-open$/, namespace: "stub" }, () => ({
+          contents: `export default function handleSocketOpen() {}`,
+          loader: "ts",
+        }));
+        b.onResolve({ filter: /^@\/service\/room\/chat$/ }, () => ({
+          path: "stub-chat",
+          namespace: "stub",
+        }));
+        b.onLoad({ filter: /^stub-chat$/, namespace: "stub" }, () => ({
+          contents: `export default function handleChat() {}`,
+          loader: "ts",
+        }));
+      },
+    },
+  ],
+});
+
+if (typeof (globalThis as Record<string, unknown>).window === "undefined") {
+  Object.assign(globalThis, { window: {} });
+}
+if (typeof (globalThis as Record<string, unknown>).document === "undefined") {
+  Object.assign(globalThis, {
+    document: {
+      hidden: true,
+      documentElement: {
+        dataset: {},
+        style: { setProperty() {}, removeProperty() {} },
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    },
+  });
+}
+Object.defineProperty(globalThis, "localStorage", {
+  value: {
+    getItem: () => null,
+    setItem() {},
+    removeItem() {},
+  },
+  configurable: true,
+});
+if (typeof (globalThis as Record<string, unknown>).WebSocket === "undefined") {
+  Object.assign(globalThis, { WebSocket: { OPEN: 1, CLOSED: 3 } });
+}
+if (
+  typeof (console as unknown as Record<string, unknown>).color !== "function"
+) {
+  (console as unknown as Record<string, unknown>).color = () => () => {};
+}
+
+interface FakeSocketConn {
+  ws: { readyState: number; sent: Uint8Array[]; send(p: Uint8Array): void };
+  cancelled: boolean;
+  isClosed(): boolean;
+  close(): void;
+  receiveFrame(packets: YgoProPacket[]): Promise<unknown>;
+}
+
+const liveTimingMod = { exports: {} as Record<string, unknown> };
+compileFunction(liveTimingBundle[0].text, ["module", "require"])(
+  liveTimingMod,
+  (id: string) => {
+    if (id === "ygopro-msg-encode") return wire;
+    if (id === "crypto" || id === "node:crypto") return nodeCrypto;
+    throw new Error(`Unexpected external import: ${id}`);
+  },
+);
+
+const {
+  subscribe,
+  ygopro,
+  getUIContainer,
+  initUIContainer,
+  registerDuelPresentation,
+  getLookahead,
+  closeSocket,
+  initSocket,
+  DuelResume,
+  onMsgDraw,
+  onMsgMove,
+  onMsgPosChange,
+  onMsgShuffleDeck,
+  onMsgShuffleSetCard,
+  onMsgStart,
+  onMsgSwap,
+  onMsgSwapGraveDeck,
+  handleTimeLimit,
+  onMsgUpdateData,
+  cardStore,
+  decodeStartSelfType,
+  matStore,
+  placeStore,
+  resetUniverse,
+  roomStore,
+} = liveTimingMod.exports as {
+  subscribe: typeof import("valtio").subscribe;
+  ygopro: typeof import("../../src/api/ocgcore/protocol.ts").ygopro;
+  getUIContainer: () => unknown;
+  initUIContainer: (conn: unknown) => void;
+  registerDuelPresentation: typeof import("../../src/infra/duelPresentationBus.ts").registerDuelPresentation;
+  getLookahead: typeof import("../../src/infra/packetLookahead.ts").getLookahead;
+  closeSocket: (conn: unknown) => void;
+  initSocket: (info: {
+    duel: import("../../src/middleware/socket.ts").LiveDuel;
+    spectate?: boolean;
+    resume?: import("../../src/service/duelResume.ts").DuelResume;
+    onRestored?: () => void;
+    ip: string;
+    player: string;
+    passWd: string;
+    onState: () => void;
+  }) => FakeSocketConn;
+  DuelResume: typeof import("../../src/service/duelResume.ts").DuelResume;
+  onMsgDraw: (
+    container: unknown,
+    draw: import("../../src/api/ocgcore/protocol.ts").ygopro.StocGameMessage.MsgDraw,
+  ) => Promise<void>;
+  onMsgMove: (
+    container: unknown,
+    move: import("../../src/api/ocgcore/protocol.ts").ygopro.StocGameMessage.MsgMove,
+  ) => Promise<void>;
+  onMsgPosChange: (
+    container: unknown,
+    posChange: import("../../src/api/ocgcore/protocol.ts").ygopro.StocGameMessage.MsgPosChange,
+  ) => Promise<void>;
+  onMsgShuffleDeck: (
+    container: unknown,
+    shuffleDeck: import("../../src/api/ocgcore/protocol.ts").ygopro.StocGameMessage.MsgShuffleDeck,
+  ) => Promise<void>;
+  onMsgShuffleSetCard: (
+    container: unknown,
+    shuffleSetCard: import("../../src/api/ocgcore/protocol.ts").ygopro.StocGameMessage.MsgShuffleSetCard,
+  ) => Promise<void>;
+  onMsgStart: (
+    container: unknown,
+    start: import("../../src/api/ocgcore/protocol.ts").ygopro.StocGameMessage.MsgStart,
+  ) => Promise<void>;
+  onMsgSwap: (
+    container: unknown,
+    swap: import("../../src/api/ocgcore/protocol.ts").ygopro.StocGameMessage.MsgSwap,
+  ) => Promise<void>;
+  onMsgSwapGraveDeck: (
+    container: unknown,
+    swapGraveDeck: import("../../src/api/ocgcore/protocol.ts").ygopro.StocGameMessage.MsgSwapGraveDeck,
+  ) => Promise<void>;
+  handleTimeLimit: typeof import("../../src/service/duel/timeLimit.ts").default;
+  onMsgUpdateData: (
+    container: unknown,
+    updateData: import("../../src/api/ocgcore/protocol.ts").ygopro.StocGameMessage.MsgUpdateData,
+  ) => Promise<void>;
+  cardStore: typeof import("../../src/stores/cardStore.ts").cardStore;
+  decodeStartSelfType: typeof import("../../src/stores/matStore/store.ts").decodeStartSelfType;
+  matStore: typeof import("../../src/stores/matStore/store.ts").matStore;
+  placeStore: typeof import("../../src/stores/placeStore.ts").placeStore;
+  resetUniverse: () => void;
+  roomStore: typeof import("../../src/stores/roomStore.ts").roomStore;
+};
+
+function makeLiveDuel(): import("../../src/middleware/socket.ts").LiveDuel {
+  return {
+    game: "waiting",
+    pendingChats: new Set(),
+    turns: [],
+    background: false,
+    interrupted: false,
+  };
+}
+
+function makeStartPacket(rawPlayerType: number): YgoProPacket {
+  const msg = new wire.YGOProMsgStart();
+  msg.playerType = rawPlayerType;
+  msg.duelRule = 5;
+  msg.startLp0 = 8000;
+  msg.startLp1 = 8000;
+  msg.player0 = { deckCount: 40, extraCount: 15 };
+  msg.player1 = { deckCount: 40, extraCount: 15 };
+  const payload = msg.toPayload();
+  return new YgoProPacket(payload.byteLength + 1, STOC_GAME_MSG, payload);
+}
+
+function makeTimeLimitPacket(player: number, leftTime: number): YgoProPacket {
+  return new YgoProPacket(
+    1 + 4,
+    STOC_TIME_LIMIT,
+    Uint8Array.from([player, 0, leftTime & 0xff, (leftTime >>> 8) & 0xff]),
+  );
+}
+
+function countTimeConfirms(sent: Uint8Array[]): number {
+  return sent.filter((pkt) => pkt[2] === CTOS_TIME_CONFIRM).length;
+}
+
+test("G1 后攻开局：MSG_START 尚未异步消费时，旁路 STOC_TIME_LIMIT 按权威席位精准确认己方并拒绝误发对手确认", async (t) => {
+  resetUniverse();
+  t.after(() => resetUniverse());
+
+  const conn = initSocket({
+    duel: makeLiveDuel(),
+    ip: "ws://127.0.0.1:7911",
+    player: "PlayerB",
+    passWd: "",
+    onState: () => {},
+  });
+  initUIContainer(conn);
+  const container = getUIContainer();
+  t.after(() => closeSocket(conn));
+
+  // G1 开局尚未执行异步 start.ts，此时 matStore.selfType 仍为 UNKNOWN (0)。
+  assert.equal(matStore.selfType, 0);
+
+  // 同帧收到后攻 MSG_START(rawPlayerType=1 -> selfType=2)、抽卡演出包、对手(0)读秒与己方(1)读秒。
+  await conn.receiveFrame([
+    makeStartPacket(1),
+    game(MSG_DRAW, 0, 1, 0, 0, 0, 0),
+    makeTimeLimitPacket(0, 180),
+    makeTimeLimitPacket(1, 180),
+  ]);
+
+  // 异步 start.ts 尚未执行，matStore.selfType 仍是 0，但权威席位已同步识别为后攻 2：
+  // 先攻对手(player=0)绝不误发，后攻己方(player=1)立即回发唯一一次 CTOS_TIME_CONFIRM！
+  assert.equal(matStore.selfType, 0);
+  assert.equal(matStore.timeLimits.authoritativeSelfType, 2);
+  assert.equal(countTimeConfirms(conn.ws.sent), 1);
+  assert.equal(matStore.timeLimits.pendingAuthoritative?.player, 1);
+  assert.equal(matStore.timeLimits.pendingAuthoritative?.leftTime, 180);
+  assert.equal(matStore.timeLimits.pendingAuthoritative?.generation, 1);
+
+  // 异步 start.ts 完成前尝试提前激活会被世代守卫拦截，避免写入错误的 me/op 侧。
+  assert.equal(matStore.timeLimits.activatePendingAuthoritative(), false);
+
+  // 异步队列消费 start.ts 后，matStore.selfType 推进为 2，跨过栅栏按真实流逝精准激活到 me 侧。
+  await onMsgStart(container, {
+    playerType: 2,
+    duelRule: 5,
+    life1: 8000,
+    life2: 8000,
+    deckSize1: 40,
+    deckSize2: 40,
+    extraSize1: 15,
+    extraSize2: 15,
+  });
+  assert.equal(matStore.selfType, 2);
+  const arrivedAt = matStore.timeLimits.pendingAuthoritative!.serverArrivedAt;
+  assert.equal(
+    matStore.timeLimits.activatePendingAuthoritative(arrivedAt + 1200, 200_200),
+    true,
+  );
+  assert.equal(matStore.timeLimits.activePlayer, 1);
+  assert.equal(matStore.timeLimits.me, 179);
+});
+
+test("Bo3 G2 首回合读秒保留：异步 start.ts -> resetDuel 清理 G1 场地时不会抹除已提前暂存的 G2 权威读秒", async (t) => {
+  resetUniverse();
+  t.after(() => resetUniverse());
+
+  const conn = initSocket({
+    duel: makeLiveDuel(),
+    ip: "ws://127.0.0.1:7911",
+    player: "PlayerA",
+    passWd: "",
+    onState: () => {},
+  });
+  initUIContainer(conn);
+  const container = getUIContainer();
+  t.after(() => closeSocket(conn));
+
+  // G1：后攻开局并完成异步 start.ts（cardStore 已生成场上卡组/衍生物卡片）。
+  await conn.receiveFrame([makeStartPacket(1), makeTimeLimitPacket(1, 180)]);
+  await onMsgStart(container, {
+    playerType: 2,
+    duelRule: 5,
+    life1: 8000,
+    life2: 8000,
+    deckSize1: 40,
+    deckSize2: 40,
+    extraSize1: 15,
+    extraSize2: 15,
+  });
+  assert.ok(cardStore.inner.length > 0);
+  assert.equal(countTimeConfirms(conn.ws.sent), 1);
+
+  // G1 结束收到 MSG_WIN：正常清除 G1 未决的 pendingAuthoritative。
+  await conn.receiveFrame([game(MSG_WIN, 0, 1)]);
+  assert.equal(matStore.timeLimits.pendingAuthoritative, null);
+
+  // Bo3 进入 G2：换边变为先攻（rawPlayerType=0 -> selfType=1），
+  // G2 开局帧包含 MSG_START + MSG_DRAW + G2 首回合 STOC_TIME_LIMIT(player=0, left=240)。
+  await conn.receiveFrame([
+    makeStartPacket(0),
+    game(MSG_DRAW, 0, 1, 0, 0, 0, 0),
+    makeTimeLimitPacket(0, 240),
+  ]);
+
+  // 即使此时异步 start.ts 尚未跑（matStore.selfType 仍停留在 G1 的 2），
+  // 旁路快车道已凭 G2 权威席位(1)为 player=0 立即回发确认，并以 generation=2 暂存 G2 首回合读秒！
+  assert.equal(matStore.selfType, 2);
+  assert.equal(matStore.timeLimits.authoritativeSelfType, 1);
+  assert.equal(countTimeConfirms(conn.ws.sent), 2);
+  assert.equal(matStore.timeLimits.pendingAuthoritative?.player, 0);
+  assert.equal(matStore.timeLimits.pendingAuthoritative?.leftTime, 240);
+  assert.equal(matStore.timeLimits.pendingAuthoritative?.generation, 2);
+
+  // 异步队列稍后执行 G2 的 start.ts：因为 cardStore.inner.length > 0 会触发 resetDuel()！
+  await onMsgStart(container, {
+    playerType: 1,
+    duelRule: 5,
+    life1: 8000,
+    life2: 8000,
+    deckSize1: 40,
+    deckSize2: 40,
+    extraSize1: 15,
+    extraSize2: 15,
+  });
+
+  // G2 首回合已提前暂存的 pendingAuthoritative 必须完好无损，绝不被 resetDuel() 抹除！
+  assert.notEqual(matStore.timeLimits.pendingAuthoritative, null);
+  assert.equal(matStore.timeLimits.pendingAuthoritative?.player, 0);
+  assert.equal(matStore.timeLimits.pendingAuthoritative?.leftTime, 240);
+  assert.equal(matStore.timeLimits.limit, 240);
+
+  // 随后抵达 G2 首回合交互栅栏激活读秒，正确落在 G2 先攻己方 me 侧。
+  const arrivedAt = matStore.timeLimits.pendingAuthoritative!.serverArrivedAt;
+  assert.equal(
+    matStore.timeLimits.activatePendingAuthoritative(arrivedAt + 2100, 300_100),
+    true,
+  );
+  assert.equal(matStore.timeLimits.activePlayer, 0);
+  assert.equal(matStore.timeLimits.me, 238);
+
+  // G2 结束收到 STOC_DUEL_END 时，正常清除本局暂存读秒。
+  matStore.timeLimits.stageAuthoritative(0, 120, arrivedAt + 5000);
+  await conn.receiveFrame([stoc(STOC_DUEL_END)]);
+  assert.equal(matStore.timeLimits.pendingAuthoritative, null);
+});
+
+test("观战者与未知席位全程禁发 CTOS_TIME_CONFIRM，且双打模式严格校验活跃 localSeat", async (t) => {
+  resetUniverse();
+  t.after(() => resetUniverse());
+
+  // 1. 精确校验 MSG_START wire playerType 位掩码映射公式
+  assert.deepEqual(decodeStartSelfType(0x00), { selfType: 1, observerSide: 0 });
+  assert.deepEqual(decodeStartSelfType(0x01), { selfType: 2, observerSide: 0 });
+  assert.deepEqual(decodeStartSelfType(0x10), { selfType: 3, observerSide: 0 });
+  assert.deepEqual(decodeStartSelfType(0x11), { selfType: 3, observerSide: 1 });
+
+  // 2. 未知席位 (selfType=0) 收到任何一方读秒绝不发送确认
+  const unknownConn = initSocket({
+    duel: makeLiveDuel(),
+    ip: "ws://127.0.0.1:7911",
+    player: "Unknown",
+    passWd: "",
+    onState: () => {},
+  });
+  initUIContainer(unknownConn);
+  const unknownContainer = getUIContainer();
+  handleTimeLimit(unknownContainer as never, { player: 0, left_time: 180 });
+  handleTimeLimit(unknownContainer as never, { player: 1, left_time: 180 });
+  assert.equal(countTimeConfirms(unknownConn.ws.sent), 0);
+  closeSocket(unknownConn);
+
+  // 3. 观战者 (rawPlayerType=0x10 及 0x11 -> selfType=3) 全程禁发 CTOS_TIME_CONFIRM
+  for (const obsRawType of [0x10, 0x11]) {
+    resetUniverse();
+    const specConn = initSocket({
+      duel: makeLiveDuel(),
+      spectate: true,
+      ip: "ws://127.0.0.1:7911",
+      player: "Watcher",
+      passWd: "",
+      onState: () => {},
+    });
+    initUIContainer(specConn);
+    const specContainer = getUIContainer();
+    await specConn.receiveFrame([
+      makeStartPacket(obsRawType),
+      game(MSG_DRAW, 0, 1, 0, 0, 0, 0),
+      makeTimeLimitPacket(0, 180),
+      makeTimeLimitPacket(1, 180),
+    ]);
+    assert.equal(matStore.timeLimits.authoritativeSelfType, 3);
+    assert.equal(countTimeConfirms(specConn.ws.sent), 0);
+
+    await onMsgStart(specContainer, {
+      playerType: 3,
+      observerSide: obsRawType & 1,
+      duelRule: 5,
+      life1: 8000,
+      life2: 8000,
+      deckSize1: 40,
+      deckSize2: 40,
+      extraSize1: 15,
+      extraSize2: 15,
+    });
+    await specConn.receiveFrame([
+      makeTimeLimitPacket(0, 150),
+      makeTimeLimitPacket(1, 150),
+    ]);
+    assert.equal(countTimeConfirms(specConn.ws.sent), 0);
+    closeSocket(specConn);
+  }
+
+  // 4. 双打模式 (roomStore.mode === 2) 严格按活跃搭档 localSeat 校验（含 MSG_TAG_SWAP 同步换人）
+  resetUniverse();
+  roomStore.mode = 2;
+  roomStore.selfType = 2; // PLAYER2 -> localSeat = 1（与 seat 0 同队，先攻时首回合 seat 0 在场，自己 seat 1 不在场）
+  assert.equal(roomStore.localSeat, 1);
+
+  const tagConn = initSocket({
+    duel: makeLiveDuel(),
+    ip: "ws://127.0.0.1:7911",
+    player: "TagPartnerB",
+    passWd: "",
+    onState: () => {},
+  });
+  initUIContainer(tagConn);
+  t.after(() => closeSocket(tagConn));
+
+  // 先攻开局帧：当前在场队友是 seat 0（非 localSeat 1），收到 side 0 读秒不得代队友发确认
+  await tagConn.receiveFrame([makeStartPacket(0), makeTimeLimitPacket(0, 180)]);
+  assert.equal(countTimeConfirms(tagConn.ws.sent), 0);
+
+  // 同队触发 MSG_TAG_SWAP(side=0) 换上 seat 1（即自己 localSeat 1）后收到 side 0 读秒：立即发送确认！
+  await tagConn.receiveFrame([
+    game(MSG_TAG_SWAP, 0),
+    makeTimeLimitPacket(0, 160),
+  ]);
+  assert.equal(countTimeConfirms(tagConn.ws.sent), 1);
+
+  // 5. 异步 onMsgStart 滞后于早到 MSG_TAG_SWAP 执行时，绝不能用初始 roomStore.tagSeats 回滚覆盖已翻转的权威搭档席位！
+  await onMsgStart(getUIContainer(), {
+    playerType: 1,
+    duelRule: 5,
+    life1: 8000,
+    life2: 8000,
+    deckSize1: 40,
+    deckSize2: 40,
+    extraSize1: 15,
+    extraSize2: 15,
+  });
+  assert.deepEqual(matStore.timeLimits.authoritativeTagSeats, [1, 3]);
+  await tagConn.receiveFrame([makeTimeLimitPacket(0, 155)]);
+  assert.equal(countTimeConfirms(tagConn.ws.sent), 2);
+});
+
+test("await 型交互弹窗挂起等待玩家响应期间，分帧后到的 STOC_TIME_LIMIT 立即启动读秒而不锁在 pendingAuthoritative", async (t) => {
+  resetUniverse();
+  t.after(() => resetUniverse());
+
+  const conn = initSocket({
+    duel: makeLiveDuel(),
+    ip: "ws://127.0.0.1:7911",
+    player: "PlayerA",
+    passWd: "",
+    onState: () => {},
+  });
+  initUIContainer(conn);
+  t.after(() => closeSocket(conn));
+
+  matStore.selfType = 1;
+  matStore.timeLimits.noteAuthoritativeStart(1);
+  matStore.beginNextDuelStart().finish();
+
+  const lookahead = getLookahead(conn)!;
+  const selectEffectYnPkt = game(MSG_SELECT_EFFECTYN, 0);
+
+  // 第一帧仅抵达 MSG_SELECT_EFFECTYN：进入交互处理器并挂起等待玩家点击
+  const firstFrame = (await conn.receiveFrame([selectEffectYnPkt])) as {
+    data: YgoProPacket[];
+  };
+  const dispatchedPkt = firstFrame.data[0];
+  lookahead.beginDispatch(dispatchedPkt);
+  assert.equal(lookahead.shouldDeferClock(), true);
+
+  // gameMsg.ts 跨过前置演出抵达交互等待点，调用 markAwaitingInput()
+  lookahead.markAwaitingInput();
+  assert.equal(lookahead.hasWorkAhead(), true);
+  assert.equal(lookahead.shouldDeferClock(), false);
+
+  // 第二帧紧随其后独立抵达 STOC_TIME_LIMIT(player=0, left=120)：必须立即启动界面倒计时！
+  await conn.receiveFrame([makeTimeLimitPacket(0, 120)]);
+  assert.equal(countTimeConfirms(conn.ws.sent), 1);
+  assert.equal(matStore.timeLimits.pendingAuthoritative, null);
+  assert.equal(matStore.timeLimits.activePlayer, 0);
+  assert.equal(matStore.timeLimits.me, 120);
+
+  lookahead.endDispatch(dispatchedPkt);
+  assert.equal(lookahead.hasWorkAhead(), false);
+});
+
+test("双打断线重连恢复（DuelResume）在 MSG_RELOAD_FIELD 完成瞬间同步刷新 authoritativeTagSeats", async (t) => {
+  resetUniverse();
+  t.after(() => resetUniverse());
+
+  roomStore.mode = 2;
+  roomStore.selfType = 2; // localSeat = 1（第 1 队搭档 B：第 3 回合轮到 seat 1 在场）
+  matStore.selfType = 1; // 先攻队 side 0
+  // 模拟断线前停留在第 1 回合的旧搭档席位 [0, 3]
+  matStore.timeLimits.authoritativeSelfType = 1;
+  matStore.timeLimits.authoritativeTagSeats = [0, 3];
+
+  const resume = new DuelResume(
+    {
+      mode: 2,
+      selfType: 2,
+      players: ["A1", "A2", "B1", "B2"],
+      perspective: 1,
+    },
+    () => {},
+    "reconnect failed",
+  );
+
+  const duel = makeLiveDuel();
+  const conn = initSocket({
+    duel,
+    resume,
+    ip: "ws://127.0.0.1:7911",
+    player: "A2",
+    passWd: "",
+    onState: () => {},
+  });
+  initUIContainer(conn);
+  t.after(() => closeSocket(conn));
+
+  // 推进 DuelResume 握手直至第 3 回合（side 0 轮换为搭档 seat 1 在场）的 MSG_RELOAD_FIELD，
+  // 且同帧紧随一条 STOC_TIME_LIMIT(player=0, left=95)！
+  const joinPayload = new wire.YGOProStocJoinGame()
+    .fromPartial({ info: { mode: 2 } })
+    .toPayload();
+  const joinPkt = new YgoProPacket(
+    joinPayload.byteLength + 1,
+    wire.YGOProStocJoinGame.identifier,
+    joinPayload,
+  );
+  const typePayload = new wire.YGOProStocTypeChange()
+    .fromPartial({ type: 1 })
+    .toPayload();
+  const typePkt = new YgoProPacket(
+    typePayload.byteLength + 1,
+    wire.YGOProStocTypeChange.identifier,
+    typePayload,
+  );
+  const makeEnterPkt = (name: string, pos: number) => {
+    const enterPayload = new wire.YGOProStocHsPlayerEnter()
+      .fromPartial({ name, pos })
+      .toPayload();
+    return new YgoProPacket(
+      enterPayload.byteLength + 1,
+      wire.YGOProStocHsPlayerEnter.identifier,
+      enterPayload,
+    );
+  };
+  const duelStartPkt = stoc(wire.YGOProStocDuelStart.identifier);
+  const newPhasePayload = new wire.YGOProMsgNewPhase()
+    .fromPartial({ phase: 4 })
+    .toPayload();
+  const newPhaseMain1 = new YgoProPacket(
+    newPhasePayload.byteLength + 1,
+    STOC_GAME_MSG,
+    newPhasePayload,
+  );
+  const emptySide = {
+    lp: 8000,
+    mzone: Array.from({ length: 7 }, () => ({ occupied: 0 })),
+    szone: Array.from({ length: 8 }, () => ({ occupied: 0 })),
+    deckCount: 35,
+    handCount: 5,
+    graveCount: 0,
+    banishCount: 0,
+    extraCount: 15,
+    extraPCount: 0,
+  };
+  const reloadPayload = new wire.YGOProMsgReloadField()
+    .fromPartial({
+      duelRule: 5,
+      players: [emptySide, emptySide],
+      chains: [],
+    })
+    .toPayload();
+  const reloadFieldPkt = new YgoProPacket(
+    reloadPayload.byteLength + 1,
+    STOC_GAME_MSG,
+    reloadPayload,
+  );
+
+  await conn.receiveFrame([
+    joinPkt,
+    typePkt,
+    makeEnterPkt("A1", 0),
+    makeEnterPkt("A2", 1),
+    makeEnterPkt("B1", 2),
+    makeEnterPkt("B2", 3),
+    duelStartPkt,
+    makeStartPacket(0),
+    game(MSG_NEW_TURN, 0), // turn 1 (side 0, seat 0)
+    game(MSG_NEW_TURN, 1), // turn 2 (side 1, seat 2)
+    game(MSG_NEW_TURN, 0), // turn 3 (side 0, seat 1 -> localSeat 1!)
+    newPhaseMain1,
+    reloadFieldPkt,
+    makeTimeLimitPacket(0, 95),
+  ]);
+
+  assert.equal(resume.restored, true);
+  assert.deepEqual(matStore.timeLimits.authoritativeTagSeats, [1, 2]);
+  // 同帧跟在 MSG_RELOAD_FIELD 后面的己方 STOC_TIME_LIMIT 立即按新权威席位 [1, 2] 回发确认！
+  assert.equal(countTimeConfirms(conn.ws.sent), 1);
+});
+
+test("cardStore 零脏缓存实时精确查卡，且抽卡/移位/变表示/洗切/互换/数据更新均赋新 CardLocation 触发 Valtio 响应与移动动画", async (t) => {
+  resetUniverse();
+  const movedUuids: string[] = [];
+  registerDuelPresentation({
+    callCardMove: async (uuid: string) => {
+      movedUuids.push(uuid);
+    },
+  });
+  t.after(() => {
+    registerDuelPresentation({
+      callCardMove: () => Promise.resolve(),
+    });
+    resetUniverse();
+  });
+
+  const conn = initSocket({
+    duel: makeLiveDuel(),
+    ip: "ws://127.0.0.1:7911",
+    player: "PlayerA",
+    passWd: "",
+    onState: () => {},
+  });
+  initUIContainer(conn);
+  const container = getUIContainer();
+  t.after(() => closeSocket(conn));
+
+  await onMsgStart(container, {
+    playerType: 1,
+    duelRule: 5,
+    life1: 8000,
+    life2: 8000,
+    deckSize1: 10,
+    deckSize2: 10,
+    extraSize1: 3,
+    extraSize2: 3,
+  });
+
+  let valtioNotifyCount = 0;
+  const unsubscribe = subscribe(
+    cardStore,
+    () => {
+      valtioNotifyCount += 1;
+    },
+    true,
+  );
+  t.after(unsubscribe);
+
+  // 1. 抽 3 张手牌（含对手抽未知卡 code=0）：每张新抽手牌必须替换全新 CardLocation、立即可查且全部触发 callCardMove！
+  movedUuids.length = 0;
+  const topDeckBeforeDraw = cardStore
+    .at(ygopro.CardZone.DECK, 0)
+    .slice()
+    .sort((a, b) => b.location.sequence - a.location.sequence)
+    .slice(0, 3);
+  const oldLocRefs = topDeckBeforeDraw.map((c) => c.location);
+
+  await onMsgDraw(container, {
+    player: 0,
+    cards: [89631139, 46986414, 74677422],
+  });
+
+  const handAfterDraw = cardStore.at(ygopro.CardZone.HAND, 0);
+  assert.equal(handAfterDraw.length, 3);
+  for (let i = 0; i < 3; i++) {
+    const drawn = cardStore.at(ygopro.CardZone.HAND, 0, i);
+    assert.ok(drawn, `hand slot ${i} must be immediately queryable`);
+    assert.equal(drawn.uuid, topDeckBeforeDraw[i].uuid);
+    assert.notEqual(drawn.location, oldLocRefs[i]);
+    assert.equal(movedUuids.includes(drawn.uuid), true);
+  }
+
+  // 对手抽未知卡（deckReserved=true 且 code=0，仅改变 handCode 与 location），依然触发 Valtio 通知与抽卡动画
+  matStore.deckReserved = true;
+  const opTopCard = cardStore
+    .at(ygopro.CardZone.DECK, 1)
+    .slice()
+    .sort((a, b) => b.location.sequence - a.location.sequence)[0];
+  const prevNotify = valtioNotifyCount;
+  movedUuids.length = 0;
+  await onMsgDraw(container, { player: 1, cards: [0] });
+  assert.ok(valtioNotifyCount > prevNotify);
+  assert.equal(cardStore.at(ygopro.CardZone.HAND, 1, 0)?.uuid, opTopCard.uuid);
+  assert.equal(movedUuids.includes(opTopCard.uuid), true);
+  matStore.deckReserved = false;
+
+  // 2. 打出第 0 张手牌上场（shiftSequences 移位其余手牌）：其余手牌序号实时前移且 CardLocation 引用全部刷新
+  const hand0 = cardStore.at(ygopro.CardZone.HAND, 0, 0)!;
+  const hand1 = cardStore.at(ygopro.CardZone.HAND, 0, 1)!;
+  const hand2 = cardStore.at(ygopro.CardZone.HAND, 0, 2)!;
+  const hand1PrevLoc = hand1.location;
+  const hand2PrevLoc = hand2.location;
+
+  await onMsgMove(container, {
+    code: hand0.code,
+    from: new ygopro.CardLocation({
+      controller: 0,
+      zone: ygopro.CardZone.HAND,
+      sequence: 0,
+      position: ygopro.CardPosition.FACEUP_ATTACK,
+    }),
+    to: new ygopro.CardLocation({
+      controller: 0,
+      zone: ygopro.CardZone.MZONE,
+      sequence: 2,
+      position: ygopro.CardPosition.FACEDOWN_DEFENSE,
+    }),
+    reason: 0,
+  });
+
+  assert.equal(cardStore.at(ygopro.CardZone.MZONE, 0, 2)?.uuid, hand0.uuid);
+  assert.equal(cardStore.at(ygopro.CardZone.HAND, 0, 0)?.uuid, hand1.uuid);
+  assert.equal(cardStore.at(ygopro.CardZone.HAND, 0, 1)?.uuid, hand2.uuid);
+  assert.equal(cardStore.at(ygopro.CardZone.HAND, 0, 2), undefined);
+  assert.notEqual(hand1.location, hand1PrevLoc);
+  assert.notEqual(hand2.location, hand2PrevLoc);
+
+  // 3. 场上改变表示形式（onMsgPosChange）与数据位置同步（onMsgUpdateData）：即使 code 不变也触发 Valtio 通知
+  const notifyBeforePos = valtioNotifyCount;
+  const locBeforePos = hand0.location;
+  await onMsgPosChange(container, {
+    card_info: {
+      code: 0,
+      controller: 0,
+      location: ygopro.CardZone.MZONE,
+      sequence: 2,
+    },
+    prev_position: ygopro.CardPosition.FACEDOWN_DEFENSE,
+    cur_position: ygopro.CardPosition.FACEUP_ATTACK,
+  });
+  assert.notEqual(hand0.location, locBeforePos);
+  assert.equal(hand0.location.position, ygopro.CardPosition.FACEUP_ATTACK);
+  assert.ok(valtioNotifyCount > notifyBeforePos);
+
+  const notifyBeforeUpdate = valtioNotifyCount;
+  await onMsgUpdateData(container, {
+    player: 0,
+    zone: ygopro.CardZone.MZONE,
+    actions: [
+      {
+        code: -1,
+        alias: -1,
+        type_: -1,
+        level: -1,
+        rank: -1,
+        attribute: -1,
+        race: -1,
+        attack: -1,
+        defense: -1,
+        base_attack: -1,
+        base_defense: -1,
+        reason: -1,
+        reason_card: -1,
+        status: -1,
+        lscale: -1,
+        rscale: -1,
+        link: -1,
+        overlay_cards: [],
+        counters: [],
+        updatesPosition: true,
+        location: new ygopro.CardLocation({
+          controller: 0,
+          zone: ygopro.CardZone.MZONE,
+          sequence: 2,
+          position: ygopro.CardPosition.FACEDOWN_DEFENSE,
+        }),
+      } as never,
+    ],
+  });
+  assert.equal(hand0.location.position, ygopro.CardPosition.FACEDOWN_DEFENSE);
+  assert.ok(valtioNotifyCount > notifyBeforeUpdate);
+
+  // 4. 再盖放第 2 只怪兽到 MZONE:0，附带 1 张超量素材，验证 shuffleSetCard 与 swap 实时精确互换
+  await onMsgMove(container, {
+    code: hand1.code,
+    from: new ygopro.CardLocation({
+      controller: 0,
+      zone: ygopro.CardZone.HAND,
+      sequence: 0,
+      position: ygopro.CardPosition.FACEUP_ATTACK,
+    }),
+    to: new ygopro.CardLocation({
+      controller: 0,
+      zone: ygopro.CardZone.MZONE,
+      sequence: 0,
+      position: ygopro.CardPosition.FACEDOWN_DEFENSE,
+    }),
+    reason: 0,
+  });
+  await onMsgMove(container, {
+    code: hand2.code,
+    from: new ygopro.CardLocation({
+      controller: 0,
+      zone: ygopro.CardZone.HAND,
+      sequence: 0,
+      position: ygopro.CardPosition.FACEUP_ATTACK,
+    }),
+    to: new ygopro.CardLocation({
+      controller: 0,
+      zone: ygopro.CardZone.MZONE,
+      sequence: 0,
+      position: ygopro.CardPosition.FACEDOWN_DEFENSE,
+      is_overlay: true,
+      overlay_sequence: 0,
+    }),
+    reason: 0,
+  });
+  assert.equal(
+    cardStore.findOverlay(ygopro.CardZone.MZONE, 0, 0)[0]?.uuid,
+    hand2.uuid,
+  );
+
+  // 盖卡洗切将带素材宿主从 MZONE:0 换到 MZONE:2
+  await onMsgShuffleSetCard(container, {
+    zone: ygopro.CardZone.MZONE,
+    from_locations: [
+      new ygopro.CardLocation({
+        controller: 0,
+        zone: ygopro.CardZone.MZONE,
+        sequence: 0,
+      }),
+      new ygopro.CardLocation({
+        controller: 0,
+        zone: ygopro.CardZone.MZONE,
+        sequence: 2,
+      }),
+    ],
+    overlay_locations: [
+      new ygopro.CardLocation({
+        controller: 0,
+        zone: ygopro.CardZone.MZONE,
+        sequence: 2,
+      }),
+      new ygopro.CardLocation({
+        controller: 0,
+        zone: ygopro.CardZone.EMPTY,
+        sequence: 0,
+      }),
+    ],
+  });
+  assert.equal(cardStore.at(ygopro.CardZone.MZONE, 0, 2)?.uuid, hand1.uuid);
+  assert.equal(cardStore.at(ygopro.CardZone.MZONE, 0, 0)?.uuid, hand0.uuid);
+  assert.equal(
+    cardStore.findOverlay(ygopro.CardZone.MZONE, 0, 2)[0]?.uuid,
+    hand2.uuid,
+  );
+
+  // Swap 将 MZONE:2 与 MZONE:0 再次互换，超量素材同步跟随宿主
+  await onMsgSwap(container, {
+    code1: 46986414,
+    location1: new ygopro.CardLocation({
+      controller: 0,
+      zone: ygopro.CardZone.MZONE,
+      sequence: 2,
+      position: ygopro.CardPosition.FACEUP_ATTACK,
+    }),
+    code2: 89631139,
+    location2: new ygopro.CardLocation({
+      controller: 0,
+      zone: ygopro.CardZone.MZONE,
+      sequence: 0,
+      position: ygopro.CardPosition.FACEUP_ATTACK,
+    }),
+  });
+  assert.equal(cardStore.at(ygopro.CardZone.MZONE, 0, 0)?.uuid, hand1.uuid);
+  assert.equal(cardStore.at(ygopro.CardZone.MZONE, 0, 2)?.uuid, hand0.uuid);
+  assert.equal(
+    cardStore.findOverlay(ygopro.CardZone.MZONE, 0, 0)[0]?.uuid,
+    hand2.uuid,
+  );
+
+  // 洗切卡组与现世冥界逆转（swapGraveDeck）后卡组/墓地/额外卡组查询与序号 100% 一致
+  await onMsgShuffleDeck(container, { player: 0 });
+  const remainingDeckCount = cardStore.at(ygopro.CardZone.DECK, 0).length;
+  assert.equal(remainingDeckCount, 7);
+  await onMsgSwapGraveDeck(container, { player: 0 });
+  assert.equal(cardStore.at(ygopro.CardZone.GRAVE, 0).length, 7);
+  assert.equal(cardStore.at(ygopro.CardZone.DECK, 0).length, 0);
+
+  // 即使测试脚本直接原地修改 card.location.sequence，零脏缓存实时扫描也立即可见
+  hand0.location.sequence = 4;
+  assert.equal(cardStore.at(ygopro.CardZone.MZONE, 0, 4)?.uuid, hand0.uuid);
+  assert.equal(cardStore.at(ygopro.CardZone.MZONE, 0, 2), undefined);
+
+  // placeStore 乱序写入槽位后，snapshotNonDefaultSlots 保持确定性排序无失步
+  placeStore.reset();
+  placeStore.inner[ygopro.CardZone.SZONE].op[2].disabled = true;
+  placeStore.inner[ygopro.CardZone.MZONE].me[4].disabled = true;
+  placeStore.inner[ygopro.CardZone.MZONE].me[1].chainIndex.push(1);
+  const sparse = placeStore.snapshotNonDefaultSlots();
+  assert.deepEqual(
+    sparse.map((s) => `${s.zone}:${s.side}:${s.sequence}`),
+    [
+      `${ygopro.CardZone.MZONE}:me:1`,
+      `${ygopro.CardZone.MZONE}:me:4`,
+      `${ygopro.CardZone.SZONE}:op:2`,
+    ],
+  );
 });

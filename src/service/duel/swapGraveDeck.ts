@@ -28,18 +28,24 @@ export default async (
   for (const [sequence, card] of deck.entries()) {
     context.cardStore.resetFieldState(card);
     card.descriptionHints = {};
-    card.location.zone = GRAVE;
-    card.location.sequence = sequence;
-    card.location.position = ygopro.CardPosition.FACEUP_ATTACK;
+    card.location = new ygopro.CardLocation({
+      ...card.location,
+      zone: GRAVE,
+      sequence,
+      position: ygopro.CardPosition.FACEUP_ATTACK,
+    });
   }
 
   for (const card of grave) {
     context.cardStore.resetFieldState(card);
     card.descriptionHints = {};
     const isExtra = isExtraDeckCard(card.meta.data.type ?? 0);
-    card.location.zone = isExtra ? EXTRA : DECK;
-    card.location.sequence = isExtra ? extraSequence++ : deckSequence++;
-    card.location.position = ygopro.CardPosition.FACEDOWN_ATTACK;
+    card.location = new ygopro.CardLocation({
+      ...card.location,
+      zone: isExtra ? EXTRA : DECK,
+      sequence: isExtra ? extraSequence++ : deckSequence++,
+      position: ygopro.CardPosition.FACEDOWN_ATTACK,
+    });
   }
   // 里侧额外卡插在表侧额外之前，保持后续按序号更新卡片的地址连续。
   const faceup = [
@@ -52,7 +58,10 @@ export default async (
     ...allExtra.filter((card) => !faceup.includes(card.location.position)),
     ...allExtra.filter((card) => faceup.includes(card.location.position)),
   ].forEach((card, sequence) => {
-    card.location.sequence = sequence;
+    card.location = new ygopro.CardLocation({
+      ...card.location,
+      sequence,
+    });
   });
   await Promise.all(
     [...deck, ...grave, ...extra].map((card) => callCardMove(card.uuid)),

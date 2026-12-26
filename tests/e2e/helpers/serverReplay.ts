@@ -1,4 +1,4 @@
-import lzma from "lzma";
+import { compress } from "@cjser/lzma1";
 
 export function serverReplayPayload(
   compressed: boolean,
@@ -33,7 +33,7 @@ export function serverReplayPayload(
   header.writeUInt32LE(compressed ? 1 : 0, 8);
   header.writeUInt32LE(body.length, 16);
   if (!compressed) return Buffer.concat([header, body]);
-  const encoded = Buffer.from(lzma.compress([...body], 1));
+  const encoded = Buffer.from(compress(body, 1));
   encoded.copy(header, 24, 0, 5);
   return Buffer.concat([header, encoded.subarray(13)]);
 }

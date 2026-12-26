@@ -1,32 +1,23 @@
 import React from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
-import { proxy, ref, useSnapshot } from "valtio";
+import { ref, useSnapshot } from "valtio";
 
 import { fetchStrings, Region } from "@/api";
 import { getUIContainer } from "@/container/compat";
 import { registerDuelPresentation } from "@/infra/duelPresentationBus";
 import { replayStore, resetUniverse, roomStore, trainingStore } from "@/stores";
-import { createDuelDialog } from "@/stores/duelDialogs";
+import {
+  advanceSpectatorResult,
+  closeEndModal,
+  displayEndModal,
+  endModalStore,
+} from "@/stores/endModalStore";
 import { useFeedback } from "@/ui/controls";
 import { disconnectSession } from "@/ui/Match/util";
 
 import { NeosModal } from "../NeosModal";
 import styles from "./index.module.scss";
-
-interface EndProps {
-  isOpen: boolean;
-  isWin: boolean | null;
-  reason?: string;
-  saving?: { games: number; spectatorAdvanced: boolean };
-}
-
-const defaultProps: EndProps = {
-  isOpen: false,
-  isWin: false,
-};
-
-export const endModalStore = proxy({ ...defaultProps });
 
 export const EndModal: React.FC = () => {
   const { t } = useTranslation("ReplayModal");
@@ -40,7 +31,7 @@ export const EndModal: React.FC = () => {
     // 仅 MC 观战有已排队的后局结算时，断线后仍需先派发该结果。
     const request = endModalStore.saving;
     if (
-      isReplay ||
+      replayStore.isReplay ||
       (request?.spectatorAdvanced &&
         replayStore.hasCurrentResult &&
         !container.conn.cancelled)
@@ -88,7 +79,7 @@ export const EndModal: React.FC = () => {
         });
         endModalStore.saving = request;
         try {
-          if (!isReplay) {
+          if (!replayStore.isReplay) {
             const { games } = request;
             const complete = container.conn.isClosed()
               ? replayStore.serverReplays >= games
@@ -125,38 +116,15 @@ export const EndModal: React.FC = () => {
   );
 };
 
-const dialog = createDuelDialog(
-  () => {
-    endModalStore.isOpen = false;
-    endModalStore.isWin = false;
-    endModalStore.reason = undefined;
-    endModalStore.saving = undefined;
-  },
-  undefined,
-  true,
-);
-const closeEndModal = dialog.finish;
-
-// 用户已主动保存时由本次保存结束结算，等待期间仍正常接收录像和下一局数据。
-export const advanceSpectatorResult = () => {
-  const request = endModalStore.saving;
-  if (request) request.spectatorAdvanced = true;
-  else closeEndModal();
-};
-
-export const displayEndModal = async (
-  isWin: boolean | null,
-  reason?: string,
-) => {
-  endModalStore.saving = undefined;
-  endModalStore.isWin = isWin;
-  endModalStore.reason = reason;
-  endModalStore.isOpen = true;
-  await dialog.wait();
-};
-
 // 向演出总线注册结算弹窗控制，切断协议层对 EndModal 的反向静态导入。
 registerDuelPresentation({
   advanceSpectatorResult,
   displayEndModal,
 });
+
+export {
+  advanceSpectatorResult,
+  closeEndModal,
+  displayEndModal,
+  endModalStore,
+};

@@ -1,7 +1,7 @@
 // One filtered layer per panel. Descendant wells and raised controls are painted
 // with gradients so that card grids never require per-card backdrop sampling.
 // 通过根元素 html[data-neos-glass="baked" | "lite" | "full"] 注入的 CSS 变量
-// 控制实时 backdrop-filter 与四层光学深蓝磨砂渐变的零冲突切换。
+// 控制完整实时 backdrop-filter、轻量低开销模糊与四层光学深蓝磨砂渐变的零冲突切换。
 @mixin pane($radius: 16px, $blur: 18px, $tint: var(--glass)) {
   background-color: var(--neos-pane-bg-color, #{$tint});
   background-image: var(--neos-pane-bg-image, var(--reflection));

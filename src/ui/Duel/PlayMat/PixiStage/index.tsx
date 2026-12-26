@@ -1,14 +1,17 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSnapshot } from "valtio";
 
+import { notifyDuelStageMounted } from "@/infra/duelPresentationBus";
 import { replayStore } from "@/stores";
 import { connectionStore } from "@/stores/connectionStore";
 import { fieldInspection } from "@/stores/fieldInspection";
 
+import { FieldArtwork } from "../Bg/FieldArtwork";
 import { FieldRelationsProvider } from "../FieldRelationsProvider";
 import matStyles from "../Mat/index.module.scss";
 import { FieldControls } from "../Menu";
 import { SummonEffect } from "../SummonEffect";
+import { ZoneCounts } from "../ZoneCounts";
 import { PixiDuelAnimator } from "./animator";
 import { HitAnchorLayer } from "./HitAnchorLayer";
 import styles from "./index.module.scss";
@@ -21,8 +24,8 @@ export interface PixiMatStageProps {
 
 /**
  * PixiJS v8 单画布 2.5D 决斗舞台（通过 React.lazy 按需懒加载，保证首屏 0 字节增量）：
- * - 单块 `<canvas>` 负责全部决斗盘视觉渲染与 60/120fps 纯数值动画；
- * - 顶层同源透视投影透明 DOM 锚点层负责 100% 交互、快捷键、下拉菜单与自动化语义兼容；
+ * - 单块 `<canvas>` 负责底层棋盘/卡片/粒子视觉渲染与单循环按需休眠驱动；
+ * - 顶层同源透视投影透明 DOM 锚点层复用原版 `<FieldCardInfo>`、`<LinkArrows>`、`<CardChainMarkers>` 与 `<ZoneCounts>`；
  * - 保留 `finishRender` 双 rAF 确认与 `.duel-mat` 右键取消透传。
  */
 export const PixiMatStage: React.FC<PixiMatStageProps> = ({
@@ -44,10 +47,12 @@ export const PixiMatStage: React.FC<PixiMatStageProps> = ({
     scale: 1,
   }));
 
-  // 挂载时立即接管 duelPresentationBus，卸载时释放全部动画与定时器。
+  // 挂载时立即接管 duelPresentationBus 并通知录像流舞台已就绪，卸载时释放全部动画与定时器。
   useLayoutEffect(() => {
     animator.attach();
+    notifyDuelStageMounted(true);
     return () => {
+      notifyDuelStageMounted(false);
       animator.detach();
     };
   }, [animator]);
@@ -93,7 +98,9 @@ export const PixiMatStage: React.FC<PixiMatStageProps> = ({
         <div
           className={`${matStyles.plane} duel-mat-plane ${styles.flatPlane}`}
         >
+          <FieldArtwork />
           <FieldControls />
+          <ZoneCounts />
           <SummonEffect />
         </div>
       </div>

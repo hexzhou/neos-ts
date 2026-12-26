@@ -77,6 +77,9 @@ export const YgoCard: React.FC<Props> = ({
     if (!shouldProgressiveUpgrade) return;
     let cancelled = false;
     const preloader = new Image();
+    if (!/^(?:blob|data):/i.test(fullSrc)) {
+      preloader.crossOrigin = "anonymous";
+    }
     preloader.decoding = "async";
     preloader.src = fullSrc;
 
@@ -144,6 +147,7 @@ export const YgoCard: React.FC<Props> = ({
           [styles["back-image"]]: showingBack,
         })}
         src={imgSrc}
+        crossOrigin={/^(?:blob|data):/i.test(imgSrc) ? undefined : "anonymous"}
         alt=""
         loading={effectiveLoading}
         decoding="async"

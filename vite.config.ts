@@ -61,8 +61,11 @@ export default defineConfig({
   publicDir: path.resolve(__dirname, "./neos-filed/artwork/public"),
   // 录像演算也通过资源代理加载脚本，需要解析共享模块中的 @/config。
   worker: { format: "es", plugins: [tsconfigPaths()] },
-  // 只从主入口扫描预打包依赖，避免误扫本地忽略目录下的旧 HTML 预览页导致开发服重载。
-  optimizeDeps: { entries: ["index.html"], include: ["koishipro-core.js"] },
+  // 只从主入口扫描预打包依赖，显式纳入 pixi.js 消除开发态首次进入决斗盘时的数百个 ESM 子模块瀑布请求。
+  optimizeDeps: {
+    entries: ["index.html"],
+    include: ["koishipro-core.js", "pixi.js"],
+  },
   plugins: [
     replayScripts(),
     {
@@ -131,9 +134,10 @@ export default defineConfig({
           if (/node_modules\/(i18next|react-i18next)\//.test(id)) {
             return "vendor-i18n";
           }
-          if (
-            /node_modules\/(ygopro-[^/]+|@cjser\/lzma1|sql\.js)\//.test(id)
-          ) {
+          if (/node_modules\/sql\.js\//.test(id)) {
+            return "vendor-sqlite";
+          }
+          if (/node_modules\/(ygopro-[^/]+|@cjser\/lzma1)\//.test(id)) {
             return "vendor-protocol";
           }
           if (

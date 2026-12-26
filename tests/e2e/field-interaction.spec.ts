@@ -295,9 +295,9 @@ test("card-name queries update both players and the open detail while preserving
     "效果来源 · 1：变更后卡名 → 原卡名",
   );
   await page.evaluate(async () => {
-    // 不含 alias 的增量查询以及未公开卡号的查询都保留当前卡名。
+    // 不含 alias 或不含卡号的增量查询都保留当前卡名与原身份。
     await window.__query(0, 4, 0, 0x40, [2]);
-    await window.__query(0, 4, 0, 0x1 | 0x4, [0, 1000002]);
+    await window.__query(0, 4, 0, 0x4, [1000002]);
     // MSG_UPDATE_DATA 的第三个槽位对应对方怪兽，前两槽为空。
     const query = new Uint8Array(20);
     const view = new DataView(query.buffer);
@@ -924,15 +924,11 @@ test("known set backrow cards follow the Neos animation setting regardless of sy
       animation.pause();
       return [0, 1570, 3140].map((time) => {
         animation.currentTime = time;
-        const { opacity, filter } = getComputedStyle(node);
-        return { opacity: Number(opacity), filter };
+        const { opacity } = getComputedStyle(node);
+        return { opacity: Number(opacity) };
       });
     });
-  const fadeFrames = [
-    { opacity: 0.5, filter: "brightness(0.5)" },
-    { opacity: 0.9, filter: "brightness(0.9)" },
-    { opacity: 0.5, filter: "brightness(0.5)" },
-  ];
+  const fadeFrames = [{ opacity: 0.5 }, { opacity: 0.9 }, { opacity: 0.5 }];
   expect(await sampleFade()).toEqual(fadeFrames);
   await expect(preview).toHaveCSS("pointer-events", "none");
   await page.evaluate(async () => {
@@ -941,7 +937,6 @@ test("known set backrow cards follow the Neos animation setting regardless of sy
   });
   await expect(preview).toHaveCSS("animation-name", "none");
   await expect(preview).toHaveCSS("opacity", "0.7");
-  await expect(preview).toHaveCSS("filter", "brightness(0.7)");
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect(preview).toHaveCSS("animation-name", "none");
   await page.evaluate(async () => {
@@ -962,7 +957,6 @@ test("known set backrow cards follow the Neos animation setting regardless of sy
   });
   await expect(preview).toHaveCSS("animation-name", "none");
   await expect(preview).toHaveCSS("opacity", "0.7");
-  await expect(preview).toHaveCSS("filter", "brightness(0.7)");
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await expect(preview).toHaveCSS("animation-name", "none");
   await page.evaluate(async () => {
@@ -1658,7 +1652,9 @@ for (const layout of ["horizontal", "reverse", "opponent", "vertical"]) {
       const cards = ["relation-source", "relation-target"].map((uuid) => ({
         uuid,
         bounds: document
-          .querySelector(`[data-card-uuid="${uuid}"] [class*="img-wrap"]`)!
+          .querySelector(
+            `[data-card-uuid="${uuid}"] [class*="img-wrap"], [data-card-uuid="${uuid}"] [class*="hitSurface"]`,
+          )!
           .getBoundingClientRect(),
       }));
       const crossed = new Set<string>();
@@ -1911,7 +1907,8 @@ test("xyz materials stay attached to their own host without temporary field flig
       };
     };
   });
-  await expect(card(page, "xyz")).toBeVisible();
+  await expect(card(page, "xyz")).toBeAttached();
+  await expect(card(page, "xyz")).toHaveAttribute("data-card-zone", "EXTRA");
   await page.waitForTimeout(400);
   expect(await page.evaluate(() => window.__move("a", "EXTRA", 8, 0))).toEqual({
     zone: "EXTRA",

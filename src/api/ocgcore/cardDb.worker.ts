@@ -13,6 +13,7 @@ import {
   FullColumnarView,
   readColumnarCacheBlob,
   readColumnarCacheMeta,
+  touchColumnarCacheSavedAt,
   writeColumnarCache,
 } from "./cardColumnar";
 import { validateCardDatabase } from "./cardSources";
@@ -249,6 +250,8 @@ async function handleMessage(message: CardDbWorkerRequest) {
         const view = new FullColumnarView(blob);
         const coreBuffer = extractCoreColumnarSlice(blob);
         activeView = view;
+        // 命中缓存时异步刷新当前语种的活跃时间戳，失败不阻塞前台可用
+        void touchColumnarCacheSavedAt(message.locale);
         postProgress(1);
         self.postMessage(
           {

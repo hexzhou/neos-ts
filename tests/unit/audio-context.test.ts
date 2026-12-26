@@ -495,3 +495,158 @@ test("capture-phase gestures and visibilitychange synchronously unlock suspended
   assert.equal(audioEl.playCalls.length, 3);
   assert.equal(audioEl.paused, false);
 });
+
+test("suspended context drops transient effects instead of queuing burst at currentTime=0, while preserving gesture unlock listeners in pure-SFX mode", async (t) => {
+  let allowResume = false;
+  const env = setupAudioEnv(t, {
+    initialState: "suspended",
+    autoRunOnResume: false,
+    withWindow: true,
+  });
+  const engine = new SharedAudioEngine();
+  t.after(() => engine.reset());
+
+  let releaseDecodeLoad!: (bytes: ArrayBuffer) => void;
+  let blockFirstLoad = true;
+  const manager = new AudioManager({
+    engine,
+    loadEffectResource: () => {
+      if (blockFirstLoad) {
+        blockFirstLoad = false;
+        return new Promise<ArrayBuffer>((resolve) => {
+          releaseDecodeLoad = resolve;
+        });
+      }
+      return Promise.resolve(new Uint8Array([9, 8, 7, 6]).buffer);
+    },
+    removeEffectResource: async () => {},
+  });
+  t.after(() => manager.dispose());
+
+  // 1. 纯音效无 BGM 模式下，首个短音效正在异步加载/解码期间（pendingDecodes.size > 0），
+  // 调用 syncListeners() 绝不能提前摘除捕获阶段手势监听。
+  const firstEffectPromise = manager.playEffect(
+    AudioActionType.SOUND_DRAW,
+    0.8,
+  );
+  assert.equal(env.createdContexts.length, 1);
+  assert.equal(env.createdContexts[0].state, "suspended");
+  engine.syncListeners();
+  for (const event of AUDIO_UNLOCK_EVENTS) {
+    assert.equal(
+      getEventListeners(env.win!, event).length,
+      1,
+      `解码在途时应保留 ${event} 手势监听`,
+    );
+  }
+
+  // 2. 非手势上下文完成解码后连续触发多次短音效：
+  // ctx.resume() 无法进入 running，必须直接丢弃瞬时短音效返回 null，0 个节点堆积在 currentTime=0。
+  releaseDecodeLoad(new Uint8Array([1, 2, 3, 4]).buffer);
+  await firstEffectPromise;
+  await manager.playEffect(AudioActionType.SOUND_SUMMON, 0.8);
+  await manager.playEffect(AudioActionType.SOUND_ACTIVATE, 0.8);
+  await Promise.resolve();
+
+  assert.equal(env.createdSources.length, 0);
+  // 即使非手势 resume() Promise 已异步 resolve（state 仍为 suspended），手势监听依然稳固保留！
+  for (const event of AUDIO_UNLOCK_EVENTS) {
+    assert.equal(
+      getEventListeners(env.win!, event).length,
+      1,
+      `待解锁音效期间不得提前拆掉 ${event} 手势监听`,
+    );
+  }
+
+  // 3. 用户首次点击触发捕获阶段手势：同步解锁进入 running，无任何历史音效齐射爆音，且空闲监听自动解绑。
+  allowResume = true;
+  const ctx = env.createdContexts[0];
+  const origResume = ctx.resume;
+  ctx.resume = async () => {
+    if (allowResume) {
+      ctx.state = "running";
+      ctx.dispatchEvent(new Event("statechange"));
+    }
+    return origResume();
+  };
+
+  env.win!.dispatchEvent(new Event("pointerdown"));
+  await Promise.resolve();
+
+  assert.equal(ctx.state, "running");
+  assert.equal(env.createdSources.length, 0);
+  for (const event of AUDIO_UNLOCK_EVENTS) {
+    assert.equal(
+      getEventListeners(env.win!, event).length,
+      0,
+      `进入 running 且无挂起钩子后应清理 ${event} 监听`,
+    );
+  }
+
+  // 4. 解锁之后新触发的短音效正常创建节点并播放。
+  await manager.playEffect(AudioActionType.SOUND_SUMMON, 0.8);
+  assert.equal(env.createdSources.length, 1);
+  assert.equal(env.createdSources[0].start.mock.callCount(), 1);
+
+  // 5. 模拟移动端切后台打断进入 interrupted，再切回前台触发非手势 visibilitychange（无法恢复 running）：
+  // 纯音效模式下捕获阶段手势监听绝不能被 pruneListenersIfIdle() 误拆！
+  allowResume = false;
+  ctx.state = "interrupted";
+  ctx.dispatchEvent(new Event("statechange"));
+  env.doc.visibilityState = "visible";
+  env.doc.dispatchEvent(new Event("visibilitychange"));
+  await Promise.resolve();
+
+  assert.equal(ctx.state, "interrupted");
+  for (const event of AUDIO_UNLOCK_EVENTS) {
+    assert.equal(
+      getEventListeners(env.win!, event).length,
+      1,
+      `切回前台仍处于 interrupted 时必须保留 ${event} 手势解锁监听`,
+    );
+  }
+
+  // 用户在回前台后首次手势点击即可重新恢复至 running 并自动收起监听。
+  allowResume = true;
+  env.win!.dispatchEvent(new Event("pointerdown"));
+  await Promise.resolve();
+  assert.equal(ctx.state, "running");
+  for (const event of AUDIO_UNLOCK_EVENTS) {
+    assert.equal(getEventListeners(env.win!, event).length, 0);
+  }
+});
+
+test("first user gesture calling playEffect synchronously invokes ctx.resume() before async decode awaits", async (t) => {
+  const env = setupAudioEnv(t, {
+    initialState: "suspended",
+    autoRunOnResume: false,
+  });
+  const engine = new SharedAudioEngine();
+  t.after(() => engine.reset());
+
+  let decodeResolved = false;
+  let resumeCalledBeforeDecodeAwait = false;
+  const manager = new AudioManager({
+    engine,
+    loadEffectResource: () =>
+      new Promise<ArrayBuffer>((resolve) => {
+        // 在同步栈创建 Promise 时检查 ctx.resume 是否已被调用
+        resumeCalledBeforeDecodeAwait = env.resume.mock.callCount() === 1;
+        // 模拟真实浏览器手势栈内发起的 ctx.resume() 在微任务内将 state 推进为 running
+        const ctx = env.createdContexts[0];
+        ctx.state = "running";
+        queueMicrotask(() => {
+          decodeResolved = true;
+          resolve(new Uint8Array([1, 2, 3, 4]).buffer);
+        });
+      }),
+    removeEffectResource: async () => {},
+  });
+  t.after(() => manager.dispose());
+
+  await manager.playEffect(AudioActionType.SOUND_ACTIVATE, 0.9);
+  assert.equal(resumeCalledBeforeDecodeAwait, true);
+  assert.equal(decodeResolved, true);
+  assert.equal(env.createdSources.length, 1);
+  assert.equal(env.createdSources[0].start.mock.callCount(), 1);
+});

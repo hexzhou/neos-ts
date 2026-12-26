@@ -1,3 +1,5 @@
+import { subscribe } from "valtio";
+
 import { fetchCard } from "@/api/cards";
 import { ygopro } from "@/api/ocgcore/protocol";
 import {
@@ -5,7 +7,13 @@ import {
   type ReplayPlaybackInput,
 } from "@/api/ocgcore/replay";
 import { resolveGameMessageCardCodes } from "@/api/ocgcore/replayReleasedCards";
-import { callCardMove, mountedCards } from "@/infra/duelPresentationBus";
+import { useConfig } from "@/config";
+import {
+  callCardMove,
+  getDuelStageMountedAt,
+  mountedCards,
+  waitForDuelStageMounted,
+} from "@/infra/duelPresentationBus";
 import { genCard, wrapCardMeta } from "@/service/utils/genCard";
 import { cardStore } from "@/stores/cardStore";
 import { resetDuelDialogs } from "@/stores/duelDialogs";
@@ -90,7 +98,7 @@ export class LocalReplayStream {
   execute(onMessage: (event: MessageEvent) => Promise<void>) {
     const resolve = (message: ygopro.StocGameMessage) =>
       resolveGameMessageCardCodes(message, this.input.resolveCode);
-    return this.session.execute((index) => {
+    return this.session.execute(async (index) => {
       const frame = this.input.frames[index];
       let cached = this.resolvedCache[index];
       if (!cached) {
@@ -100,13 +108,59 @@ export class LocalReplayStream {
         };
         this.resolvedCache[index] = cached;
       }
-      return onMessage(
+      await onMessage(
         new ReplayGameEvent(
           cloneGameMessage(cached.message),
           frame.chainSources,
           cached.shuffleUpdates?.map(cloneGameMessage),
         ),
       );
+      // 首帧 START 触发 playbackReady 与 /duel 路由跳转后，确保舞台真实挂载在屏幕上满 startDelay 再推进后续消息（热启动已满时 0 额外等待，点暂停时立即释放）。
+      if (
+        index === 0 &&
+        typeof document !== "undefined" &&
+        !this.cancelled &&
+        !replayStore.seeking &&
+        !replayStore.rebuilding
+      ) {
+        await waitForDuelStageMounted(() => this.cancelled, 5000);
+        const mountedAt = getDuelStageMountedAt();
+        const holdMs = Math.max(800, useConfig().startDelay);
+        const remainingOnScreenMs =
+          mountedAt > 0 ? Math.max(0, holdMs - (Date.now() - mountedAt)) : 0;
+        if (
+          remainingOnScreenMs > 0 &&
+          !this.cancelled &&
+          !replayStore.seeking &&
+          !replayStore.rebuilding &&
+          !replayStore.paused
+        ) {
+          await new Promise<void>((rs) => {
+            let done = false;
+            const finish = () => {
+              if (done) return;
+              done = true;
+              clearTimeout(timer);
+              unsub();
+              rs();
+            };
+            const timer = setTimeout(
+              finish,
+              remainingOnScreenMs / Math.max(0.5, replayStore.speed),
+            );
+            const unsub = subscribe(replayStore, () => {
+              if (
+                this.cancelled ||
+                replayStore.paused ||
+                replayStore.seeking ||
+                replayStore.rebuilding
+              ) {
+                finish();
+              }
+            });
+          });
+        }
+      }
     });
   }
 

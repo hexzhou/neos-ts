@@ -210,8 +210,18 @@ function resumeIfNeeded() {
         if (token !== attempt || connectionStore.phase !== "resuming") return;
         clearTimeout(resumeTimer);
         const partners = resume.tagPartners;
-        if (partners)
+        if (partners) {
           roomStore.startTagDuel(matStore.isMe(0) ? 0 : 1, partners);
+          if (
+            matStore.timeLimits.authoritativeTagSeats === undefined &&
+            roomStore.tagSeats
+          ) {
+            matStore.timeLimits.authoritativeTagSeats = [
+              roomStore.tagSeats[0],
+              roomStore.tagSeats[1],
+            ];
+          }
+        }
         connectionStore.set("connected");
       },
     });

@@ -32,8 +32,8 @@ export enum Region {
 
 export function fetchStrings(region: Region, id: string | number): string {
   return (
-    strings.get(region)?.get(String(id)) ??
     localStorage.getItem(`${region}_${id}`) ??
+    strings.get(region)?.get(String(id)) ??
     "?"
   );
 }

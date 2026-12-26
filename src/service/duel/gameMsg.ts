@@ -1,5 +1,6 @@
 import { ygopro } from "@/api";
 import { Container } from "@/container";
+import { getLookahead } from "@/infra/packetLookahead";
 import { receivedDuelEnd } from "@/middleware/socket";
 import { replayStore } from "@/stores";
 
@@ -177,8 +178,9 @@ export default async function handleGameMsg(
     )
       return;
 
-    // 队列跨过前置包抵达交互栅栏瞬间，按真实流逝扣减后激活权威读秒。
+    // 队列跨过前置包抵达交互栅栏瞬间，按真实流逝扣减后激活权威读秒，并标记前瞻队列已进入等待玩家输入态。
     mat.timeLimits.activatePendingAuthoritative();
+    getLookahead(container.conn)?.markAwaitingInput();
   }
 
   switch (msg.gameMsg) {
@@ -339,6 +341,7 @@ export default async function handleGameMsg(
       onMsgWait(container, msg.wait);
       if (!replayStore.isReplay && !container.conn.isClosed() && !mat.duelEnd) {
         mat.timeLimits.activatePendingAuthoritative();
+        getLookahead(container.conn)?.markAwaitingInput();
       }
 
       break;
@@ -481,6 +484,11 @@ export default async function handleGameMsg(
     }
     case "shuffle_deck": {
       await onMsgShuffleDeck(container, msg.shuffle_deck);
+
+      break;
+    }
+    case "refresh_deck": {
+      await onMsgShuffleDeck(container, { player: msg.player });
 
       break;
     }

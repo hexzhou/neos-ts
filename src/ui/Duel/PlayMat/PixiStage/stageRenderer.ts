@@ -1,27 +1,21 @@
 import availableArt from "neos-filed/artwork/manifest.json";
 import {
   Application,
+  CanvasSource,
   Container,
   Graphics,
   MeshSimple,
   PerspectiveMesh,
   Sprite,
   Text,
-  type Texture,
+  Texture,
+  Ticker,
 } from "pixi.js";
+import { subscribe } from "valtio";
 
 import { getCardImgUrl, ygopro } from "@/api";
 import { duelAssetUrl } from "@/api/duelAssets";
-import {
-  isExtraDeckCard,
-  TYPE_LINK,
-  TYPE_MONSTER,
-  TYPE_PENDULUM,
-  TYPE_SPELL,
-  TYPE_TRAP,
-  TYPE_TUNER,
-  TYPE_XYZ,
-} from "@/common";
+import { isExtraDeckCard } from "@/common";
 import { useConfig } from "@/config";
 import {
   cardStore,
@@ -30,6 +24,7 @@ import {
   isMe,
   matStore,
   placeStore,
+  replayStore,
 } from "@/stores";
 import { appearanceStore, sleeveUrl } from "@/stores/appearanceStore";
 import { fieldInspection } from "@/stores/fieldInspection";
@@ -40,17 +35,11 @@ import {
   directAttackPoint,
   faceupField,
   fieldPoint,
-  linkDirections,
   linkedZoneKeys,
   zoneKey,
 } from "../fieldGeometry";
 import { fieldRelations } from "../fieldRelations";
-import {
-  computeBoardStackMetrics,
-  countZoneCards,
-  DUEL_CARD_ZONE,
-  type PlayerZoneCounts,
-} from "../ZoneCounts/perfHelpers";
+import { computeBoardStackMetrics } from "../ZoneCounts/perfHelpers";
 import { type DestructionVisualState, type PixiDuelAnimator } from "./animator";
 import { PixiCardTexturePool } from "./atlasPool";
 import {
@@ -58,10 +47,11 @@ import {
   type CardPose3D,
   computeBoardZoneGeometries,
   computeEffectiveCardZ,
-  computeZoneCountPlanePoint,
+  computeHoveredHandVisualPose,
   MAT_BOARD_BASE_HEIGHT,
   MAT_BOARD_BASE_WIDTH,
   MAT_METRICS,
+  type Point2D,
   projectCardPose,
   projectPlanePoint,
   type ViewportProjectionParams,
@@ -79,16 +69,6 @@ const {
 } = ygopro.CardPosition;
 
 const AVAILABLE_FIELD_ART = new Set<number>(availableArt);
-const ATTRIBUTE_GLYPHS = ["地", "水", "炎", "风", "光", "暗", "神"] as const;
-const ATTRIBUTE_COLORS = [
-  0xc9a36a, // 地
-  0x57c5ff, // 水
-  0xff7a59, // 炎
-  0x6fe3a5, // 风
-  0xffe478, // 光
-  0xc78bff, // 暗
-  0xffc94d, // 神
-] as const;
 
 /** 与 DestructionEffect.tsx 完全一致的 6 块中心无缝裂片多边形（归一化 [0..1]）。 */
 const RAW_SHARD_VERTICES: readonly (readonly (readonly [number, number])[])[] =
@@ -150,6 +130,7 @@ interface CardVisualSlot {
   sprite: Sprite;
   mesh: PerspectiveMesh;
   previewSprite: Sprite;
+  disabledSprite: Sprite;
   overlayGraphics: Graphics;
 }
 
@@ -165,6 +146,17 @@ interface TextPoolEntry {
   lastText: string;
   lastFill: number;
   lastSize: number;
+}
+
+interface FieldArtVisualSet {
+  me: Sprite;
+  op: Sprite;
+  meMask: Sprite;
+  opMask: Sprite;
+  meMaskSource: CanvasSource;
+  opMaskSource: CanvasSource;
+  meMaskTexture: Texture;
+  opMaskTexture: Texture;
 }
 
 function isFaceupPosition(position: ygopro.CardPosition): boolean {
@@ -194,15 +186,52 @@ function resolveCardSleeveUrl(card: CardType): string {
   return sleeveUrl(appearanceStore[`${side}${deck}`]);
 }
 
-function statColor(value?: number, original?: number): number {
-  if (value === undefined || original === undefined || value === original) {
-    return 0xffffff;
-  }
-  return value > original ? 0x59d8ff : 0xff7979;
-}
+/**
+ * 生成与 Bg/index.module.scss `mask-image: linear-gradient(to top/bottom, #000 80%, transparent)`
+ * 完全一致的柔和半场遮罩纹理，并在左右边缘微羽化以自然融入舞台背景。
+ */
+function createFieldGradientMask(side: "me" | "op"): {
+  source: CanvasSource;
+  texture: Texture;
+} {
+  const canvas = document.createElement("canvas");
+  canvas.width = 64;
+  canvas.height = 128;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    const vGrad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+    if (side === "op") {
+      vGrad.addColorStop(0, "rgba(255, 255, 255, 1)");
+      vGrad.addColorStop(0.78, "rgba(255, 255, 255, 1)");
+      vGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
+    } else {
+      vGrad.addColorStop(0, "rgba(255, 255, 255, 0)");
+      vGrad.addColorStop(0.22, "rgba(255, 255, 255, 1)");
+      vGrad.addColorStop(1, "rgba(255, 255, 255, 1)");
+    }
+    ctx.fillStyle = vGrad;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-function formatStatValue(value?: number): string {
-  return value === undefined || value < 0 ? "?" : String(value);
+    // 左右外侧 5% 柔和羽化，消除生硬侧切边
+    ctx.globalCompositeOperation = "destination-in";
+    const hGrad = ctx.createLinearGradient(0, 0, canvas.width, 0);
+    hGrad.addColorStop(0, "rgba(255, 255, 255, 0)");
+    hGrad.addColorStop(0.05, "rgba(255, 255, 255, 1)");
+    hGrad.addColorStop(0.95, "rgba(255, 255, 255, 1)");
+    hGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
+    ctx.fillStyle = hGrad;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.globalCompositeOperation = "source-over";
+  }
+  const source = new CanvasSource({
+    resource: canvas,
+    scaleMode: "linear",
+    autoGenerateMipmaps: false,
+  });
+  return {
+    source,
+    texture: new Texture({ source }),
+  };
 }
 
 /**
@@ -250,6 +279,84 @@ function strokeDashedPolyline(
   g.stroke({ width, color, alpha, cap: "round", join: "round" });
 }
 
+function scaleQuadFromCenter(
+  center: { u: number; v: number },
+  quad: { tl: Point2D; tr: Point2D; br: Point2D; bl: Point2D },
+  factor: number,
+): [number, number, number, number, number, number, number, number] {
+  return [
+    center.u + (quad.tl.x - center.u) * factor,
+    center.v + (quad.tl.y - center.v) * factor,
+    center.u + (quad.tr.x - center.u) * factor,
+    center.v + (quad.tr.y - center.v) * factor,
+    center.u + (quad.br.x - center.u) * factor,
+    center.v + (quad.br.y - center.v) * factor,
+    center.u + (quad.bl.x - center.u) * factor,
+    center.v + (quad.bl.y - center.v) * factor,
+  ];
+}
+
+/**
+ * 沿任意透视四边形周长区间 [startFrac, startFrac + spanFrac] 绘制一段闭合连续折线，
+ * 用于 1:1 还原原版 `.streamer` 360° 中心对称双段旋转青色追逐流光。
+ */
+function strokePerimeterSegment(
+  g: Graphics,
+  corners: readonly [Point2D, Point2D, Point2D, Point2D],
+  edgeLengths: readonly [number, number, number, number],
+  perimeter: number,
+  startFrac: number,
+  spanFrac: number,
+  style: { width: number; color: number; alpha: number },
+): void {
+  if (perimeter <= 1e-3 || spanFrac <= 0) return;
+  let remain = spanFrac * perimeter;
+  let cursor = (((startFrac % 1) + 1) % 1) * perimeter;
+
+  // 找到起始边与边内偏移
+  let edgeIdx = 0;
+  while (edgeIdx < 3 && cursor >= edgeLengths[edgeIdx]) {
+    cursor -= edgeLengths[edgeIdx];
+    edgeIdx += 1;
+  }
+
+  let started = false;
+  let guard = 0;
+  while (remain > 1e-3 && guard < 6) {
+    guard += 1;
+    const edgeLen = edgeLengths[edgeIdx];
+    const p0 = corners[edgeIdx];
+    const p1 = corners[(edgeIdx + 1) & 3];
+    if (edgeLen > 1e-3) {
+      const t0 = Math.min(1, cursor / edgeLen);
+      const stepDist = Math.min(remain, edgeLen - cursor);
+      const t1 = Math.min(1, (cursor + stepDist) / edgeLen);
+      const sx = p0.x + (p1.x - p0.x) * t0;
+      const sy = p0.y + (p1.y - p0.y) * t0;
+      const ex = p0.x + (p1.x - p0.x) * t1;
+      const ey = p0.y + (p1.y - p0.y) * t1;
+      if (!started) {
+        g.moveTo(sx, sy);
+        started = true;
+      }
+      g.lineTo(ex, ey);
+      remain -= stepDist;
+    }
+    cursor = 0;
+    edgeIdx = (edgeIdx + 1) & 3;
+  }
+
+  if (started) {
+    g.stroke({
+      width: style.width,
+      color: style.color,
+      alpha: style.alpha,
+      cap: "round",
+      join: "round",
+    });
+  }
+}
+
 function drawRotatedRectCorners(
   cx: number,
   cy: number,
@@ -274,10 +381,11 @@ function drawRotatedRectCorners(
 
 /**
  * 决斗盘 PixiJS v8 单画布全景渲染器：
- * - 单 `<canvas>` 绘制全部决斗盘视觉层（场地图、24 棋盘格、8 牌堆立体厚度与洗切 3 层交错、
- *   可见卡片正反 3D 翻转/盖卡呼吸/发光流光/超量素材错位堆叠、攻守星阶指示物、连接箭头、
- *   连锁徽章、牌堆数量角标、贝塞尔关系虚线、攻击宣言光箭、破坏多边形破碎粒子）；
- * - 完整处理 `webglcontextlost` 与 `webglcontextrestored`（< 80ms 零黑屏自愈）。
+ * - 单 `<canvas>` 绘制决斗盘底层视觉（柔和遮罩场地图、棋盘格、牌堆立体厚度与洗切 3 层交错、
+ *   可见卡片正反 3D 翻转/盖卡呼吸/发光流光/超量素材错位堆叠/无效图标/手牌悬停反馈、
+ *   贝塞尔关系虚线、攻击宣言光箭、破坏多边形破碎粒子）；
+ * - 场上信息 HUD、连接箭头、连锁金属徽章与 8 个牌堆计数复用原版精致 SVG/DOM 组件，零视觉重影；
+ * - 单一 ticker 统一驱动动画步进，并在静止无连续特效时精准休眠 0 重绘。
  */
 export class PixiDuelStageRenderer {
   private readonly canvas: HTMLCanvasElement;
@@ -294,25 +402,30 @@ export class PixiDuelStageRenderer {
   private stackShuffleLayer = new Container();
   private overlayUnderlayLayer = new Container();
   private cardLayer = new Container();
-  private hudGraphics = new Graphics();
-  private hudTextLayer = new Container();
   private relationGraphics = new Graphics();
   private combatTextLayer = new Container();
   private vfxShardLayer = new Container();
   private vfxGraphics = new Graphics();
 
-  private fieldSprites: { me: Sprite; op: Sprite } | null = null;
+  private fieldSprites: FieldArtVisualSet | null = null;
   private readonly cardSlotPool: CardVisualSlot[] = [];
   private readonly stackShuffleSprites: Sprite[] = [];
   private readonly overlayUnderlaySprites: Sprite[] = [];
   private readonly shardMeshPool: ShardMeshSlot[] = [];
   private readonly textPool: TextPoolEntry[] = [];
+  private readonly storeUnsubscribers: Array<() => void> = [];
+
+  private readonly currentPinnedFrontUrls = new Set<string>();
+  private pinnedFrontUrlsDirty = true;
+  private readonly getPinnedFrontUrlsBound = (): ReadonlySet<string> =>
+    this.getLatestPinnedFrontUrls();
 
   private width = 1280;
   private height = 720;
   private contextLost = false;
   private destroyed = false;
   private needsRedraw = true;
+  private hadActiveZoneHint = false;
   private handleLostBound?: (event: Event) => void;
   private handleRestoredBound?: () => void;
 
@@ -337,6 +450,12 @@ export class PixiDuelStageRenderer {
       2,
     );
 
+    // 关闭 PixiJS 全局 system / shared ticker 的后台默认 60Hz 空转 rAF（Scheduler 定时任务合并至活跃帧单循环按需推进）
+    Ticker.system.autoStart = false;
+    Ticker.system.stop();
+    Ticker.shared.autoStart = false;
+    Ticker.shared.stop();
+
     const app = new Application();
     await app.init({
       canvas: this.canvas,
@@ -344,23 +463,39 @@ export class PixiDuelStageRenderer {
       height: this.height,
       resolution,
       autoDensity: true,
+      autoStart: false,
       backgroundAlpha: 0,
       antialias: true,
       powerPreference: "high-performance",
       preference: "webgl",
     });
 
+    // SchedulerSystem.init() 在 app.init 期间会向 Ticker.system 注册监听，再次确保全局空转 ticker 彻底停表
+    Ticker.system.autoStart = false;
+    Ticker.system.stop();
+    Ticker.shared.autoStart = false;
+    Ticker.shared.stop();
+
     if (this.destroyed) {
       app.destroy(false, { children: true });
+      Ticker.system.stop();
       return;
     }
 
     this.app = app;
+    // 若在异步 app.init 窗口期内外部容器尺寸已发生变更，立即补齐物理画布尺寸，防止 resize 短路自锁。
+    if (app.screen.width !== this.width || app.screen.height !== this.height) {
+      app.renderer.resize(this.width, this.height);
+    }
+    // 摘除 PixiJS TickerPlugin 默认每帧无条件执行的 app.render，由 renderFrame 独占提交并在静止态彻底停表休眠。
+    app.ticker.stop();
+    app.ticker.remove(app.render, app);
+
     this.pool = new PixiCardTexturePool(() => {
-      this.needsRedraw = true;
+      this.wake();
     });
 
-    // 预加载默认卡背，确保首帧卡背最快就绪
+    // 预加载默认卡背与无效卡图标，确保首帧资源最快就绪
     this.pool.getSleeveTexture(getCardImgUrl(0, true));
 
     // 按视觉层级依次挂载到舞台
@@ -372,31 +507,62 @@ export class PixiDuelStageRenderer {
       this.stackShuffleLayer,
       this.overlayUnderlayLayer,
       this.cardLayer,
-      this.hudGraphics,
-      this.hudTextLayer,
       this.relationGraphics,
       this.combatTextLayer,
       this.vfxShardLayer,
       this.vfxGraphics,
     );
 
-    this.fieldSprites = {
-      me: new Sprite(),
-      op: new Sprite(),
-    };
-    this.fieldSprites.me.visible = false;
-    this.fieldSprites.op.visible = false;
-    this.fieldArtLayer.addChild(this.fieldSprites.op, this.fieldSprites.me);
-
+    this.setupFieldArtSprites();
+    this.bindStoreSubscriptions();
     this.bindContextEvents();
 
+    // 合并帧循环：单一 Pixi ticker 统一驱动 animator.step，盘面静止且无连续相位动画时调用 stop() 真正零 rAF / 零 WebGL 空转休眠
     app.ticker.add(() => {
-      if (this.destroyed || this.contextLost) return;
-      this.renderFrame(performance.now());
+      if (this.destroyed || this.contextLost) {
+        app.ticker.stop();
+        Ticker.system.stop();
+        return;
+      }
+      const nowMs = performance.now();
+      Ticker.system.update(nowMs);
+      this.animator.step(nowMs);
+      if (
+        !this.needsRedraw &&
+        !this.animator.hasActiveMotion() &&
+        !this.hasContinuousVisualAnimation()
+      ) {
+        app.ticker.stop();
+        Ticker.system.stop();
+        return;
+      }
+      this.renderFrame(nowMs);
     });
 
-    // 立即绘制首帧，避免等待下一帧闪烁
-    this.renderFrame(performance.now());
+    // 立即绘制首帧，仅在存在在途运动或连续相位特效时按需启动 ticker
+    const firstNow = performance.now();
+    this.animator.step(firstNow);
+    this.renderFrame(firstNow);
+    if (
+      this.needsRedraw ||
+      this.animator.hasActiveMotion() ||
+      this.hasContinuousVisualAnimation()
+    ) {
+      app.ticker.start();
+    }
+  }
+
+  /** 标记舞台需要重绘，并在休眠态下按需唤醒 Pixi ticker。 */
+  private wake(): void {
+    this.needsRedraw = true;
+    if (
+      this.app &&
+      !this.destroyed &&
+      !this.contextLost &&
+      !this.app.ticker.started
+    ) {
+      this.app.ticker.start();
+    }
   }
 
   resize(width: number, height: number): void {
@@ -408,16 +574,23 @@ export class PixiDuelStageRenderer {
     if (this.app && !this.destroyed && !this.contextLost) {
       this.app.renderer.resize(nextW, nextH);
     }
-    this.needsRedraw = true;
+    this.wake();
   }
 
   requestRedraw(): void {
-    this.needsRedraw = true;
+    this.wake();
   }
 
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.animator.setWakeListener(undefined);
+    this.animator.setPreloadListener(undefined);
+    for (const unsub of this.storeUnsubscribers) {
+      unsub();
+    }
+    this.storeUnsubscribers.length = 0;
+
     if (this.handleLostBound) {
       this.canvas.removeEventListener("webglcontextlost", this.handleLostBound);
     }
@@ -427,6 +600,7 @@ export class PixiDuelStageRenderer {
         this.handleRestoredBound,
       );
     }
+    this.destroyFieldArtMaskResources();
     this.pool?.destroy();
     this.pool = null;
     if (this.app) {
@@ -434,6 +608,8 @@ export class PixiDuelStageRenderer {
       this.app.destroy(false, { children: true, texture: false });
       this.app = null;
     }
+    Ticker.system.stop();
+    Ticker.shared.stop();
     this.cardSlotPool.length = 0;
     this.stackShuffleSprites.length = 0;
     this.overlayUnderlaySprites.length = 0;
@@ -442,25 +618,105 @@ export class PixiDuelStageRenderer {
     this.fieldSprites = null;
   }
 
+  private setupFieldArtSprites(): void {
+    this.destroyFieldArtMaskResources();
+    this.fieldArtLayer.removeChildren();
+
+    const meMaskRes = createFieldGradientMask("me");
+    const opMaskRes = createFieldGradientMask("op");
+    const me = new Sprite();
+    const op = new Sprite();
+    const meMask = new Sprite(meMaskRes.texture);
+    const opMask = new Sprite(opMaskRes.texture);
+
+    me.visible = false;
+    op.visible = false;
+    meMask.visible = false;
+    opMask.visible = false;
+    me.mask = meMask;
+    op.mask = opMask;
+
+    this.fieldArtLayer.addChild(op, opMask, me, meMask);
+    this.fieldSprites = {
+      me,
+      op,
+      meMask,
+      opMask,
+      meMaskSource: meMaskRes.source,
+      opMaskSource: opMaskRes.source,
+      meMaskTexture: meMaskRes.texture,
+      opMaskTexture: opMaskRes.texture,
+    };
+  }
+
+  private destroyFieldArtMaskResources(): void {
+    if (!this.fieldSprites) return;
+    this.fieldSprites.me.mask = null;
+    this.fieldSprites.op.mask = null;
+    this.fieldSprites.meMaskTexture.destroy(false);
+    this.fieldSprites.opMaskTexture.destroy(false);
+    this.fieldSprites.meMaskSource.destroy();
+    this.fieldSprites.opMaskSource.destroy();
+  }
+
+  private bindStoreSubscriptions(): void {
+    const markCardsDirty = () => {
+      this.pinnedFrontUrlsDirty = true;
+      this.wake();
+    };
+    const markDirty = () => {
+      this.wake();
+    };
+
+    this.animator.setWakeListener(markDirty);
+    this.animator.setPreloadListener((code) => {
+      if (code > 0 && this.pool) {
+        this.pool.preloadFrontTexture(
+          getCardImgUrl(code),
+          this.getPinnedFrontUrlsBound,
+        );
+      }
+    });
+
+    this.storeUnsubscribers.push(
+      subscribe(cardStore, markCardsDirty),
+      subscribe(matStore, markCardsDirty),
+      subscribe(placeStore, markDirty),
+      subscribe(fieldInspection, markDirty),
+      subscribe(replayStore, markDirty),
+      subscribe(settingStore, markDirty),
+      subscribe(appearanceStore, markDirty),
+    );
+  }
+
   private bindContextEvents(): void {
     this.handleLostBound = (event: Event) => {
       event.preventDefault();
       this.contextLost = true;
       this.app?.ticker.stop();
+      Ticker.system.stop();
       this.pool?.handleContextLost();
       this.onContextLostCallback?.();
     };
     this.handleRestoredBound = () => {
       if (this.destroyed) return;
       this.contextLost = false;
-      // 1. 重建空动态图集 + 程序化兜底卡背（零黑屏）
+      // 1. 重建空动态图集 + 程序化兜底卡背与场地图渐变遮罩（零黑屏）
       this.pool?.handleContextRestored();
+      this.setupFieldArtSprites();
       // 2. 从实时 Store 同步全部卡片到静止坐标
       this.animator.snapAllToResting();
-      // 3. 恢复渲染循环并立即画出一帧
+      // 3. 立即重绘恢复画面，并在存在连续动画时重新唤醒 ticker
+      this.pinnedFrontUrlsDirty = true;
       this.needsRedraw = true;
-      this.app?.ticker.start();
       this.renderFrame(performance.now());
+      if (
+        this.needsRedraw ||
+        this.animator.hasActiveMotion() ||
+        this.hasContinuousVisualAnimation()
+      ) {
+        this.app?.ticker.start();
+      }
       this.onContextRestoredCallback?.();
     };
     this.canvas.addEventListener("webglcontextlost", this.handleLostBound);
@@ -468,6 +724,107 @@ export class PixiDuelStageRenderer {
       "webglcontextrestored",
       this.handleRestoredBound,
     );
+  }
+
+  /**
+   * 检测当前盘面是否存在依赖时间相位的连续视觉特效：
+   * - 无连续特效且无在途位姿缓动、无脏标记时，ticker 完全休眠 0 重绘。
+   */
+  private hasContinuousVisualAnimation(): boolean {
+    const hint = matStore.hint;
+    const activeZoneHint = Boolean(
+      hint.zones?.length &&
+        hint.zoneHintAt &&
+        hint.zoneHintAt + 1600 > Date.now(),
+    );
+    // 1600ms 区域提示刚到期的那一帧仍需重绘 1 次擦除高亮框
+    if (activeZoneHint || this.hadActiveZoneHint) {
+      return true;
+    }
+
+    if (matStore.attackDeclaration) {
+      return true;
+    }
+
+    const cards = cardStore.inner;
+    const meController = isMe(0) ? 0 : 1;
+    for (let i = 0; i < cards.length; i++) {
+      const c = cards[i];
+      if (this.animator.getFlags(c.uuid).focusing) {
+        return true;
+      }
+      if (c.selectInfo.selectable || c.selectInfo.selected) {
+        return true;
+      }
+      const { zone, position, is_overlay } = c.location;
+      if (is_overlay) continue;
+      if (c.targeted && zone !== TZONE) {
+        return true;
+      }
+      if (c.idleInteractivities.length > 0) {
+        if (
+          zone === MZONE ||
+          zone === SZONE ||
+          zone === HAND ||
+          zone === TZONE
+        ) {
+          return true;
+        }
+        if (
+          c.location.controller === meController &&
+          (zone === EXTRA || zone === GRAVE || zone === REMOVED)
+        ) {
+          return true;
+        }
+      }
+      if (zone === SZONE && isFacedownPosition(position) && c.code > 0) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  /** 实时读取当前场上/手牌/栈顶/动画卡正面 URL 钉住集合（供异步纹理入驻 LRU 时精确免淘汰）。 */
+  private getLatestPinnedFrontUrls(): ReadonlySet<string> {
+    if (!this.pinnedFrontUrlsDirty) {
+      return this.currentPinnedFrontUrls;
+    }
+    const cards = cardStore.inner;
+    const { stackSizes, extraStackIndices } = computeBoardStackMetrics(cards);
+    this.refreshPinnedFrontUrls(cards, stackSizes, extraStackIndices);
+    return this.currentPinnedFrontUrls;
+  }
+
+  private refreshPinnedFrontUrls(
+    cards: readonly CardType[],
+    stackSizes: ReadonlyMap<string, number>,
+    extraStackIndices: ReadonlyMap<string, number>,
+  ): void {
+    this.currentPinnedFrontUrls.clear();
+    const activeAnimUuids = this.animator.getActiveAnimationUuids();
+    for (let i = 0; i < cards.length; i++) {
+      const c = cards[i];
+      const frontCode = c.code === 0 ? c.meta.id : c.code;
+      if (frontCode <= 0) continue;
+      const { zone, controller, sequence, is_overlay } = c.location;
+      if (activeAnimUuids.has(c.uuid)) {
+        this.currentPinnedFrontUrls.add(getCardImgUrl(frontCode));
+        continue;
+      }
+      if (is_overlay || zone === TZONE) continue;
+      if (zone === MZONE || zone === SZONE || zone === HAND) {
+        this.currentPinnedFrontUrls.add(getCardImgUrl(frontCode));
+      } else {
+        const size = stackSizes.get(`${controller}-${zone}`) ?? 0;
+        const idx =
+          zone === EXTRA ? extraStackIndices.get(c.uuid) ?? sequence : sequence;
+        if (idx >= size - 1) {
+          this.currentPinnedFrontUrls.add(getCardImgUrl(frontCode));
+        }
+      }
+    }
+    this.pinnedFrontUrlsDirty = false;
   }
 
   private acquireCardSlot(index: number): CardVisualSlot {
@@ -484,14 +841,24 @@ export class PixiDuelStageRenderer {
       const previewSprite = new Sprite();
       previewSprite.anchor.set(0.5);
       previewSprite.visible = false;
+      const disabledSprite = new Sprite();
+      disabledSprite.anchor.set(0.5);
+      disabledSprite.visible = false;
       const overlayGraphics = new Graphics();
-      root.addChild(sprite, mesh, previewSprite, overlayGraphics);
+      root.addChild(
+        sprite,
+        mesh,
+        previewSprite,
+        disabledSprite,
+        overlayGraphics,
+      );
       this.cardLayer.addChild(root);
       this.cardSlotPool.push({
         root,
         sprite,
         mesh,
         previewSprite,
+        disabledSprite,
         overlayGraphics,
       });
     }
@@ -520,7 +887,7 @@ export class PixiDuelStageRenderer {
         },
       });
       node.anchor.set(0.5);
-      this.hudTextLayer.addChild(node);
+      this.combatTextLayer.addChild(node);
       this.textPool.push({
         node,
         lastText: "",
@@ -623,32 +990,15 @@ export class PixiDuelStageRenderer {
     const viewport = this.animator.getViewport();
     const cards = cardStore.inner;
     const { stackSizes, extraStackIndices } = computeBoardStackMetrics(cards);
-    const zoneCounts = countZoneCards(cards);
     const meController = isMe(0) ? 0 : 1;
 
-    // 1. 收集当前场上/手牌/活跃显示卡的正面 URL 作为 LRU 钉住集合（保护场上卡不被淘汰）
-    const pinnedFrontUrls = new Set<string>();
-    for (let i = 0; i < cards.length; i++) {
-      const c = cards[i];
-      if (c.code <= 0 || c.location.is_overlay || c.location.zone === TZONE) {
-        continue;
-      }
-      const z = c.location.zone;
-      if (z === MZONE || z === SZONE || z === HAND) {
-        pinnedFrontUrls.add(getCardImgUrl(c.code));
-      } else {
-        const size = stackSizes.get(`${c.location.controller}-${z}`) ?? 0;
-        const idx =
-          z === EXTRA
-            ? extraStackIndices.get(c.uuid) ?? c.location.sequence
-            : c.location.sequence;
-        if (idx >= size - 1) {
-          pinnedFrontUrls.add(getCardImgUrl(c.code));
-        }
-      }
+    // 1. 刷新当前场上/手牌/活跃显示卡的正面 URL 钉住集合并积极预热已知卡图
+    this.refreshPinnedFrontUrls(cards, stackSizes, extraStackIndices);
+    for (const pinnedUrl of this.currentPinnedFrontUrls) {
+      pool.preloadFrontTexture(pinnedUrl, this.getPinnedFrontUrlsBound);
     }
 
-    // 2. 绘制场地魔法背景艺术图
+    // 2. 绘制柔和渐变遮罩的场地魔法背景艺术图
     this.renderFieldArtwork(cards, viewport, pool);
 
     // 3. 绘制 24+ 个棋盘格子底座、可选高亮、禁用红叉、连接与区域提示
@@ -663,21 +1013,18 @@ export class PixiDuelStageRenderer {
       pool,
     );
 
-    // 5. 绘制所有可见卡片、超量素材错位堆叠、发光/流光、连接箭头、攻守/星级/连锁徽章与牌堆数字
-    let usedTexts = 0;
-    usedTexts = this.renderCardsAndHud(
+    // 5. 绘制所有可见卡片、超量素材错位堆叠、发光/流光、手牌悬停反馈与无效图标
+    this.renderCards(
       cards,
       stackSizes,
       extraStackIndices,
-      zoneCounts,
       viewport,
       pool,
-      pinnedFrontUrls,
       nowMs,
-      usedTexts,
     );
 
     // 6. 绘制关联贝塞尔虚线与攻击宣言光箭
+    let usedTexts = 0;
     usedTexts = this.renderRelationsAndAttack(
       cards,
       viewport,
@@ -686,7 +1033,10 @@ export class PixiDuelStageRenderer {
     );
 
     // 7. 绘制单批次多边形破坏破碎粒子
-    this.renderDestructions(viewport, pool, pinnedFrontUrls);
+    this.renderDestructions(viewport, pool);
+
+    // 8. 按帧合并上传所有脏图集页（每页每帧至多调用 1 次 page.source.update()）
+    pool.flushUpdates();
 
     // 隐藏本帧未使用的文字池节点
     for (let i = usedTexts; i < this.textPool.length; i++) {
@@ -695,6 +1045,7 @@ export class PixiDuelStageRenderer {
 
     this.animator.clearDirtyFlag();
     this.needsRedraw = false;
+    this.app.render();
   }
 
   private renderFieldArtwork(
@@ -705,6 +1056,8 @@ export class PixiDuelStageRenderer {
     if (!this.fieldSprites) return;
     this.fieldSprites.me.visible = false;
     this.fieldSprites.op.visible = false;
+    this.fieldSprites.meMask.visible = false;
+    this.fieldSprites.opMask.visible = false;
     if (!settingStore.duel.fieldArtwork) return;
 
     const releaseImg = useConfig().releaseResource.img;
@@ -731,16 +1084,25 @@ export class PixiDuelStageRenderer {
 
       const player = matStore.isMe(card.location.controller) ? "me" : "op";
       const sprite = this.fieldSprites[player];
+      const maskSprite =
+        player === "me" ? this.fieldSprites.meMask : this.fieldSprites.opMask;
       const topY = player === "me" ? 0 : -artH;
       const tl = projectPlanePoint(-artW / 2, topY, -1, viewport);
       const br = projectPlanePoint(artW / 2, topY + artH, -1, viewport);
+      const w = Math.max(1, br.u - tl.u);
+      const h = Math.max(1, br.v - tl.v);
 
       sprite.texture = tex;
       sprite.position.set(tl.u, tl.v);
-      sprite.width = Math.max(1, br.u - tl.u);
-      sprite.height = Math.max(1, br.v - tl.v);
+      sprite.width = w;
+      sprite.height = h;
       sprite.alpha = 0.65;
       sprite.visible = true;
+
+      maskSprite.position.set(tl.u, tl.v);
+      maskSprite.width = w;
+      maskSprite.height = h;
+      maskSprite.visible = true;
     }
   }
 
@@ -784,6 +1146,7 @@ export class PixiDuelStageRenderer {
         );
       }
     }
+    this.hadActiveZoneHint = hintedSet !== null;
 
     // 检查己方牌堆是否存在可发动效果（黄光脉冲）
     const glowingZones = new Set<number>();
@@ -1189,20 +1552,14 @@ export class PixiDuelStageRenderer {
     }
   }
 
-  private renderCardsAndHud(
+  private renderCards(
     cards: readonly CardType[],
     stackSizes: ReadonlyMap<string, number>,
     extraStackIndices: ReadonlyMap<string, number>,
-    zoneCounts: readonly [PlayerZoneCounts, PlayerZoneCounts],
     viewport: ViewportProjectionParams,
     pool: PixiCardTexturePool,
-    pinnedFrontUrls: ReadonlySet<string>,
     nowMs: number,
-    usedTexts: number,
-  ): number {
-    const hudG = this.hudGraphics;
-    hudG.clear();
-
+  ): void {
     // 预计算超量素材统计：hostSlotKey -> count
     const overlayCounts = new Map<string, number>();
     for (let i = 0; i < cards.length; i++) {
@@ -1215,7 +1572,8 @@ export class PixiDuelStageRenderer {
 
     // 预计算活跃关联卡片集合（用于紫色描边）
     const relations = fieldRelations(cards, matStore.chainCards);
-    const inspected = fieldInspection.hovered ?? fieldInspection.pinned;
+    const hoveredUuid = fieldInspection.hovered;
+    const inspected = hoveredUuid ?? fieldInspection.pinned;
     const activeRelationUuids = new Set<string>();
     if (inspected) {
       for (const rel of relations) {
@@ -1226,42 +1584,7 @@ export class PixiDuelStageRenderer {
       }
     }
 
-    // 预计算每张卡的连锁索引列表
-    const chainBadgesByUuid = new Map<
-      string,
-      Array<{
-        index: number;
-        negated?: "activation" | "effect";
-        resolving?: boolean;
-      }>
-    >();
-    const chainTargetNumsByUuid = new Map<string, number[]>();
-    for (let idx = 0; idx < matStore.chainCards.length; idx++) {
-      const entry = matStore.chainCards[idx];
-      if (entry.cardUuid) {
-        let arr = chainBadgesByUuid.get(entry.cardUuid);
-        if (!arr) {
-          arr = [];
-          chainBadgesByUuid.set(entry.cardUuid, arr);
-        }
-        arr.push({
-          index: idx + 1,
-          negated: entry.negated,
-          resolving: entry.resolving,
-        });
-      }
-      if (entry.targets?.length) {
-        for (const targetUuid of entry.targets) {
-          let arr = chainTargetNumsByUuid.get(targetUuid);
-          if (!arr) {
-            arr = [];
-            chainTargetNumsByUuid.set(targetUuid, arr);
-          }
-          arr.push(idx + 1);
-        }
-      }
-    }
-
+    const disabledIconUrl = `${useConfig().assetsPath}/disabled.png`;
     let usedSlots = 0;
     let usedUnderlays = 0;
     const glowWave = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(nowMs * 0.00314));
@@ -1280,7 +1603,7 @@ export class PixiDuelStageRenderer {
       if (zone === TZONE && !flags.presenting) continue;
       if (is_overlay && !isAnimatingOverlay) continue;
 
-      // 4 个牌堆仅渲染栈顶代表卡或正在聚焦/确认/洗切/移卡的卡（底层已由立体厚度块表达）
+      // 4 个牌堆仅渲染栈顶代表卡或正在聚焦/确认/移卡的卡（底层已由立体厚度块表达；主卡组洗切由 stackShuffleLayer 3 层卡包统一绘制）
       if (
         !is_overlay &&
         (zone === DECK || zone === EXTRA || zone === GRAVE || zone === REMOVED)
@@ -1291,15 +1614,35 @@ export class PixiDuelStageRenderer {
             ? extraStackIndices.get(card.uuid) ?? sequence
             : sequence;
         const isTop = size > 0 && idx >= size - 1;
+        const isDeckOnlyShuffle =
+          zone === DECK &&
+          flags.shuffling &&
+          !flags.confirming &&
+          !flags.focusing;
+        if (isDeckOnlyShuffle && pose.deckCut > 0.001 && pose.deckCut < 0.999) {
+          continue;
+        }
         const isActive =
-          flags.presenting ||
+          (flags.presenting && !isDeckOnlyShuffle) ||
           flags.focusing ||
           flags.confirming ||
-          flags.shuffling;
+          (flags.shuffling && zone !== DECK);
         if (!isTop && !isActive) continue;
       }
 
       if (pose.height <= 0.5 || pose.opacity <= 0.01) continue;
+
+      const knownHand = zone === HAND && card.code > 0;
+      const restingHand =
+        zone === HAND &&
+        !flags.confirming &&
+        !flags.focusing &&
+        !flags.shuffling;
+      // 己方静止手牌悬停或动作菜单展开反馈：与透明热区共享同源微上浮位姿，绝不污染外层 DOM 平面基准契约
+      const isHoveredMyHand = this.animator.isHandCardLifted(card.uuid);
+      const visualPose: CardPose3D = isHoveredMyHand
+        ? computeHoveredHandVisualPose(pose)
+        : pose;
 
       // 若是拥有超量素材的场上宿主，在其下方绘制 1~3 层错位素材卡背
       if (!is_overlay && (zone === MZONE || zone === SZONE)) {
@@ -1312,10 +1655,10 @@ export class PixiDuelStageRenderer {
           for (let m = visibleLayers; m >= 1; m--) {
             const sp = this.acquireUnderlaySprite(usedUnderlays++);
             const matPose: CardPose3D = {
-              ...pose,
-              x: pose.x + dir * m * 5,
-              y: pose.y + dir * m * 4,
-              z: Math.max(0, pose.z - 0.5),
+              ...visualPose,
+              x: visualPose.x + dir * m * 5,
+              y: visualPose.y + dir * m * 4,
+              z: Math.max(0, visualPose.z - 0.5),
             };
             const mq = projectCardPose(matPose, viewport, sequence, 0.94);
             sp.texture = backTex;
@@ -1330,28 +1673,31 @@ export class PixiDuelStageRenderer {
       }
 
       const slot = this.acquireCardSlot(usedSlots++);
-      const quad = projectCardPose(pose, viewport, sequence, 0.96);
-      const effectiveZ = computeEffectiveCardZ(pose.z, pose.subZ);
-      // 严格按 zIndex + 微小 Z 高度排序，确保抬升、聚焦和顶卡永不被遮挡
+      const quad = projectCardPose(visualPose, viewport, sequence, 0.96);
+      const effectiveZ = computeEffectiveCardZ(visualPose.z, visualPose.subZ);
+      // 严格按 zIndex + 微小 Z 高度排序；悬停的己方手牌微提权使边角不被邻牌压住
       slot.root.zIndex =
-        pose.zIndex * 1000 + Math.round(effectiveZ * 2) + i * 0.001;
-      slot.root.alpha = pose.opacity;
+        visualPose.zIndex * 1000 +
+        (isHoveredMyHand ? 450 : 0) +
+        Math.round(effectiveZ * 2) +
+        i * 0.001;
+      slot.root.alpha = visualPose.opacity;
 
       const backTex = pool.getSleeveTexture(resolveCardSleeveUrl(card));
       const frontCode = card.code === 0 ? card.meta.id : card.code;
       const frontTex: Texture | null =
         frontCode > 0
-          ? pool.getFrontTexture(getCardImgUrl(frontCode), pinnedFrontUrls)
+          ? pool.getFrontTexture(
+              getCardImgUrl(frontCode),
+              this.getPinnedFrontUrlsBound,
+            )
           : null;
 
-      const knownHand = zone === HAND && card.code > 0;
-      const restingHand =
-        zone === HAND &&
-        !flags.confirming &&
-        !flags.focusing &&
-        !flags.shuffling;
       const showingFront = restingHand ? knownHand : quad.facingFront;
-      const activeTexture = showingFront ? frontTex ?? backTex : backTex;
+      // 正面已知卡图尚未解码完成的几毫秒内使用与 <YgoCard> 一致的深灰蓝正面底板（0x313746），绝不画成反面卡背误导玩家
+      const activeTexture = showingFront
+        ? frontTex ?? (frontCode > 0 ? pool.getFallbackFrontTexture() : backTex)
+        : backTex;
 
       // 对方公开/确认/聚焦手牌需额外旋转 180° 让己方正向阅读
       const invertOpponentHand =
@@ -1361,7 +1707,9 @@ export class PixiDuelStageRenderer {
         (flags.confirming || flags.focusing || knownHand);
 
       const disabled = isCardDisabled(card);
-      const cardTint = disabled ? 0x9aa4b2 : 0xffffff;
+      const cardTint = disabled && showingFront ? 0xe5ebf3 : 0xffffff;
+      const cardRotRad =
+        ((quad.rotationDeg + (invertOpponentHand ? 180 : 0)) * Math.PI) / 180;
 
       if (quad.needsPerspectiveMesh) {
         slot.sprite.visible = false;
@@ -1399,11 +1747,10 @@ export class PixiDuelStageRenderer {
         slot.sprite.position.set(quad.center.u, quad.center.v);
         slot.sprite.width = Math.max(1, quad.projectedWidth);
         slot.sprite.height = Math.max(1, quad.projectedHeight);
-        slot.sprite.rotation =
-          ((quad.rotationDeg + (invertOpponentHand ? 180 : 0)) * Math.PI) / 180;
+        slot.sprite.rotation = cardRotRad;
       }
 
-      // 己方魔陷盖卡半透明呼吸叠加（清晰辨认自己盖放的卡同时保留里侧卡套视觉）
+      // 己方魔陷盖卡半透明呼吸叠加（保留里侧卡套视觉同时清晰辨认盖卡）
       const previewSetCard =
         !showingFront &&
         zone === SZONE &&
@@ -1426,7 +1773,7 @@ export class PixiDuelStageRenderer {
         slot.previewSprite.visible = false;
       }
 
-      // 卡片特效叠加层（发光描边、聚焦脉冲、取对象流光、无效灰框、连接箭头）
+      // 卡片特效叠加层（无效标志、手牌悬停亮边、发光描边、聚焦脉冲、取对象流光）
       const og = slot.overlayGraphics;
       const poly = [
         quad.tl.x,
@@ -1440,8 +1787,39 @@ export class PixiDuelStageRenderer {
       ];
       const scale = Math.max(0.01, viewport.scale) * quad.center.k;
 
-      if (disabled) {
-        og.poly(poly).fill({ color: 0x0b1018, alpha: 0.25 });
+      // 原版无效卡表现：柔和保留卡面并居中叠加 50% 卡宽的 disabled.png 图标
+      if (disabled && showingFront) {
+        const disabledTex = pool.getUiIconTexture(disabledIconUrl);
+        if (disabledTex) {
+          const iconSize = Math.max(10, quad.projectedWidth * 0.5);
+          slot.disabledSprite.visible = true;
+          slot.disabledSprite.texture = disabledTex;
+          slot.disabledSprite.position.set(quad.center.u, quad.center.v);
+          slot.disabledSprite.width = iconSize;
+          slot.disabledSprite.height = iconSize;
+          slot.disabledSprite.rotation = cardRotRad;
+          slot.disabledSprite.alpha = 0.92;
+        } else {
+          slot.disabledSprite.visible = false;
+          const r = Math.max(8, quad.projectedWidth * 0.22);
+          og.circle(quad.center.u, quad.center.v, r)
+            .fill({ color: 0x101722, alpha: 0.42 })
+            .stroke({
+              width: Math.max(2, 2.8 * scale),
+              color: 0xff5a5f,
+              alpha: 0.88,
+            });
+          const diag = r * 0.7;
+          og.moveTo(quad.center.u - diag, quad.center.v - diag)
+            .lineTo(quad.center.u + diag, quad.center.v + diag)
+            .stroke({
+              width: Math.max(2, 2.8 * scale),
+              color: 0xff5a5f,
+              alpha: 0.88,
+            });
+        }
+      } else {
+        slot.disabledSprite.visible = false;
       }
 
       const glowing =
@@ -1455,15 +1833,40 @@ export class PixiDuelStageRenderer {
 
       if (glowing || shining) {
         const strokeColor = glowing ? 0x0099ff : 0xf4ff00;
-        og.poly(poly).stroke({
-          width: Math.max(2, 3.2 * scale),
+        // 双层外扩柔和呼吸光晕（还原原版 box-shadow: 0 0 6px var(--shadow-color) 2s 呼吸柔光）
+        const outerHaloPoly = scaleQuadFromCenter(quad.center, quad, 1.055);
+        const midHaloPoly = scaleQuadFromCenter(quad.center, quad, 1.026);
+        og.poly(outerHaloPoly).stroke({
+          width: Math.max(4.5, 6.8 * scale),
           color: strokeColor,
-          alpha: 0.45 * glowWave,
+          alpha: 0.2 * glowWave,
+          join: "round",
+        });
+        og.poly(midHaloPoly).stroke({
+          width: Math.max(2.8, 4.2 * scale),
+          color: strokeColor,
+          alpha: 0.42 * glowWave,
+          join: "round",
+        });
+        // 贴合卡面的常亮清晰 2px 边框
+        og.poly(poly).stroke({
+          width: Math.max(1.6, 2.1 * scale),
+          color: strokeColor,
+          alpha: 0.96,
+          join: "round",
+        });
+      } else if (isHoveredMyHand) {
+        const hoverHaloPoly = scaleQuadFromCenter(quad.center, quad, 1.022);
+        og.poly(hoverHaloPoly).stroke({
+          width: Math.max(2.5, 3.6 * scale),
+          color: 0x73e1ff,
+          alpha: 0.28,
+          join: "round",
         });
         og.poly(poly).stroke({
-          width: Math.max(1.5, 2 * scale),
-          color: strokeColor,
-          alpha: 0.95,
+          width: Math.max(1.6, 2.2 * scale),
+          color: 0x9be8ff,
+          alpha: 0.88,
         });
       }
 
@@ -1475,166 +1878,123 @@ export class PixiDuelStageRenderer {
         });
       }
 
-      // 发动聚焦脉冲外框
-      if (pose.focusActive && pose.focusOpacity > 0.01) {
-        const fScale = pose.focusScale;
-        const fPoly = [
-          quad.center.u + (quad.tl.x - quad.center.u) * fScale,
-          quad.center.v + (quad.tl.y - quad.center.v) * fScale,
-          quad.center.u + (quad.tr.x - quad.center.u) * fScale,
-          quad.center.v + (quad.tr.y - quad.center.v) * fScale,
-          quad.center.u + (quad.br.x - quad.center.u) * fScale,
-          quad.center.v + (quad.br.y - quad.center.v) * fScale,
-          quad.center.u + (quad.bl.x - quad.center.u) * fScale,
-          quad.center.v + (quad.bl.y - quad.center.v) * fScale,
-        ];
-        og.poly(fPoly).stroke({
-          width: Math.max(2.5, 4 * scale),
-          color: 0xfff0b3,
-          alpha: Math.min(1, pose.focusOpacity),
+      // 发动效果卡面白色强光泛白闪烁脉冲层（对照原版 .focusing .cover::before 峰值 ~0.48 强光闪烁）
+      if (flags.focusing && visualPose.focusFlash > 0.005) {
+        const flashAlpha = 0.48 * Math.min(1, visualPose.focusFlash);
+        og.poly(poly).fill({
+          color: 0xffffff,
+          alpha: flashAlpha,
+        });
+        og.poly(poly).stroke({
+          width: Math.max(1.8, 2.6 * scale),
+          color: 0xffffff,
+          alpha: Math.min(0.88, flashAlpha * 1.5),
+          join: "round",
         });
       }
 
-      // 取对象流光边框（单批次沿四边巡航的青色高亮流光）
+      // 发动聚焦双层柔和扩散光晕框（对照原版 .focus outline + blur(2.6px) 柔光扩散）
+      if (visualPose.focusActive && visualPose.focusOpacity > 0.01) {
+        const fOpacity = Math.min(1, visualPose.focusOpacity);
+        const fScaleInner = visualPose.focusScale;
+        const fScaleOuter = fScaleInner + 0.045;
+        const outerFocusPoly = scaleQuadFromCenter(
+          quad.center,
+          quad,
+          fScaleOuter,
+        );
+        const innerFocusPoly = scaleQuadFromCenter(
+          quad.center,
+          quad,
+          fScaleInner,
+        );
+        og.poly(outerFocusPoly).stroke({
+          width: Math.max(5.5, 8.5 * scale),
+          color: 0xeef6ff,
+          alpha: fOpacity * 0.34,
+          join: "round",
+        });
+        og.poly(innerFocusPoly).stroke({
+          width: Math.max(2.6, 4.0 * scale),
+          color: 0xffffff,
+          alpha: fOpacity * 0.85,
+          join: "round",
+        });
+      }
+
+      // 取对象中心对称双段青色追逐流光边框（1:1 还原原版 .streamer 360° 旋转青色亮带）
       if (card.targeted) {
         og.poly(poly).stroke({
-          width: Math.max(2, 2.5 * scale),
-          color: 0x45f3ff,
-          alpha: 0.35,
+          width: Math.max(2.2, 2.8 * scale),
+          color: 0x092430,
+          alpha: 0.62,
+          join: "round",
         });
-        const pts = [quad.tl, quad.tr, quad.br, quad.bl];
-        const edgeIdx = Math.floor(streamPhase * 4) % 4;
-        const frac = (streamPhase * 4) % 1;
-        const pA = pts[edgeIdx];
-        const pB = pts[(edgeIdx + 1) % 4];
-        const pC = pts[(edgeIdx + 2) % 4];
-        const sX = pA.x + (pB.x - pA.x) * frac;
-        const sY = pA.y + (pB.y - pA.y) * frac;
-        const eX = pB.x + (pC.x - pB.x) * frac;
-        const eY = pB.y + (pC.y - pB.y) * frac;
-        og.moveTo(sX, sY)
-          .lineTo(pB.x, pB.y)
-          .lineTo(eX, eY)
-          .stroke({
-            width: Math.max(2.5, 3.5 * scale),
-            color: 0x45f3ff,
-            alpha: 0.98,
-            cap: "round",
-          });
-      }
+        og.poly(poly).stroke({
+          width: Math.max(1.5, 2.0 * scale),
+          color: 0x45f3ff,
+          alpha: 0.24,
+          join: "round",
+        });
+        const corners: readonly [Point2D, Point2D, Point2D, Point2D] = [
+          quad.tl,
+          quad.tr,
+          quad.br,
+          quad.bl,
+        ];
+        const e0 = Math.hypot(quad.tr.x - quad.tl.x, quad.tr.y - quad.tl.y);
+        const e1 = Math.hypot(quad.br.x - quad.tr.x, quad.br.y - quad.tr.y);
+        const e2 = Math.hypot(quad.bl.x - quad.br.x, quad.bl.y - quad.br.y);
+        const e3 = Math.hypot(quad.tl.x - quad.bl.x, quad.tl.y - quad.bl.y);
+        const edgeLengths: readonly [number, number, number, number] = [
+          e0,
+          e1,
+          e2,
+          e3,
+        ];
+        const perimeter = e0 + e1 + e2 + e3;
 
-      // Link 怪兽 8 方向连接箭头
-      if (
-        faceupField(card) &&
-        zone === MZONE &&
-        ((card.meta.data.type ?? 0) & TYPE_LINK) !== 0
-      ) {
-        const mask =
-          card.meta.data.linkMarkers ??
-          card.originalData?.linkMarkers ??
-          card.meta.data.def ??
-          0;
-        const rotRad = (quad.rotationDeg * Math.PI) / 180;
-        const cosR = Math.cos(rotRad);
-        const sinR = Math.sin(rotRad);
-        const halfW = quad.projectedWidth * 0.44;
-        const halfH = quad.projectedHeight * 0.44;
-        const arrowSize = Math.max(4.5, 7 * scale);
-
-        for (const dir of linkDirections) {
-          if (!(mask & dir.bit)) continue;
-          const lx = dir.dx * halfW;
-          const ly = dir.dy * halfH;
-          const ax = quad.center.u + lx * cosR - ly * sinR;
-          const ay = quad.center.v + lx * sinR + ly * cosR;
-          const aRad = rotRad + (dir.angle * Math.PI) / 180;
-          const ca = Math.cos(aRad);
-          const sa = Math.sin(aRad);
-          const toWorld = (px: number, py: number): [number, number] => [
-            ax + px * ca - py * sa,
-            ay + px * sa + py * ca,
-          ];
-          const [tx, ty] = toWorld(0, -arrowSize);
-          const [rx, ry] = toWorld(arrowSize * 0.85, arrowSize * 0.65);
-          const [bx, by] = toWorld(0, arrowSize * 0.2);
-          const [lx2, ly2] = toWorld(-arrowSize * 0.85, arrowSize * 0.65);
-          og.poly([tx, ty, rx, ry, bx, by, lx2, ly2])
-            .fill({ color: 0x65deff, alpha: 0.96 })
-            .stroke({ width: 1, color: 0x0d354b, alpha: 0.95 });
-        }
-      }
-
-      // 场上表侧卡攻守/等级/星阶/Link/超量素材/指示物/属性/灵摆刻度 HUD 绘制
-      if (!is_overlay && faceupField(card)) {
-        usedTexts = this.renderFieldCardHud(
-          hudG,
-          card,
-          quad.center.u,
-          quad.center.v,
-          scale,
-          overlayCounts.get(`${controller}-${zone}-${sequence}`) ?? 0,
-          usedTexts,
-        );
-      }
-
-      // 连锁序号徽章绘制
-      const badges = chainBadgesByUuid.get(card.uuid);
-      if (badges && badges.length > 0) {
-        const coveredOutside =
-          !flags.focusing &&
-          (zone === GRAVE || zone === REMOVED) &&
-          sequence < (stackSizes.get(`${controller}-${zone}`) ?? 0) - 1;
-        if (!coveredOutside) {
-          const r = Math.max(10, 14 * scale);
-          const gap = r * 2.15;
-          const startX = quad.center.u - ((badges.length - 1) * gap) / 2;
-          for (let b = 0; b < badges.length; b++) {
-            const badge = badges[b];
-            const bx = startX + b * gap;
-            const by = quad.center.v;
-            const ringColor = badge.negated
-              ? 0xff5a67
-              : badge.resolving
-              ? 0xfff3a8
-              : 0xf0c75e;
-            hudG
-              .circle(bx, by, r)
-              .fill({ color: 0x101c2a, alpha: 0.88 })
-              .stroke({
-                width: Math.max(1.8, 2.4 * scale),
-                color: ringColor,
-                alpha: 0.98,
-              });
-            const txt = this.acquireText(
-              usedTexts++,
-              String(badge.index),
-              Math.max(12, 16 * scale),
-              ringColor,
-            );
-            txt.position.set(bx, by);
-          }
-        }
-      }
-
-      // 非表侧场上卡的连锁对象序号提示
-      const targetNums = chainTargetNumsByUuid.get(card.uuid);
-      if (targetNums && targetNums.length > 0 && !faceupField(card)) {
-        const r = Math.max(9, 11 * scale);
-        for (let t = 0; t < targetNums.length; t++) {
-          const bx =
-            quad.center.u + (t - (targetNums.length - 1) / 2) * r * 2.1;
-          const by = quad.center.v + quad.projectedHeight * 0.25;
-          hudG
-            .circle(bx, by, r)
-            .fill({ color: 0x101e2b, alpha: 0.9 })
-            .stroke({ width: 1.5, color: 0xc6a5f5, alpha: 0.95 });
-          const txt = this.acquireText(
-            usedTexts++,
-            `◎${targetNums[t]}`,
-            Math.max(10, 11 * scale),
-            0xc6a5f5,
+        for (let arm = 0; arm < 2; arm++) {
+          const basePhase = (streamPhase + arm * 0.5) % 1;
+          strokePerimeterSegment(
+            og,
+            corners,
+            edgeLengths,
+            perimeter,
+            basePhase,
+            0.24,
+            {
+              width: Math.max(4.2, 5.8 * scale),
+              color: 0x45f3ff,
+              alpha: 0.32,
+            },
           );
-          txt.position.set(bx, by);
+          strokePerimeterSegment(
+            og,
+            corners,
+            edgeLengths,
+            perimeter,
+            basePhase + 0.03,
+            0.18,
+            {
+              width: Math.max(2.3, 3.2 * scale),
+              color: 0x45f3ff,
+              alpha: 0.96,
+            },
+          );
+          strokePerimeterSegment(
+            og,
+            corners,
+            edgeLengths,
+            perimeter,
+            basePhase + 0.075,
+            0.09,
+            {
+              width: Math.max(1.4, 2.0 * scale),
+              color: 0xdffcff,
+              alpha: 0.95,
+            },
+          );
         }
       }
     }
@@ -1646,324 +2006,6 @@ export class PixiDuelStageRenderer {
     for (let i = usedUnderlays; i < this.overlayUnderlaySprites.length; i++) {
       this.overlayUnderlaySprites[i].visible = false;
     }
-
-    // 绘制 8 个牌堆数量角标（与 ZoneCounts/index.module.scss 精确对齐）
-    usedTexts = this.renderZoneCounts(hudG, zoneCounts, viewport, usedTexts);
-    return usedTexts;
-  }
-
-  private renderFieldCardHud(
-    g: Graphics,
-    card: CardType,
-    cx: number,
-    cy: number,
-    scale: number,
-    overlayCount: number,
-    usedTexts: number,
-  ): number {
-    const data = card.meta.data;
-    const orig = card.originalData;
-    const isOp = !isMe(card.location.controller);
-    const halfH = (MAT_METRICS.BLOCK_HEIGHT_M / 2) * scale;
-    const halfW = (MAT_METRICS.BLOCK_WIDTH / 2) * scale;
-    const type = data.type ?? 0;
-    const isMonster =
-      card.location.zone === MZONE && (type & TYPE_MONSTER) !== 0;
-    const isLink = (type & TYPE_LINK) !== 0;
-    const isXyz = (type & TYPE_XYZ) !== 0;
-
-    // 1. 怪兽攻守数值（底部 / 对方顶部）
-    if (isMonster) {
-      const statsY = isOp ? cy - halfH + 10 * scale : cy + halfH - 10 * scale;
-      const atkText = formatStatValue(data.atk);
-      const defText = formatStatValue(data.def);
-      const atkColor = statColor(data.atk, orig?.atk);
-      const defColor = statColor(data.def, orig?.def);
-
-      const statsFontSize = Math.max(10, 15 * scale);
-      const maxContentW = Math.max(40, (MAT_METRICS.BLOCK_WIDTH - 4) * scale);
-      const barH = Math.max(14, 19 * scale);
-      if (isLink) {
-        const atkNode = this.acquireText(
-          usedTexts++,
-          atkText,
-          statsFontSize,
-          atkColor,
-        );
-        const fit =
-          atkNode.width > maxContentW ? maxContentW / atkNode.width : 1;
-        atkNode.scale.set(fit);
-        const barW = Math.max(36 * scale, atkNode.width + 10 * scale);
-        g.roundRect(
-          cx - barW / 2,
-          statsY - barH / 2,
-          barW,
-          barH,
-          4 * scale,
-        ).fill({
-          color: 0x09131e,
-          alpha: 0.72,
-        });
-        atkNode.position.set(cx, statsY);
-      } else {
-        const atkNode = this.acquireText(
-          usedTexts++,
-          atkText,
-          card.location.position === FACEUP_ATTACK
-            ? statsFontSize
-            : statsFontSize * 0.86,
-          card.location.position === FACEUP_ATTACK || atkColor !== 0xffffff
-            ? atkColor
-            : 0xc0c6cd,
-        );
-        const sepNode = this.acquireText(
-          usedTexts++,
-          "/",
-          statsFontSize * 0.84,
-          0xc0c6cd,
-          false,
-        );
-        const defNode = this.acquireText(
-          usedTexts++,
-          defText,
-          card.location.position === FACEUP_DEFENSE
-            ? statsFontSize
-            : statsFontSize * 0.86,
-          card.location.position === FACEUP_DEFENSE || defColor !== 0xffffff
-            ? defColor
-            : 0xc0c6cd,
-        );
-        const gap = Math.max(1.5, 2.5 * scale);
-        const rawW = atkNode.width + sepNode.width + defNode.width + gap * 2;
-        const fit = rawW > maxContentW ? maxContentW / rawW : 1;
-        atkNode.scale.set(fit);
-        sepNode.scale.set(fit);
-        defNode.scale.set(fit);
-        const finalGap = gap * fit;
-        const finalW =
-          atkNode.width + sepNode.width + defNode.width + finalGap * 2;
-        const barW = Math.min(
-          MAT_METRICS.BLOCK_WIDTH * scale,
-          Math.max(44 * scale, finalW + 8 * scale),
-        );
-        g.roundRect(
-          cx - barW / 2,
-          statsY - barH / 2,
-          barW,
-          barH,
-          4 * scale,
-        ).fill({
-          color: 0x09131e,
-          alpha: 0.72,
-        });
-        let cursor = cx - finalW / 2;
-        atkNode.position.set(cursor + atkNode.width / 2, statsY);
-        cursor += atkNode.width + finalGap;
-        sepNode.position.set(cursor + sepNode.width / 2, statsY);
-        cursor += sepNode.width + finalGap;
-        defNode.position.set(cursor + defNode.width / 2, statsY);
-      }
-
-      // 2. 等级/阶级/Link 与超量素材徽章
-      const level = isLink
-        ? data.link ?? data.level
-        : isXyz
-        ? data.rank ?? data.level
-        : data.level;
-      const origLevel = isLink
-        ? orig?.link ?? orig?.level
-        : isXyz
-        ? orig?.rank ?? orig?.level
-        : orig?.level;
-      const badgeY = isOp ? cy - halfH + 30 * scale : cy + halfH - 30 * scale;
-      const badgeX = isOp ? cx - halfW + 20 * scale : cx + halfW - 20 * scale;
-      const badgeColor = isLink ? 0x126eab : isXyz ? 0x171e2a : 0xa5462b;
-      const badgeR = Math.max(7, 9 * scale);
-
-      g.circle(badgeX, badgeY, badgeR)
-        .fill({ color: badgeColor, alpha: 0.92 })
-        .stroke({
-          width: 1.2,
-          color: isLink ? 0x69ccff : 0xefd68a,
-          alpha: 0.95,
-        });
-      const lvlText = this.acquireText(
-        usedTexts++,
-        `${isLink ? "L" : ""}${formatStatValue(level)}`,
-        Math.max(10, 12.5 * scale),
-        statColor(level, origLevel),
-      );
-      lvlText.position.set(badgeX, badgeY);
-
-      if (isXyz) {
-        const matX = isOp ? badgeX + 24 * scale : badgeX - 24 * scale;
-        g.circle(matX, badgeY, badgeR * 0.92)
-          .fill({ color: 0x253346, alpha: 0.92 })
-          .stroke({ width: 1.2, color: 0xffe393, alpha: 0.95 });
-        const matTxt = this.acquireText(
-          usedTexts++,
-          String(overlayCount),
-          Math.max(10, 12 * scale),
-          0xffe393,
-        );
-        matTxt.position.set(matX, badgeY);
-      }
-
-      // 3. 属性圆标（左上/对方左下）
-      const attrMask = data.attribute ?? 0;
-      const signY = isOp ? cy + halfH - 12 * scale : cy - halfH + 12 * scale;
-      let signX = cx - halfW + 12 * scale;
-      for (let bit = 0; bit < ATTRIBUTE_GLYPHS.length; bit++) {
-        if (!(attrMask & (1 << bit))) continue;
-        const r = Math.max(7, 9 * scale);
-        g.circle(signX, signY, r)
-          .fill({ color: 0x202834, alpha: 0.9 })
-          .stroke({ width: 1.2, color: ATTRIBUTE_COLORS[bit], alpha: 0.95 });
-        const attrNode = this.acquireText(
-          usedTexts++,
-          ATTRIBUTE_GLYPHS[bit],
-          Math.max(9, 11.5 * scale),
-          ATTRIBUTE_COLORS[bit],
-        );
-        attrNode.position.set(signX, signY);
-        signX += r * 2.1;
-      }
-
-      if ((type & TYPE_TUNER) !== 0) {
-        const tNode = this.acquireText(
-          usedTexts++,
-          "调",
-          Math.max(9, 11 * scale),
-          0xeee4c0,
-        );
-        tNode.position.set(signX, signY);
-      }
-    } else if ((type & (TYPE_SPELL | TYPE_TRAP)) !== 0) {
-      // 灵摆刻度徽章
-      const isPendulumZone =
-        (type & TYPE_PENDULUM) !== 0 &&
-        !card.equipTarget &&
-        [0, 4, 6, 7].includes(card.location.sequence);
-      if (isPendulumZone) {
-        const leftSide = [0, 6].includes(card.location.sequence);
-        const pScale = leftSide ? data.lscale : data.rscale;
-        const origScale = leftSide ? orig?.lscale : orig?.rscale;
-        const py = isOp ? cy - halfH + 14 * scale : cy + halfH - 14 * scale;
-        g.roundRect(
-          cx - 18 * scale,
-          py - 10 * scale,
-          36 * scale,
-          20 * scale,
-          5 * scale,
-        )
-          .fill({ color: 0x102230, alpha: 0.82 })
-          .stroke({ width: 1.2, color: 0xc0e9ff, alpha: 0.9 });
-        const pNode = this.acquireText(
-          usedTexts++,
-          `◇${formatStatValue(pScale)}`,
-          Math.max(11, 14 * scale),
-          statColor(pScale, origScale) === 0xffffff
-            ? 0xc0e9ff
-            : statColor(pScale, origScale),
-        );
-        pNode.position.set(cx, py);
-      }
-    }
-
-    // 4. 回合计数与各类指示物徽章
-    const counterItems: Array<{ label: string; color: number }> = [];
-    if (card.hint?.type === 1) {
-      counterItems.push({ label: `⏱${card.hint.value}`, color: 0xefd987 });
-    }
-    for (const [, count] of Object.entries(card.counters)) {
-      if (count > 0) {
-        counterItems.push({ label: `◆${count}`, color: 0xefd987 });
-      }
-    }
-    if (counterItems.length > 0) {
-      const cyBadge = isOp ? cy + 16 * scale : cy - 16 * scale;
-      let cxBadge = cx - ((counterItems.length - 1) * 28 * scale) / 2;
-      for (const item of counterItems) {
-        g.roundRect(
-          cxBadge - 14 * scale,
-          cyBadge - 9 * scale,
-          28 * scale,
-          18 * scale,
-          9 * scale,
-        )
-          .fill({ color: 0x192535, alpha: 0.9 })
-          .stroke({ width: 1.2, color: 0xe5c76a, alpha: 0.95 });
-        const cTxt = this.acquireText(
-          usedTexts++,
-          item.label,
-          Math.max(10, 12 * scale),
-          item.color,
-        );
-        cTxt.position.set(cxBadge, cyBadge);
-        cxBadge += 30 * scale;
-      }
-    }
-
-    return usedTexts;
-  }
-
-  private renderZoneCounts(
-    g: Graphics,
-    zoneCounts: readonly [PlayerZoneCounts, PlayerZoneCounts],
-    viewport: ViewportProjectionParams,
-    usedTexts: number,
-  ): number {
-    const isPortrait =
-      typeof document !== "undefined" &&
-      document.documentElement.hasAttribute("data-duel-portrait");
-    const scale = Math.max(0.01, viewport.scale);
-    const fontSize = isPortrait
-      ? Math.max(11, 18 * scale)
-      : Math.max(13, 20 * scale);
-    const zones: readonly [number, keyof PlayerZoneCounts][] = [
-      [DUEL_CARD_ZONE.DECK, "deck"],
-      [DUEL_CARD_ZONE.EXTRA, "extra"],
-      [DUEL_CARD_ZONE.GRAVE, "grave"],
-      [DUEL_CARD_ZONE.REMOVED, "removed"],
-    ];
-
-    for (const controller of [0, 1] as const) {
-      const own = isMe(controller);
-      const counts = zoneCounts[controller];
-      for (const [zone, key] of zones) {
-        const count = counts[key];
-        const pt = computeZoneCountPlanePoint(zone, own, isPortrait);
-        const proj = projectPlanePoint(pt.x, pt.y, 1, viewport);
-        const text = String(count);
-        const padX = Math.max(6, fontSize * 0.42);
-        const boxW = Math.max(
-          fontSize * 1.6,
-          text.length * fontSize * 0.65 + padX * 2,
-        );
-        const boxH = fontSize * 1.38;
-
-        g.roundRect(
-          proj.u - boxW / 2,
-          proj.v - boxH / 2,
-          boxW,
-          boxH,
-          Math.max(4, 5 * scale),
-        )
-          .fill({ color: 0x07101c, alpha: 0.56 })
-          .stroke({ width: 1, color: 0xadc9de, alpha: 0.45 });
-
-        const node = this.acquireText(
-          usedTexts++,
-          text,
-          fontSize,
-          count === 0 ? 0xd5e1ed : 0xe7eef6,
-          false,
-        );
-        node.position.set(proj.u, proj.v);
-        node.alpha = count === 0 ? 0.75 : 0.94;
-      }
-    }
-    return usedTexts;
   }
 
   private renderRelationsAndAttack(
@@ -2027,7 +2069,7 @@ export class PixiDuelStageRenderer {
               3 * mt ** 2 * t * sf.y +
               3 * mt * t ** 2 * st.y +
               t ** 3 * st.y;
-            const proj = projectPlanePoint(px, py, 8, viewport);
+            const proj = projectPlanePoint(px, py, 0, viewport);
             samples.push({ x: proj.u, y: proj.v });
           }
         } else {
@@ -2039,7 +2081,7 @@ export class PixiDuelStageRenderer {
             const mt = 1 - t;
             const px = mt * mt * from.x + 2 * mt * t * midX + t * t * to.x;
             const py = mt * mt * from.y + 2 * mt * t * midY + t * t * to.y;
-            const proj = projectPlanePoint(px, py, 8, viewport);
+            const proj = projectPlanePoint(px, py, 0, viewport);
             samples.push({ x: proj.u, y: proj.v });
           }
         }
@@ -2107,13 +2149,13 @@ export class PixiDuelStageRenderer {
           const p0 = projectPlanePoint(
             fromPt.x + (dx / dist) * offset,
             fromPt.y + (dy / dist) * offset,
-            14,
+            0,
             viewport,
           );
           const p1 = projectPlanePoint(
             toPt.x - (dx / dist) * offset,
             toPt.y - (dy / dist) * offset,
-            14,
+            0,
             viewport,
           );
           const pulse = 0.78 + 0.22 * Math.sin(nowMs * 0.008);
@@ -2157,7 +2199,7 @@ export class PixiDuelStageRenderer {
             const labelProj = projectPlanePoint(
               toPt.x,
               toPt.y + (toPt.y < 0 ? -14 : 24),
-              14,
+              0,
               viewport,
             );
             const labelTxt = this.acquireText(
@@ -2178,7 +2220,6 @@ export class PixiDuelStageRenderer {
   private renderDestructions(
     viewport: ViewportProjectionParams,
     pool: PixiCardTexturePool,
-    pinnedFrontUrls: ReadonlySet<string>,
   ): void {
     const g = this.vfxGraphics;
     g.clear();
@@ -2196,7 +2237,7 @@ export class PixiDuelStageRenderer {
         const quad = projectCardPose(item.source, viewport, 0, 1);
         const slot = this.acquireShardMesh(usedShardMeshes++);
         const tex =
-          pool.getFrontTexture(item.imageUrl, pinnedFrontUrls) ??
+          pool.getFrontTexture(item.imageUrl, this.getPinnedFrontUrlsBound) ??
           pool.getSleeveTexture(item.imageUrl);
         slot.mesh.texture = tex;
         slot.mesh.alpha = p < 0.35 ? 1 : Math.max(0, 1 - (p - 0.35) / 0.65);
@@ -2236,24 +2277,46 @@ export class PixiDuelStageRenderer {
         }
         slot.mesh.geometry.getBuffer("aPosition").update();
 
-        // 中心闪光与冲击波环
+        // 中心分层高亮爆闪与双层发光冲击波环（还原 DestructionEffect 径向炽白强光与发光环质感）
         const flashAlpha =
           p < 0.12
-            ? 0.3 + (p / 0.12) * 0.7
-            : p < 0.65
-            ? 1 - (p - 0.12) / 0.53
+            ? 0.35 + (p / 0.12) * 0.65
+            : p < 0.68
+            ? 1 - (p - 0.12) / 0.56
             : 0;
         if (flashAlpha > 0.01) {
-          g.circle(quad.center.u, quad.center.v, (18 + p * 68) * scale).fill({
+          g.circle(quad.center.u, quad.center.v, (28 + p * 112) * scale).fill({
+            color,
+            alpha: flashAlpha * 0.26,
+          });
+          g.circle(quad.center.u, quad.center.v, (18 + p * 76) * scale).fill({
+            color,
+            alpha: flashAlpha * 0.52,
+          });
+          g.circle(quad.center.u, quad.center.v, (11 + p * 44) * scale).fill({
             color: 0xffffff,
-            alpha: flashAlpha * 0.7,
+            alpha: flashAlpha * 0.92,
           });
         }
-        g.circle(quad.center.u, quad.center.v, (22 + p * 95) * scale).stroke({
-          width: Math.max(2, 3.5 * scale),
+        const ringRadius = (20 + p * 98) * scale;
+        const ringFade = 1 - p;
+        g.circle(quad.center.u, quad.center.v, ringRadius).stroke({
+          width: Math.max(5, 8.5 * scale),
           color,
-          alpha: (1 - p) * 0.95,
+          alpha: ringFade * 0.34,
         });
+        g.circle(quad.center.u, quad.center.v, ringRadius).stroke({
+          width: Math.max(2, 3.2 * scale),
+          color,
+          alpha: ringFade * 0.96,
+        });
+        if (p < 0.5) {
+          g.circle(quad.center.u, quad.center.v, ringRadius).stroke({
+            width: Math.max(1, 1.5 * scale),
+            color: 0xffffff,
+            alpha: (1 - p / 0.5) * 0.72,
+          });
+        }
       } else if (item.stage === "travel" && item.target) {
         for (let k = 0; k < 9; k++) {
           const sp = Math.max(0, Math.min(1, p - k * 0.025));
@@ -2267,20 +2330,44 @@ export class PixiDuelStageRenderer {
           const alpha =
             (1 - k / 10) * Math.min(1, sp * 12) * Math.min(1, (1 - sp) * 12);
           if (alpha > 0.01) {
-            g.circle(proj.u, proj.v, radius).fill({ color, alpha });
+            g.circle(proj.u, proj.v, radius * 1.9).fill({
+              color,
+              alpha: alpha * 0.28,
+            });
+            g.circle(proj.u, proj.v, radius * 1.15).fill({
+              color,
+              alpha: alpha * 0.78,
+            });
+            g.circle(proj.u, proj.v, Math.max(1.2, radius * 0.58)).fill({
+              color: 0xffffff,
+              alpha,
+            });
           }
         }
       } else if (item.stage === "land" && item.target) {
         const proj = projectPlanePoint(
           item.target.x,
           item.target.y,
-          6,
+          0,
           viewport,
         );
-        g.circle(proj.u, proj.v, (16 + p * 54) * scale).stroke({
+        const landRadius = (16 + p * 54) * scale;
+        const landFade = 1 - p;
+        if (p < 0.45) {
+          g.circle(proj.u, proj.v, (12 + p * 26) * scale).fill({
+            color: 0xffffff,
+            alpha: (1 - p / 0.45) * 0.45,
+          });
+        }
+        g.circle(proj.u, proj.v, landRadius).stroke({
+          width: Math.max(4.5, 7 * scale),
+          color,
+          alpha: landFade * 0.34,
+        });
+        g.circle(proj.u, proj.v, landRadius).stroke({
           width: Math.max(2, 3 * scale),
           color,
-          alpha: (1 - p) * 0.95,
+          alpha: landFade * 0.95,
         });
       }
     }

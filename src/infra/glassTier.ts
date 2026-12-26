@@ -1,4 +1,4 @@
-/** 磨砂画质实际生效档位：baked（零实时模糊）/ lite（仅顶层弹窗菜单）/ full（桌面完整实时模糊）。 */
+/** 磨砂画质实际生效档位：baked（零实时模糊）/ lite（轻量实时模糊）/ full（桌面完整实时模糊）。 */
 export type GlassTier = "baked" | "lite" | "full";
 
 /** 用户可选的磨砂画质偏好：auto 表示按设备硬件能力自动判定。 */
@@ -7,6 +7,7 @@ export type GlassTierPreference = "auto" | GlassTier;
 /** 硬件与浏览器显示能力快照，供纯函数探测与单元测试注入。 */
 export interface GlassEnvironment {
   coarsePointer: boolean;
+  finePointer?: boolean;
   reducedTransparency: boolean;
   deviceMemory?: number;
   hardwareConcurrency?: number;
@@ -40,7 +41,12 @@ const VALID_PREFERENCES: ReadonlySet<GlassTierPreference> = new Set([
 ]);
 
 const COARSE_POINTER_QUERY = "(any-pointer: coarse)";
+const FINE_POINTER_QUERY = "(pointer: fine)";
 const REDUCED_TRANSPARENCY_QUERY = "(prefers-reduced-transparency: reduce)";
+
+function isPositiveFinite(value: number | undefined): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
 
 export function isGlassTierPreference(
   value: unknown,
@@ -52,41 +58,34 @@ export function isGlassTierPreference(
 }
 
 /**
- * 按设备指针类型、系统减透明偏好与内存/核心数判定默认磨砂档位。
+ * 按设备主指针精度、系统减透明偏好与内存/核心数判定默认磨砂档位。
  *
- * - 触屏设备、低内存（<= 4GB）、低核数（<= 4 核）、系统开启减少透明度或不支持 backdrop-filter：
+ * - 不支持 backdrop-filter、系统开启减少透明度，或纯触屏移动设备（存在粗指针且主指针非精密指针）：
  *   统一走 baked 零实时模糊档，避免移动端 GPU 逐帧全屏回读重采样。
- * - 桌面中配（5~6 核或 4~6GB 内存）：走 lite 均衡档，仅顶层弹窗/菜单启用轻量模糊。
- * - 桌面高配（其余非触屏桌面环境）：走 full 完整实时磨砂档。
+ * - 桌面/精密指针环境下，仅明确极低配（<= 2GB 内存或 <= 2 核）走 baked 档；
+ *   明确双低配（内存 <= 4GB 且核心数 <= 4 核）走 lite 轻量磨砂档。
+ * - 其余常规桌面环境（含带触控屏/随航/数位板的电脑、Chrome 4~8GB 报告值、Safari/Firefox 桌面）：
+ *   默认走 full 完整实时磨砂档，保持桌面原版通透视觉表现。
  */
 export function resolveAutoGlassTier(env: GlassEnvironment): GlassTier {
-  if (env.supportsBackdropFilter === false) return "baked";
-  if (env.coarsePointer || env.reducedTransparency) return "baked";
+  if (env.supportsBackdropFilter === false || env.reducedTransparency) {
+    return "baked";
+  }
+  if (env.coarsePointer && !env.finePointer) {
+    return "baked";
+  }
+  const { deviceMemory, hardwareConcurrency } = env;
   if (
-    typeof env.deviceMemory === "number" &&
-    Number.isFinite(env.deviceMemory) &&
-    env.deviceMemory > 0 &&
-    env.deviceMemory <= 4
+    (isPositiveFinite(deviceMemory) && deviceMemory <= 2) ||
+    (isPositiveFinite(hardwareConcurrency) && hardwareConcurrency <= 2)
   ) {
     return "baked";
   }
   if (
-    typeof env.hardwareConcurrency === "number" &&
-    Number.isFinite(env.hardwareConcurrency) &&
-    env.hardwareConcurrency > 0 &&
-    env.hardwareConcurrency <= 4
-  ) {
-    return "baked";
-  }
-  if (
-    (typeof env.deviceMemory === "number" &&
-      Number.isFinite(env.deviceMemory) &&
-      env.deviceMemory > 4 &&
-      env.deviceMemory <= 6) ||
-    (typeof env.hardwareConcurrency === "number" &&
-      Number.isFinite(env.hardwareConcurrency) &&
-      env.hardwareConcurrency > 4 &&
-      env.hardwareConcurrency <= 6)
+    isPositiveFinite(deviceMemory) &&
+    deviceMemory <= 4 &&
+    isPositiveFinite(hardwareConcurrency) &&
+    hardwareConcurrency <= 4
   ) {
     return "lite";
   }
@@ -165,6 +164,7 @@ export function detectGlassEnvironment(): GlassEnvironment {
 
   return {
     coarsePointer: safeMatchMedia(COARSE_POINTER_QUERY)?.matches ?? false,
+    finePointer: safeMatchMedia(FINE_POINTER_QUERY)?.matches ?? false,
     reducedTransparency:
       safeMatchMedia(REDUCED_TRANSPARENCY_QUERY)?.matches ?? false,
     deviceMemory: nav?.deviceMemory,
@@ -244,8 +244,10 @@ export function initGlassTier(options?: InitGlassTierOptions): GlassTier {
       syncGlassTier();
     };
     const coarse = safeMatchMedia(COARSE_POINTER_QUERY);
+    const fine = safeMatchMedia(FINE_POINTER_QUERY);
     const reduced = safeMatchMedia(REDUCED_TRANSPARENCY_QUERY);
     coarse?.addEventListener?.("change", onMediaChange);
+    fine?.addEventListener?.("change", onMediaChange);
     reduced?.addEventListener?.("change", onMediaChange);
   }
   return effective;

@@ -65,6 +65,7 @@ const FieldImage = ({
       data-card-code={code}
       data-player={player}
       src={source}
+      crossOrigin={/^(?:blob|data):/i.test(source) ? undefined : "anonymous"}
       alt=""
       draggable={false}
       onError={() => {

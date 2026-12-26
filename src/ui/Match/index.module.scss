@@ -108,13 +108,7 @@ $hover-ease: cubic-bezier(0.16, 0.84, 0.24, 1);
 .queues .mode {
   --strip: var(--gold);
   --queue-art-baked: var(--duel-arena-baked);
-  // 外层卡片完全由 .field 插画铺底，关闭外层与 .icon 的实时模糊，
-  // 仅保留底部标题条 &::before 单层磨砂，彻底消除三重父子嵌套 backdrop-filter。
-  background-color: var(--glass);
-  border: 1px solid var(--rim);
-  border-color: #dbf8ff80 var(--rim) #8ac7ec38;
-  border-radius: 20px;
-  box-shadow: var(--panel-shadow);
+  @include glass.pane(20px, 12px);
   padding: 0;
   grid-template-columns: minmax(0, 1fr) auto;
   grid-template-rows: clamp(160px, 24vh, 300px) auto;
@@ -182,13 +176,8 @@ $hover-ease: cubic-bezier(0.16, 0.84, 0.24, 1);
   .icon {
     grid-area: 1/2;
     align-self: start;
-    background:
-      radial-gradient(
-        circle at 30% 22%,
-        rgba(174, 239, 255, 0.24),
-        transparent 60%
-      ),
-      rgba(5, 24, 56, 0.84);
+    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(10px);
   }
   .arrow {
     grid-area: 2/2/3/3;
@@ -448,9 +437,19 @@ $hover-ease: cubic-bezier(0.16, 0.84, 0.24, 1);
   }
 }
 
-// 大厅静态插画卡片与底栏在 baked / lite 档使用预烘焙模糊背景图叠加光学渐变。
-:global(html[data-neos-glass="baked"]),
-:global(html[data-neos-glass="lite"]) {
+// 大厅静态插画卡片与底栏仅在 baked 档使用预烘焙模糊背景图叠加光学渐变。
+:global(html[data-neos-glass="baked"]) {
+  .queues .mode .icon {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: radial-gradient(
+        circle at 30% 22%,
+        rgba(174, 239, 255, 0.24),
+        transparent 60%
+      ),
+      rgba(5, 24, 56, 0.84);
+  }
+
   .queues .mode::before {
     @include glass.baked-surface(
       var(--queue-art-baked),

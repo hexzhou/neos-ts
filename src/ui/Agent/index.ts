@@ -2,21 +2,27 @@ import type { createBrowserRouter } from "react-router-dom";
 
 import { fetchCard, searchCards as queryCards } from "@/api";
 import { isExtraDeckCard, isToken } from "@/common";
+import { listAIBotMetas } from "@/config/aiBotMeta";
 import { hasUIConnection } from "@/container/compat";
 import { getDuelAgentResult, stopDuelAgent } from "@/infra/duelPresentationBus";
 import { emptySearchConditions } from "@/middleware/sqlite/fts";
 import { monsterStats } from "@/service/duel/agent/card";
 import { supportsAgent } from "@/service/duel/agent/support";
 import {
+  accountStore,
   deckStore,
   type IDeck,
   initStore,
+  resetUniverse,
   roomStore,
   trainingStore,
 } from "@/stores";
 import { connectionStore } from "@/stores/connectionStore";
+import { deckDraftStore } from "@/stores/deckDraftStore";
 import { deckLibraryStore } from "@/stores/deckLibraryStore";
+import { disconnectSession } from "@/ui/Match/util";
 
+import { getAgentHelpSections, setAgentGuideText } from "./guideText";
 import type { AgentRuntime, RoomOptions } from "./runtime";
 
 declare global {
@@ -43,11 +49,10 @@ const TAKEOVER_EVENTS = [
 let activeRouter: BrowserRouter | undefined;
 let cachedRuntime: AgentRuntime | undefined;
 let runtimePromise: Promise<AgentRuntime> | undefined;
-let cachedGuide: string | undefined;
 
 /** 由 /for-agent 页面同步注入完整文档正文，确保零竞态读取。 */
 export function registerAgentGuide(text: string) {
-  cachedGuide = text;
+  setAgentGuideText(text);
 }
 
 const lobbyPath = (p = location.pathname) => p.replace(/\/$/, "") || "/";
@@ -119,14 +124,23 @@ export function preloadAgentRuntime(): Promise<AgentRuntime | undefined> {
 /** 极简同步外观代理壳：页面第 0 毫秒即挂齐全部方法，重型对局连接逻辑全部懒加载。 */
 export function createAgent(router: BrowserRouter) {
   activeRouter = router;
+  const onRouteReturnShallow = () => {
+    if (trainingStore.session || roomStore.deferDeckUpload) {
+      disconnectSession();
+      resetUniverse();
+    }
+    deckDraftStore.resume();
+  };
   let path = router.state.location.pathname;
   router.subscribe(({ location: next }) => {
     if (path === next.pathname) return;
     path = next.pathname;
     if (!ROUTES.includes(lobbyPath(path))) return;
-    if (cachedRuntime) return cachedRuntime.onRouteReturn();
-    if (trainingStore.session || roomStore.deferDeckUpload)
-      void loadRuntime(router).then((rt) => rt.onRouteReturn());
+    if (cachedRuntime) {
+      cachedRuntime.onRouteReturn();
+      return;
+    }
+    onRouteReturnShallow();
   });
 
   if (typeof window.requestIdleCallback === "function")
@@ -146,16 +160,34 @@ export function createAgent(router: BrowserRouter) {
   };
   const idle = () => routeReady() && idlePage();
   const lobby = () => idle() && lobbyPath() !== "/for-agent";
-  const canSelectShallow = () => !deckLibraryStore.selectingId;
+  const canSelectShallow = () => {
+    const { loading, saving } = deckDraftStore.state;
+    return (
+      !deckDraftStore.edited &&
+      !loading &&
+      !saving &&
+      !deckLibraryStore.selectingId
+    );
+  };
   let boot: AbortController | undefined;
 
   async function withRuntime<T>(
     invoke: (rt: AgentRuntime) => Promise<T>,
-    allowGuide = false,
+    options: {
+      allowGuide?: boolean;
+      requireCanSelectBeforeLoad?: boolean;
+    } = {},
   ): Promise<T | null> {
     if (cachedRuntime) return invoke(cachedRuntime);
-    if (boot || !(allowGuide ? idle : lobby)() || !canSelectShallow())
+    const { allowGuide = false, requireCanSelectBeforeLoad = false } = options;
+    if (
+      boot ||
+      !(allowGuide ? idle : lobby)() ||
+      (requireCanSelectBeforeLoad && !canSelectShallow())
+    )
       return null;
+    const initialHref = location.href;
+    const initialUser = accountStore.user;
     const ctrl = (boot = new AbortController());
     const cancel = () => ctrl.abort();
     const opts = { capture: true, signal: ctrl.signal };
@@ -175,7 +207,12 @@ export function createAgent(router: BrowserRouter) {
     for (const ev of TAKEOVER_EVENTS) window.addEventListener(ev, cancel, opts);
     try {
       const rt = await loadRuntime(router);
-      if (ctrl.signal.aborted) return null;
+      if (
+        ctrl.signal.aborted ||
+        location.href !== initialHref ||
+        accountStore.user !== initialUser
+      )
+        return null;
       ctrl.abort();
       boot = undefined;
       return await invoke(rt);
@@ -192,14 +229,15 @@ export function createAgent(router: BrowserRouter) {
   return Object.freeze({
     help: (): string[] => {
       if (cachedRuntime) return cachedRuntime.help();
-      if (cachedGuide) return cachedGuide.trim().split(/\n(?=## )/);
-      void preloadAgentRuntime();
-      return ["# Neos CDP API reference"];
+      return getAgentHelpSections();
     },
     listRoutes: () => [...ROUTES],
     navigate: (target: string) =>
       ROUTES.includes(target)
-        ? withRuntime((rt) => rt.navigate(target), true)
+        ? withRuntime((rt) => rt.navigate(target), {
+            allowGuide: true,
+            requireCanSelectBeforeLoad: true,
+          })
         : Promise.resolve(null),
     status: () =>
       cachedRuntime
@@ -244,11 +282,8 @@ export function createAgent(router: BrowserRouter) {
         : [],
     buildDeck: (input: IDeck) => withRuntime((rt) => rt.buildDeck(input)),
     selectDeck: (name: string) => withRuntime((rt) => rt.selectDeck(name)),
-    listBots: () => {
-      if (cachedRuntime) return cachedRuntime.listBots();
-      void preloadAgentRuntime();
-      return [] as { deck: string; name: string; label: string }[];
-    },
+    listBots: () =>
+      cachedRuntime ? cachedRuntime.listBots() : listAIBotMetas(),
     joinRoom: (options: RoomOptions) =>
       withRuntime((rt) => rt.joinRoom(options)),
     waitForAction: (roomId: string) =>
