@@ -2593,6 +2593,35 @@ for (const { label, hasTouch, isMobile, width, height } of [
       await submit[interact]();
       await expect(selection).toBeHidden();
       expect((await sent(page)).at(-1).slice(2)).toEqual([1, 1, 1]);
+
+      if (!isMobile) {
+        // 宽视口（含 hasTouch 触屏电脑与平板横屏）下混合连锁/选卡画廊保持宽布局，4 张候选完整单排铺开无多余滚动条。
+        await page.evaluate(async () => {
+          const { cardStore } = await import("/src/stores/index.ts");
+          const { ygopro } = await import("/src/api/index.ts");
+          cardStore.inner.push(
+            window.__make("hand-chain", 0, 0, ygopro.CardZone.HAND),
+            window.__make("grave-chain", 0, 0, ygopro.CardZone.GRAVE),
+          );
+        });
+        await choose(page, "card", {
+          ids: ["a", "b", "hand-chain", "grave-chain"],
+        });
+        const galleryBox = (await selection.boundingBox())!;
+        expect(galleryBox.width).toBeGreaterThanOrEqual(550);
+        const galleryButtons = selection
+          .getByTestId("field-selection-choices")
+          .getByRole("button");
+        await expect(galleryButtons).toHaveCount(4);
+        for (const btn of await galleryButtons.all()) {
+          await expect(btn).toBeInViewport({ ratio: 1 });
+        }
+        await expect(
+          selection.getByTestId("field-selection-scroll-track"),
+        ).toBeHidden();
+        await selection.getByTestId("field-selection-cancel")[interact]();
+        await expect(selection).toBeHidden();
+      }
     });
   });
 }

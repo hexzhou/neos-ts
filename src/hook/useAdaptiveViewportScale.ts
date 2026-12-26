@@ -97,7 +97,12 @@ const setViewportScale = ({
     );
   }
 
-  root.style.setProperty("--duel-ui-scale", String(uiScale));
+  // 触屏电脑或高分屏平板（duelStage 下的 default 布局）在超过 1536×864 时同样按比例放大决斗浮层。
+  const effectiveUiScale =
+    duelStage && layout === "default"
+      ? Math.max(1, Math.min(viewportWidth / 1536, viewportHeight / 864))
+      : uiScale;
+  root.style.setProperty("--duel-ui-scale", String(effectiveUiScale));
   root.style.setProperty("--neos-adaptive-scale", `${scale}`);
   // 决斗页不逆向撑大 #root，直接采用真实视口尺寸，由 .duel-mat-plane 内部承担等比 3D 缩放。
   root.style.setProperty(

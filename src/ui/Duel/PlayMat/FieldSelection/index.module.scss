@@ -425,6 +425,9 @@
 // Pile-only requests keep the dialog's drag, minimize and confirmation controls.
 :global(html) .dialog:global(.neos-modal) {
   width: min(552px, 100% - 24px) !important;
+  @media (min-width: 1200px) {
+    width: min(640px, 100% - 32px) !important;
+  }
   .gallery {
     display: flex;
     gap: 4px !important;
@@ -507,19 +510,37 @@
 :global(html[data-duel-landscape] body):has(.dialog) :global(.duel-right-rail) {
   top: 0;
 }
-:global(html[data-duel-desktop]) .bar.gallery {
+// 非手机视口（桌面鼠标、触屏笔记本、随航及平板大屏）统一采用宽敞画廊，避免落入 320px 手机窄框。
+:global(html:not([data-duel-portrait], [data-duel-landscape])) .bar.gallery {
   width: min(552px, 100% - 24px);
   padding: 12px;
   gap: 8px;
+
+  > span:first-child {
+    max-height: 54px;
+    font-size: 15px;
+  }
+
+  @media (min-width: 1200px) {
+    width: min(640px, 100% - 32px);
+    padding: 14px 16px;
+    gap: 10px;
+  }
 }
-// Leave part of the sixth image visible at desktop widths.
-:global(html[data-duel-desktop]) :is(.bar.gallery, .dialog .gallery) {
+// Leave part of the sixth image visible at desktop and tablet widths.
+:global(html:not([data-duel-portrait], [data-duel-landscape]))
+  :is(.bar.gallery, .dialog .gallery) {
   --art-width: 88px;
+
+  @media (min-width: 1200px) {
+    --art-width: 100px;
+  }
+
   .choices {
     @container (width >= 490px) {
       > button,
       &:has(> button:nth-child(4)) > button {
-        width: min(98px, (100% - 24px) / 5);
+        width: min(112px, (100% - 24px) / 5);
       }
       &:has(> button:nth-child(6)) > button {
         width: calc((100% - 30px) / 5.4);
