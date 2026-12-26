@@ -123,9 +123,10 @@ export function getDeckGridGeometry(
     return cached.geometry;
   }
 
-  const firstCard = container.querySelector<HTMLElement>(
+  const cards = container.querySelectorAll<HTMLElement>(
     '[data-testid="deck-card"]',
   );
+  const firstCard = cards[0];
   if (!firstCard) return null;
 
   const firstRect = firstCard.getBoundingClientRect();
@@ -133,8 +134,16 @@ export function getDeckGridGeometry(
 
   const containerRect = container.getBoundingClientRect();
   const computed = window.getComputedStyle(container);
-  const columnGap = parseFloat(computed.columnGap) || 0;
-  const rowGap = parseFloat(computed.rowGap) || 0;
+  // 客户区坐标已含视口缩放。优先采样相邻卡的实际步长，单行或单列才换算样式间距。
+  const scale =
+    firstCard.offsetWidth > 0 ? firstRect.width / firstCard.offsetWidth : 1;
+  const nextCard = cards[1]?.getBoundingClientRect();
+  const columnGap =
+    nextCard &&
+    Math.abs(nextCard.top - firstRect.top) < 1 &&
+    nextCard.left > firstRect.left
+      ? nextCard.left - firstRect.left - firstRect.width
+      : (parseFloat(computed.columnGap) || 0) * scale;
   const columns = parseGridColumns(
     container,
     computed,
@@ -143,9 +152,12 @@ export function getDeckGridGeometry(
     columnGap,
   );
 
-  const cardCount = container.querySelectorAll(
-    '[data-testid="deck-card"]',
-  ).length;
+  const nextRow = cards[columns]?.getBoundingClientRect();
+  const rowGap =
+    nextRow && nextRow.top > firstRect.top
+      ? nextRow.top - firstRect.top - firstRect.height
+      : (parseFloat(computed.rowGap) || 0) * scale;
+  const cardCount = cards.length;
   const scrollElement = findScrollAncestor(container);
 
   const geometry: DeckGridGeometry = {

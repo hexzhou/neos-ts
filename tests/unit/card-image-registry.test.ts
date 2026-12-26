@@ -178,17 +178,20 @@ describe("CardImageRegistry 全局唯一卡图保活与高低优去重调度契�
     // 此时玩家退出旧房间清理 deck-1 的低优预热队列：
     // 已被提权为高优的 low-2.webp 与 low-5.webp 绝不能被误杀取消！
     registry.cancelLowPriorityQueue("deck-1");
-    assert.equal(created[0].removedSrcCount, 1);
+    assert.equal(registry.inFlightCount, 3);
+    assert.equal(created[0].removedSrcCount, 0);
     assert.equal(created[1].removedSrcCount, 0);
     assert.equal(created[2].removedSrcCount, 0);
 
+    created[0].triggerLoad();
     created[1].triggerLoad();
     created[2].triggerLoad();
     const [res2, res5] = await Promise.all([promotedActive, promotedQueued]);
     assert.ok(res2 && res5);
     assert.equal(registry.isReady("low-2.webp"), true);
     assert.equal(registry.isReady("low-5.webp"), true);
-    assert.equal(registry.isReady("low-1.webp"), false);
+    assert.equal(registry.isReady("low-1.webp"), true);
+    assert.equal(created.length, 3);
   });
 
   it("LRU 容量封顶优先保护决斗盘当前在屏钉住卡图，且 adopt 创建独立离屏保活副本", () => {

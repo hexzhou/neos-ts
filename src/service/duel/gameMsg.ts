@@ -1,7 +1,7 @@
 import { ygopro } from "@/api";
 import { Container } from "@/container";
 import { getLookahead } from "@/infra/packetLookahead";
-import { receivedDuelEnd } from "@/middleware/socket";
+import { beginCardReveal, receivedDuelEnd } from "@/middleware/socket";
 import { replayStore } from "@/stores";
 
 import { beforeAgentMessage, offerFor } from "./agent/bridge";
@@ -87,14 +87,24 @@ const previousPrompt = new WeakMap<
   Extract<ygopro.YgoStocMsg, { msg: "stoc_game_msg" }>
 >();
 
-const matchKill = new WeakMap<Container["conn"], number>();
-
 export default async function handleGameMsg(
   container: Container,
   message: Extract<ygopro.YgoStocMsg, { msg: "stoc_game_msg" }>,
 ): Promise<void> {
   const msg = message.stoc_game_msg;
+  const mat = container.context.matStore;
+  if (mat.hint.detailCardCode !== undefined)
+    mat.hint.detailCardCode = undefined;
   const interactive = ActiveList.includes(msg.gameMsg);
+  // 只有需要玩家确认的多卡面板会阻塞结算，逐张公开应按原包序播完。
+  const automaticReveal =
+    msg.gameMsg === "confirm_cards" &&
+    (msg.confirm_cards.is_decktop ||
+      msg.confirm_cards.extraTop ||
+      msg.confirm_cards.skipPanel ||
+      msg.confirm_cards.cards.length <= 3);
+  const mayPrompt =
+    interactive || (msg.gameMsg === "confirm_cards" && !automaticReveal);
   const replacesPrompt =
     interactive ||
     [
@@ -125,7 +135,6 @@ export default async function handleGameMsg(
   }
   if (interactive) previousPrompt.set(container.conn, message);
   else previousPrompt.delete(container.conn);
-  const mat = container.context.matStore;
   if (
     ["start", "reload_field", "attack_disable", "new_turn"].includes(
       msg.gameMsg,
@@ -160,7 +169,7 @@ export default async function handleGameMsg(
 
   // A result already received on this socket supersedes queued questions.
   if (
-    (interactive || msg.gameMsg === "confirm_cards") &&
+    mayPrompt &&
     !replayStore.isReplay &&
     [1, 2].includes(mat.selfType) &&
     receivedDuelEnd(container.conn)
@@ -185,10 +194,15 @@ export default async function handleGameMsg(
 
   switch (msg.gameMsg) {
     case "match_kill":
-      matchKill.set(container.conn, msg.code);
+      mat.matchKill = msg.code;
       break;
     case "reset_time":
-      if (!container.conn.isClosed()) mat.timeLimits.set(msg.player, msg.time);
+      if (!container.conn.isClosed())
+        mat.timeLimits.set(
+          msg.player,
+          msg.time,
+          getLookahead(container.conn)?.activePacketSeq,
+        );
       break;
     case "tag_swap":
       onTagSwap(container, msg);
@@ -219,7 +233,6 @@ export default async function handleGameMsg(
         );
       break;
     case "start": {
-      matchKill.delete(container.conn);
       await onMsgStart(container, msg.start);
 
       break;
@@ -323,7 +336,7 @@ export default async function handleGameMsg(
       break;
     }
     case "win": {
-      const code = matchKill.get(container.conn);
+      const code = mat.matchKill;
       if (code && msg.win.win_player < 2)
         container.context.historyStore.putHint(
           container.context,
@@ -331,7 +344,7 @@ export default async function handleGameMsg(
           "赢得整场比赛",
           code,
         );
-      matchKill.delete(container.conn);
+      mat.matchKill = undefined;
       mat.timeLimits.clearPendingAuthoritative();
       await onMsgWin(container, msg.win);
 
@@ -459,7 +472,14 @@ export default async function handleGameMsg(
       break;
     }
     case "confirm_cards": {
-      await onConfirmCards(container, msg.confirm_cards);
+      const finish = automaticReveal
+        ? beginCardReveal(container.conn)
+        : undefined;
+      try {
+        await onConfirmCards(container, msg.confirm_cards);
+      } finally {
+        finish?.();
+      }
       break;
     }
     case "become_target": {

@@ -139,6 +139,7 @@ export const YgoCard: React.FC<Props> = ({
       onClick={onClick}
     >
       <img
+        key={fullSrc}
         className={classNames(styles.image, {
           [styles["back-image"]]: showingBack,
         })}

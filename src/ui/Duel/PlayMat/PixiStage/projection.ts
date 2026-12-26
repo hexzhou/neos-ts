@@ -3,9 +3,9 @@
 
 import { deckShuffleX } from "../Card/springs/deckShuffle.ts";
 import {
-  DUEL_CARD_POSITION,
   DUEL_CARD_ZONE,
   isCardRestingFaceup,
+  isDefensePosition,
 } from "../ZoneCounts/perfHelpers.ts";
 
 /** 与 src/ui/Duel/PlayMat/css.ts 严格对齐的决斗盘几何常数（零 DOM 依赖）。 */
@@ -115,7 +115,7 @@ export interface ProjectedCardQuad {
   domScale: number;
   /** 屏幕平面旋转角（度）。 */
   rotationDeg: number;
-  /** 当前朝向观察者的是否为正面（cos(ry) >= 0）。 */
+  /** 由投影四角在屏幕上的绕向确定当前可见面。 */
   facingFront: boolean;
   /** cos(ry)，用于平滑水平透视缩放与正反切换。 */
   cosRy: number;
@@ -179,6 +179,37 @@ export function computeEffectiveCardZ(z: number, subZ: number): number {
   return z + Math.min(subZ, 100 - subZ) * 4 + 0.1;
 }
 
+/** 洗切时同组卡片按重叠位置的深度绘制，平放的手牌仍按扇形序号叠放。 */
+export function cardDrawOrder(
+  pose: CardPose3D,
+  quad: ProjectedCardQuad,
+  zone: number,
+  shuffling: boolean,
+  lifted: boolean,
+  setShuffleBase = 50,
+): number {
+  const z = computeEffectiveCardZ(pose.z, pose.subZ);
+  if (
+    shuffling &&
+    (zone === DUEL_CARD_ZONE.MZONE || zone === DUEL_CARD_ZONE.SZONE)
+  ) {
+    return setShuffleBase * 1000 + quad.center.worldZ;
+  }
+  if (zone === DUEL_CARD_ZONE.HAND && quad.needsPerspectiveMesh) {
+    const sinRy = Math.sin(pose.ry * DEG_TO_RAD);
+    if (Math.abs(sinRy) > 1e-3) {
+      // 在手牌中央横坐标零处反解局部横坐标，再代回平面深度。竖直时取卡面中心。
+      const a = pose.height / MAT_METRICS.DECK_CARD_HEIGHT;
+      const f = quad.facingFront ? 0.5 : 0;
+      const x = -(pose.x + pose.hitX) * Math.cos(pose.rz * DEG_TO_RAD);
+      const u =
+        Math.abs(a * quad.cosRy) < 1e-3 ? 0 : (x / a - f * sinRy) / quad.cosRy;
+      return 50000 + z - u * sinRy + f * quad.cosRy;
+    }
+  }
+  return pose.zIndex * 1000 + (lifted ? 450 : 0) + Math.round(z * 2);
+}
+
 /**
  * 将单张卡的完整 3D 姿态同源投影到舞台屏幕坐标：
  * - 返回四角点供 PixiJS 渲染（Sprite 或 PerspectiveMesh）；
@@ -189,6 +220,7 @@ export function projectCardPose(
   viewport: ViewportProjectionParams,
   sequence = 0,
   insetRatio = 1,
+  frontFaceOffset = 0.5,
 ): ProjectedCardQuad {
   const effectiveZ = computeEffectiveCardZ(pose.z, pose.subZ);
   const cutOffsetX =
@@ -198,10 +230,11 @@ export function projectCardPose(
   const tx = pose.x + pose.hitX + cutOffsetX;
   const ty = pose.y + pose.hitY;
 
-  const h = Math.max(0, pose.height) * insetRatio;
-  const w = h * MAT_METRICS.CARD_RATIO;
-  const halfW = w / 2;
-  const halfH = h / 2;
+  const a = Math.max(0, pose.height) / MAT_METRICS.DECK_CARD_HEIGHT;
+  const baseH = MAT_METRICS.DECK_CARD_HEIGHT * insetRatio;
+  const baseW = baseH * MAT_METRICS.CARD_RATIO;
+  const halfW = baseW / 2;
+  const halfH = baseH / 2;
 
   const ryRad = pose.ry * DEG_TO_RAD;
   const rzRad = pose.rz * DEG_TO_RAD;
@@ -214,37 +247,36 @@ export function projectCardPose(
   const cosRx = Math.cos(rxRad);
   const sinRx = Math.sin(rxRad);
 
-  const transformCorner = (lx: number, ly: number): Point2D => {
-    // 1. 内层 rotateY(ry) + translateZ(effectiveZ)
-    const x1 = lx * cosRy;
-    const y1 = ly;
-    const z1 = -lx * sinRy + effectiveZ;
-
-    // 2. 外层 rotateZ(rz)
+  const projectSurface = (u: number, v: number, f: number): ProjectedPoint => {
+    // 外层二维缩放只作用于旋转后的平面坐标，局部深度仍以基准卡宽计算。
+    const x1 = a * (u * cosRy + f * sinRy);
+    const y1 = a * v;
+    const z1 = effectiveZ - u * sinRy + f * cosRy;
     const x2 = x1 * cosRz - y1 * sinRz;
     const y2 = x1 * sinRz + y1 * cosRz;
-    const z2 = z1;
-
-    // 3. 外层 rotateX(rx) + translate(tx, ty)
     const x3 = x2 + tx;
-    const y3 = y2 * cosRx - z2 * sinRx + ty;
-    const z3 = y2 * sinRx + z2 * cosRx;
-
-    const proj = projectPlanePoint(x3, y3, z3, viewport);
+    const y3 = y2 * cosRx - z1 * sinRx + ty;
+    const z3 = y2 * sinRx + z1 * cosRx;
+    return projectPlanePoint(x3, y3, z3, viewport);
+  };
+  const corner = (u: number, v: number, f = 0): Point2D => {
+    const proj = projectSurface(u, v, f);
     return { x: proj.u, y: proj.v };
   };
 
-  const centerLocalY = -effectiveZ * sinRx + ty;
-  const centerLocalZ = effectiveZ * cosRx;
-  const center = projectPlanePoint(tx, centerLocalY, centerLocalZ, viewport);
-
-  // 背面朝向观察者时（cosRy < 0），水平翻转局部 X 轴使卡背正向映射不镜像。
-  const facingFront = cosRy >= 0;
-  const signX = facingFront ? 1 : -1;
-  const tl = transformCorner(-halfW * signX, -halfH);
-  const tr = transformCorner(halfW * signX, -halfH);
-  const br = transformCorner(halfW * signX, halfH);
-  const bl = transformCorner(-halfW * signX, halfH);
+  // 屏幕纵轴向下，正面积为正面。偏轴时换面时刻不一定在九十度。
+  const A = corner(-halfW, -halfH);
+  const B = corner(halfW, -halfH);
+  const C = corner(halfW, halfH);
+  const D = corner(-halfW, halfH);
+  const signedArea = (B.x - A.x) * (D.y - A.y) - (B.y - A.y) * (D.x - A.x);
+  const facingFront =
+    Math.abs(signedArea) <= 1e-4 ? cosRy >= 0 : signedArea > 0;
+  const center = projectSurface(0, 0, facingFront ? frontFaceOffset : 0);
+  const tl = facingFront ? corner(-halfW, -halfH, frontFaceOffset) : B;
+  const tr = facingFront ? corner(halfW, -halfH, frontFaceOffset) : A;
+  const br = facingFront ? corner(halfW, halfH, frontFaceOffset) : D;
+  const bl = facingFront ? corner(-halfW, halfH, frontFaceOffset) : C;
 
   const minX = Math.min(tl.x, tr.x, br.x, bl.x);
   const maxX = Math.max(tl.x, tr.x, br.x, bl.x);
@@ -252,10 +284,9 @@ export function projectCardPose(
   const maxY = Math.max(tl.y, tr.y, br.y, bl.y);
 
   const scaleFactor = Math.max(0.01, viewport.scale) * center.k;
-  const projectedWidth = w * scaleFactor;
-  const projectedHeight = h * scaleFactor;
-  const domScale =
-    (Math.max(0, pose.height) / MAT_METRICS.DECK_CARD_HEIGHT) * scaleFactor;
+  const domScale = a * scaleFactor;
+  const projectedWidth = baseW * domScale;
+  const projectedHeight = baseH * domScale;
 
   const sinRyAbs = Math.abs(sinRy);
   const planeRx = viewport.planeRotateX ?? MAT_METRICS.PLANE_ROTATE_X;
@@ -308,7 +339,7 @@ export function computeHitSurfaceCompensation(
   precomputedQuad?: ProjectedCardQuad,
 ): HitSurfaceCompensation {
   const quad =
-    precomputedQuad ?? projectCardPose(pose, viewport, sequence, 0.96);
+    precomputedQuad ?? projectCardPose(pose, viewport, sequence, 0.96, 0);
   const s = Math.max(0.01, viewport.scale);
   const baseScale = Math.max(0, pose.height / MAT_METRICS.DECK_CARD_HEIGHT);
   const denom = s * baseScale;
@@ -522,9 +553,7 @@ export function computeStaticCardPose(
         x = -x;
         y = -y;
       }
-      const defence =
-        position === DUEL_CARD_POSITION.FACEUP_DEFENSE ||
-        position === DUEL_CARD_POSITION.FACEDOWN_DEFENSE;
+      const defence = isDefensePosition(position);
       height = defence ? BLOCK_WIDTH : height;
       const rz = (own ? 0 : 180) + (defence ? -90 : 0);
       return createCardPose3D({

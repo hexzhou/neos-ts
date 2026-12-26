@@ -1,15 +1,28 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { compileFunction } from "node:vm";
+
+import { build } from "esbuild";
+import * as pixi from "pixi.js";
 
 import {
   DEFAULT_THUMB_REVOKE_DELAY_MS,
   LruThumbCache,
 } from "../../src/infra/cardThumbCache.ts";
+import type { DuelPresentationHandlers } from "../../src/infra/duelPresentationBus.ts";
+import type { CardType } from "../../src/stores/index.ts";
+import {
+  deckShuffleProgress,
+  deckShuffleX,
+} from "../../src/ui/Duel/PlayMat/Card/springs/deckShuffle.ts";
 import { CardAtlasAllocator } from "../../src/ui/Duel/PlayMat/PixiStage/atlasAllocator.ts";
 import {
   computeEffectiveCardZ,
   computeFocusFlashPulse,
   computeStaticCardPose,
+  projectCardPose,
+  projectPlanePoint,
   syncIdleRestingPoseInPlace,
 } from "../../src/ui/Duel/PlayMat/PixiStage/projection.ts";
 import {
@@ -336,4 +349,606 @@ describe("动态图集实时钉住集合回调与双模式几何深度精度契�
     assert.ok(Math.abs(computeFocusFlashPulse(600, 600) - 0) < 1e-9);
     assert.equal(computeFocusFlashPulse(100, 0), 0);
   });
+});
+
+// 内存打包真实动画器、图集和 Pixi 场景，时钟、浏览器图像和对局数据由用例控制。
+const { outputFiles } = await build({
+  stdin: {
+    contents:
+      'export * from "./animator.ts"; export * from "./atlasPool.ts"; export * from "./stageRenderer.ts";',
+    resolveDir: fileURLToPath(
+      new URL("../../src/ui/Duel/PlayMat/PixiStage/", import.meta.url),
+    ),
+  },
+  bundle: true,
+  write: false,
+  platform: "node",
+  format: "cjs",
+  alias: { "@/infra/duelAnimation": "./src/infra/duelAnimation.ts" },
+  external: [
+    "@/*",
+    "./packetLookahead",
+    "./replayPresentation",
+    "pixi.js",
+    "valtio",
+    "neos-filed/*",
+  ],
+});
+const loadStage = compileFunction(outputFiles[0].text, [
+  "module",
+  "require",
+  "document",
+  "Image",
+]);
+const { DECK, HAND, MZONE, SZONE, GRAVE } = DUEL_CARD_ZONE;
+function testCard(zone: number, sequence = 0, code = 1): CardType {
+  return {
+    uuid: String(zone) + "-" + sequence,
+    code,
+    location: {
+      controller: 0,
+      zone,
+      sequence,
+      is_overlay: false,
+      overlay_sequence: 0,
+      position:
+        zone === DECK
+          ? DUEL_CARD_POSITION.FACEDOWN_DEFENSE
+          : DUEL_CARD_POSITION.FACEUP_ATTACK,
+    },
+    meta: { id: code, data: {}, text: {} },
+    selectInfo: { selectable: false, selected: false },
+    idleInteractivities: [],
+    counters: {},
+    isToken: false,
+    targeted: false,
+    status: 0,
+  };
+}
+const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
+function setup(cards: CardType[], placeImmediately = true) {
+  const clock = { now: 0, rebuilding: false };
+  const animation = { enabled: true, speed: 0.7 };
+  const isMe = (controller: number) => controller === 0;
+  const matStore = {
+    isMe,
+    deckReserved: false,
+    chainCards: [],
+    hint: { zoneHintAt: 0, zones: [] as CardType["location"][] },
+    attackDeclaration: undefined as
+      | { attackerUuid: string; directAttack: boolean }
+      | undefined,
+  };
+  const cardStore = {
+    inner: cards,
+    byUuid: (uuid: string) => cards.find((c) => c.uuid === uuid),
+    at: (zone: number) => cards.filter((c) => c.location.zone === zone),
+  };
+  const bus = {} as DuelPresentationHandlers;
+  const replay = {
+    replayDuration: (ms: number) => ms,
+    isRebuilding: () => clock.rebuilding,
+  };
+  const images: string[] = [];
+  const draws: number[][] = [];
+  const fills: string[] = [];
+  const pending = new Set<string>();
+  const failed = new Set<string>();
+  class TestImage {
+    naturalWidth = 400;
+    naturalHeight = 200;
+    complete = true;
+    set src(url: string) {
+      images.push(url);
+      this.complete = !pending.has(url);
+    }
+  }
+  const context = {
+    fillStyle: "",
+    fillRect: () => fills.push(context.fillStyle),
+    drawImage: (_image: unknown, ...args: number[]) => draws.push(args),
+    createRadialGradient: () => ({ addColorStop() {} }),
+    createLinearGradient: () => ({ addColorStop() {} }),
+    strokeRect() {},
+    beginPath() {},
+    ellipse() {},
+    fill() {},
+    stroke() {},
+  };
+  const document = {
+    createElement: () => ({ getContext: () => context }),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const imports: Record<string, unknown> = {
+    "pixi.js": pixi,
+    "neos-filed/artwork/manifest.json": [],
+    valtio: { subscribe: () => () => {} },
+    "@/api": {
+      ygopro: { CardZone: DUEL_CARD_ZONE, CardPosition: DUEL_CARD_POSITION },
+      getCardImgUrl: String,
+    },
+    "@/api/duelAssets": {},
+    "@/common": { isExtraDeckCard: () => false },
+    "@/config": { useConfig: () => ({ assetsPath: "" }) },
+    "@/infra": { eventbus: { emit() {} }, Task: {} },
+    "@/infra/cardImageRegistry": {
+      shouldUseAnonymousCrossOrigin: () => false,
+      cardImageRegistry: {
+        isReady: (url: string) => !failed.has(url),
+        acquireSyncOrLoad: (url: string) =>
+          failed.has(url)
+            ? { promise: Promise.reject(new Error(url)) }
+            : { immediate: new TestImage() },
+      },
+    },
+    "@/infra/duelImageWarmup": { preloadDuelCardCodes() {} },
+    "@/infra/duelPresentationBus": {
+      mountedCards: new Set(),
+      registerDuelPresentation: (handlers: DuelPresentationHandlers) =>
+        Object.assign(bus, handlers),
+    },
+    "@/infra/packetLookahead": { defaultNow: () => clock.now },
+    "./packetLookahead": { getLiveTimeScale: () => 1 },
+    "./replayPresentation": replay,
+    "@/infra/replayPresentation": replay,
+    "@/infra/presentationDelay": { presentationDelay: () => Promise.resolve() },
+    "@/stores": {
+      cardStore,
+      isMe,
+      matStore,
+      placeStore: {
+        inner: { [MZONE]: { me: [], op: [] }, [SZONE]: { me: [], op: [] } },
+      },
+      isCardDisabled: () => false,
+    },
+    "@/stores/settingStore": { settingStore: { animation } },
+    "@/stores/appearanceStore": {
+      appearanceStore: {},
+      sleeveUrl: () => "sleeve",
+    },
+    "@/stores/duelDialogs": { registerDuelDialogReset: () => () => {} },
+    "@/stores/fieldInspection": { fieldInspection: { hovered: null } },
+  };
+  const mod = {
+    exports:
+      {} as typeof import("../../src/ui/Duel/PlayMat/PixiStage/animator.ts") &
+        typeof import("../../src/ui/Duel/PlayMat/PixiStage/atlasPool.ts") &
+        typeof import("../../src/ui/Duel/PlayMat/PixiStage/stageRenderer.ts"),
+  };
+  loadStage(
+    mod,
+    (id: string) => {
+      assert.ok(id in imports, id);
+      return imports[id];
+    },
+    document,
+    TestImage,
+  );
+  const animator = new mod.exports.PixiDuelAnimator();
+  animator.attach();
+  animator.syncCardStore(cards, { placeImmediately, deckReserved: false });
+  const pool = new mod.exports.PixiCardTexturePool();
+  const canvas = new EventTarget() as HTMLCanvasElement;
+  const stage = new mod.exports.PixiDuelStageRenderer({
+    canvas,
+    animator,
+  });
+  stage["pool"] = pool;
+  const draw = () => {
+    const piles = stage["collectPiles"](cards);
+    const viewport = animator.getViewport();
+    stage["renderStackThicknessAndShuffle"](piles, viewport, pool);
+    stage["renderCards"](cards, piles, viewport, pool, clock.now);
+    return stage["cardSlotPool"].filter((slot) => slot.root.visible);
+  };
+  const tick = async (dt: number, clamp = false) => {
+    await drain();
+    clock.now += dt;
+    animator.step(clock.now, clamp);
+    await drain();
+  };
+  return {
+    animator,
+    canvas,
+    matStore,
+    stage,
+    bus,
+    tick,
+    draw,
+    pool,
+    images,
+    draws,
+    fills,
+    pending,
+    failed,
+    animation,
+    clock,
+  };
+}
+
+it("首帧同步取得真实卡套和场地图，主图在途时不抢跑备用图", () => {
+  const { pool, pending, images } = setup([]);
+  const sleeve = pool.getSleeveTexture("custom");
+  assert.notEqual(sleeve, pool.getFallbackBackTexture());
+  assert.equal(sleeve, pool.getSleeveTexture("custom"));
+  const field = pool.getFieldTexture("field", "fallback");
+  assert.ok(field);
+  assert.equal(field, pool.getFieldTexture("field"));
+  pending.add("slow");
+  assert.equal(pool.getFieldTexture("slow", "fallback"), null);
+  assert.equal(pool.getFieldTexture("slow", "fallback"), null);
+  assert.deepEqual(images, ["field", "slow"]);
+});
+
+it("正面图失败后可从共享池恢复，宽图等比居中填入深色槽位", async () => {
+  const { pool, failed, draws, fills } = setup([]);
+  const pinned = () => new Set<string>();
+  failed.add("front");
+  assert.equal(pool.getFrontTexture("front", pinned), null);
+  await drain();
+  failed.delete("front");
+  assert.ok(pool.getFrontTexture("front", pinned));
+  assert.equal(fills.at(-1), "#313746");
+  assert.deepEqual(draws.at(-1), [0, 122.5, 256, 128]);
+});
+
+function anchorFor(
+  animator: ReturnType<typeof setup>["animator"],
+  card: CardType,
+) {
+  const anchor = {
+    style: { setProperty() {} },
+    dataset: {},
+  } as unknown as HTMLElement;
+  animator.registerDomAnchor(card.uuid, anchor);
+  return anchor.dataset;
+}
+
+it("手牌洗切从悬停位置收拢，偏轴换面时锚点和可见纹理同时转背", async () => {
+  const cards = Array.from({ length: 6 }, (_, i) => testCard(HAND, i));
+  const { animator, tick, bus, draw, pool } = setup(cards);
+  const card = cards[5];
+  const { uuid } = card;
+  const dataset = anchorFor(animator, card);
+  const pose = animator.getPose(uuid)!;
+  const start = { ...pose };
+  animator.setHoveredCard(uuid);
+  const before = projectCardPose(
+    animator.getVisualPose(card, pose, true),
+    animator.getViewport(),
+  );
+  let covered = 0;
+  const done = bus.callCardShuffle(uuid, { onCovered: () => covered++ });
+  await drain();
+  assert.equal(animator.isHandCardLifted(uuid), false);
+  assert.equal(pose.y, start.y - 9);
+  assert.equal(pose.z, start.z + 10);
+  assert.deepEqual(projectCardPose(pose, animator.getViewport()), before);
+  await tick(118);
+  assert.equal(dataset.cardFacing, "back");
+  assert.equal(draw()[5].mesh.texture, pool.getSleeveTexture("sleeve"));
+  assert.equal(covered, 0);
+  await tick(42);
+  assert.ok(Math.abs(pose.ry - 135) < 1e-6);
+  await tick(80);
+  assert.equal(covered, 1);
+  animator.setRenderingAvailable(false);
+  await done;
+  assert.equal(covered, 1);
+  assert.deepEqual(pose, start);
+  assert.equal(animator.isHandCardLifted(uuid), true);
+});
+
+it("收拢期间丢失上下文、卸载或替换条目均释放等待，只有未取消的连接补换码", async () => {
+  for (const action of ["lost", "detach", "replace", "cancel", "queued"]) {
+    const card = testCard(HAND);
+    const { animator, bus, canvas, stage } = setup([card]);
+    const conn = new AbortController();
+    let covered = 0;
+    const done = bus.callCardShuffle(card.uuid, {
+      signal: conn.signal,
+      onCovered: () => covered++,
+    });
+    if (action !== "queued") await drain();
+    if (action === "lost") {
+      stage["bindContextEvents"]();
+      canvas.dispatchEvent(new Event("webglcontextlost"));
+    } else if (action === "cancel") conn.abort();
+    else if (action === "replace") {
+      animator.syncCardStore([], {
+        placeImmediately: true,
+        deckReserved: false,
+      });
+      animator.snapAllToResting();
+    } else animator.detach();
+    await done;
+    assert.equal(covered, action === "cancel" ? 0 : 1, action);
+    assert.equal(animator.getActiveAnimationUuids().size, 0);
+    if (action === "lost") {
+      canvas.dispatchEvent(new Event("webglcontextrestored"));
+      const resumed = bus.callCardShuffle(card.uuid, {
+        onCovered: () => covered++,
+      });
+      await drain();
+      assert.equal(animator.getFlags(card.uuid).shuffling, true);
+      animator.detach();
+      await resumed;
+      assert.equal(covered, 2);
+    }
+  }
+});
+
+it("静止主卡组无需等移动帧，洗切逐张分层，底牌落定后顶牌仍在", async () => {
+  const deck = Array.from({ length: 40 }, (_, i) => testCard(DECK, 39 - i, 0));
+  const { animator, bus, stage, tick, draw } = setup(deck);
+  await Promise.all(deck.map((card) => bus.callCardMove(card.uuid)));
+  const done = Promise.all(
+    deck.map((card) => bus.callCardShuffle(card.uuid, { deckSize: 40 })),
+  );
+  await tick(760);
+  assert.equal(draw().length, 0);
+  const sprites = stage["stackShuffleSprites"];
+  assert.equal(sprites.length, 40);
+  assert.equal(stage["stackThicknessGraphics"].context.instructions.length, 0);
+  assert.equal(animator.getPose(deck[39].uuid)!.deckCut, 1);
+  for (let i = 0; i < 40; i++) {
+    const cut = deckShuffleProgress(0.95, i, 40);
+    const center = projectPlanePoint(
+      400 + deckShuffleX(cut, i, 340, 120),
+      340,
+      i + 0.1,
+      animator.getViewport(),
+    );
+    assert.ok(Math.abs(sprites[i].x - center.u) < 1e-6);
+    assert.ok(Math.abs(sprites[i].y - center.v) < 1e-6);
+    assert.equal(sprites[i].alpha, 1);
+    assert.equal(sprites[i].visible, true);
+  }
+  await tick(40);
+  await done;
+  assert.equal(draw().length, 1);
+  assert.ok(sprites.every((sp) => !sp.visible));
+  assert.ok(stage["stackThicknessGraphics"].context.instructions.length > 0);
+});
+
+it("新卡中心入场，真实长帧只推进 64 毫秒，手动单步与重建仍能直接落位", async () => {
+  const card = testCard(DECK);
+  const { animator, tick, clock } = setup([card], false);
+  const pose = animator.getPose(card.uuid)!;
+  assert.deepEqual([pose.x, pose.y, pose.z, pose.height], [0, 0, 0, 0]);
+  await tick(500, true);
+  assert.equal(pose.x, 128);
+  await tick(500);
+  assert.equal(pose.x, 400);
+  assert.equal(pose.height, 120);
+  clock.rebuilding = true;
+  const next = testCard(DECK, 1);
+  animator.syncCardStore([card, next], {
+    placeImmediately: false,
+    deckReserved: false,
+  });
+  assert.equal(animator.getPose(next.uuid)!.x, 400);
+});
+
+it("已知抽牌和未知回手途中保持平面，锚点朝向不受内部转角影响", async () => {
+  for (const known of [true, false]) {
+    const card = testCard(known ? DECK : GRAVE);
+    const { bus, animator, tick, draw } = setup([card]);
+    const dataset = anchorFor(animator, card);
+    card.code = known ? 1 : 0;
+    card.location.zone = HAND;
+    const done = bus.callCardMove(card.uuid);
+    await tick(100);
+    const pose = animator.getPose(card.uuid)!;
+    assert.equal(pose.ry, 90);
+    assert.equal(dataset.cardFacing, known ? "front" : "back");
+    assert.equal(dataset.cardRy, known ? "0" : "180");
+    const [slot] = draw();
+    assert.ok(slot.sprite.visible && !slot.mesh.visible);
+    const flat = projectCardPose(
+      { ...pose, ry: known ? 0 : 180 },
+      animator.getViewport(),
+      0,
+      0.96,
+    );
+    assert.ok(Math.abs(slot.sprite.width - flat.projectedWidth) < 1e-6);
+    await tick(100);
+    await done;
+  }
+});
+
+it("场上移动和落地的缓动分别由横坐标和深度继承，确认和洗切后恢复原曲线", async () => {
+  const card = testCard(DECK);
+  const { bus, animator, tick } = setup([card]);
+  const pose = animator.getPose(card.uuid)!;
+  card.location.zone = MZONE;
+  card.location.position = DUEL_CARD_POSITION.FACEUP_ATTACK;
+  const enter = bus.callCardMove(card.uuid);
+  await tick(200);
+  await tick(80);
+  await enter;
+  assert.deepEqual([pose.x, pose.z], [-260, 0]);
+  const confirm = bus.callCardConfirm(card.uuid);
+  await tick(100);
+  await tick(100);
+  await confirm;
+  card.location.zone = HAND;
+  const move = bus.callCardMove(card.uuid);
+  await tick(100);
+  assert.ok(Math.abs(pose.x - (-260 + 260 * Math.SQRT1_2)) < 1e-6);
+  assert.equal(pose.z, 1.25);
+  assert.equal(pose.height, 125);
+  await tick(100);
+  await move;
+  const shuffle = bus.callCardShuffle(card.uuid, { onCovered: () => {} });
+  for (const dt of [240, 150, 190, 270]) await tick(dt);
+  await shuffle;
+  card.location.zone = GRAVE;
+  const leave = bus.callCardMove(card.uuid);
+  await tick(100);
+  const x = pose.x;
+  assert.equal(pose.z, 3.75);
+  assert.equal(pose.subZ, 50);
+  await tick(100);
+  await leave;
+  assert.ok(Math.abs(x - pose.x * Math.SQRT1_2) < 1e-6);
+});
+
+it("栈顶确认时底座固定且保留次顶牌，确认结束后恢复单张代表牌", async () => {
+  const deck = [testCard(DECK, 0), testCard(DECK, 1), testCard(DECK, 2)];
+  const { bus, stage, tick, draw } = setup(deck);
+  assert.equal(draw().length, 1);
+  const done = bus.callCardConfirm(deck[2].uuid);
+  await tick(50);
+  const [second, top] = draw();
+  assert.ok(second.sprite.visible && top.mesh.visible);
+  const base = stage["stackThicknessGraphics"].getBounds().rectangle.clone();
+  await tick(50);
+  assert.equal(draw().length, 2);
+  assert.deepEqual(stage["stackThicknessGraphics"].getBounds().rectangle, base);
+  await tick(100);
+  await done;
+  assert.equal(draw().length, 1);
+});
+
+it("盖卡预览随反面网格收窄，独立呼吸，关闭动画后静止", async () => {
+  const card = testCard(SZONE);
+  card.location.position = DUEL_CARD_POSITION.FACEDOWN;
+  const { animator, animation, draw, stage, tick } = setup([card]);
+  await tick(300);
+  const [slot] = draw();
+  assert.equal(slot.previewSprite.alpha, 0.5);
+  await tick(1570);
+  draw();
+  assert.ok(Math.abs(slot.previewSprite.alpha - 0.9) < 1e-6);
+  animator.getPose(card.uuid)!.ry = 135;
+  draw();
+  assert.equal(slot.previewSprite.visible, false);
+  assert.ok(slot.previewMesh?.visible);
+  assert.deepEqual(
+    slot.previewMesh.geometry.positions,
+    slot.mesh.geometry.positions,
+  );
+  animation.enabled = false;
+  draw();
+  assert.equal(stage["hasContinuousVisualAnimation"](), false);
+  assert.ok(Math.abs(slot.previewMesh.alpha - 0.7) < 1e-6);
+  assert.equal(slot.previewMesh.tint, 0xb3b3b3);
+});
+
+it("超量素材吸入和宿主洗切时不重复绘制卡背，展开阶段层级平滑回落", async () => {
+  const host = testCard(MZONE, 1);
+  const other = testCard(MZONE, 3);
+  host.location.position = other.location.position =
+    DUEL_CARD_POSITION.FACEDOWN;
+  const material = testCard(MZONE, 1);
+  material.uuid = "material";
+  material.location.is_overlay = true;
+  const { stage, bus, tick, draw, animator } = setup([host, material, other]);
+  const layers = () => {
+    draw();
+    return stage["overlayUnderlaySprites"].filter((sp) => sp.visible).length;
+  };
+  assert.equal(layers(), 1);
+  const attach = bus.callCardMove(material.uuid, {
+    overlayAnimation: "summon",
+  });
+  await tick(100);
+  assert.equal(layers(), 0);
+  await tick(190);
+  await tick(60);
+  await attach;
+  assert.equal(layers(), 1);
+  const shuffle = bus.callSetCardShuffle(
+    [host, other],
+    new AbortController().signal,
+  );
+  for (const dt of [200, 160, 230, 150, 100]) {
+    await tick(dt);
+    assert.equal(layers(), 0);
+    const [first, second] = draw();
+    assert.ok(first.root.zIndex > second.root.zIndex);
+  }
+  const pose = animator.getPose(host.uuid)!;
+  assert.ok(Math.abs(pose.zIndex - 26.5) < 1e-6);
+  await tick(100);
+  await shuffle;
+  assert.equal(pose.zIndex, 3);
+  assert.equal(layers(), 1);
+});
+
+it("表侧破坏缺图时十一块碎片用正面底板，上下文丢失后直接完成余下阶段", async () => {
+  const card = testCard(MZONE, 2);
+  const { animator, stage, bus, tick, pool, failed } = setup([card]);
+  failed.add(String(card.code));
+  card.location.zone = GRAVE;
+  const done = bus.callCardMove(card.uuid, {
+    destruction: { position: DUEL_CARD_POSITION.FACEUP_ATTACK },
+  });
+  await tick(60);
+  stage["renderDestructions"](animator.getViewport(), pool);
+  const [shards] = stage["shardMeshPool"];
+  assert.equal(shards.mesh.texture, pool.getFallbackFrontTexture());
+  assert.equal(shards.indices.length, (9 * 2 + 2) * 3);
+  assert.ok(shards.vertices.every(Number.isFinite));
+  animator.setRenderingAvailable(false);
+  await done;
+  assert.equal(animator.getDestructions().length, 0);
+  assert.equal(animator.getFlags(card.uuid).hiddenByDestruction, false);
+  assert.equal(animator.getPose(card.uuid)?.height, 100);
+});
+
+it("菜单上浮只计一次，确认和聚焦结束后恢复静止坐标，移出手牌仍从上浮处出发", async () => {
+  const card = testCard(HAND);
+  const { animator, bus, tick } = setup([card]);
+  const pose = animator.getPose(card.uuid)!;
+  const { y, z } = pose;
+  animator.setMenuOpenCard(card.uuid);
+  for (const [effect, dt] of [
+    [bus.callCardConfirm, 100],
+    [bus.callCardFocus, 150],
+  ] as const) {
+    const done = effect(card.uuid);
+    await drain();
+    assert.deepEqual([pose.y, pose.z], [y - 9, z + 10]);
+    await tick(dt);
+    await tick(dt);
+    await done;
+    assert.deepEqual([pose.y, pose.z], [y, z]);
+  }
+  card.location.zone = GRAVE;
+  const move = bus.callCardMove(card.uuid);
+  await drain();
+  assert.deepEqual([pose.y, pose.z], [y - 9, z + 10]);
+  await tick(200);
+  await move;
+  assert.equal(animator.isHandCardLifted(card.uuid), false);
+});
+
+it("攻击宣言静止，关闭动画后区域提示只在到期时唤醒一次", (t) => {
+  const card = testCard(MZONE, 1);
+  const { stage, animator, matStore, animation } = setup([card]);
+  matStore.attackDeclaration = { attackerUuid: card.uuid, directAttack: true };
+  assert.equal(stage["hasContinuousVisualAnimation"](), false);
+  card.targeted = true;
+  assert.equal(stage["hasContinuousVisualAnimation"](), true);
+  animation.enabled = false;
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  matStore.hint = { zoneHintAt: Date.now(), zones: [card.location] };
+  const drawGrid = () =>
+    stage["renderBoardGrid"]([card], 0, animator.getViewport(), 0);
+  drawGrid();
+  assert.equal(stage["hasContinuousVisualAnimation"](), false);
+  stage["needsRedraw"] = false;
+  t.mock.timers.tick(1000);
+  drawGrid();
+  t.mock.timers.tick(600);
+  assert.equal(stage["needsRedraw"], false);
+  t.mock.timers.tick(16);
+  assert.equal(stage["needsRedraw"], true);
+  drawGrid();
+  stage["needsRedraw"] = false;
+  t.mock.timers.tick(2000);
+  assert.equal(stage["needsRedraw"], false);
 });

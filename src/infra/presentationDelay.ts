@@ -5,12 +5,8 @@ import { settingStore } from "@/stores/settingStore";
 
 import { presentationDuration } from "./duelAnimation";
 import {
-  computeBarrierFoldedDelayMs,
   computeBarrierSettleMs,
   defaultNow,
-  getLiveTimeScale,
-  hasLivePendingBarrier,
-  MAX_BARRIER_FOLD_DELAY_MS,
   subscribeBarrierArrived,
 } from "./packetLookahead";
 import { isRebuilding, replayDuration } from "./replayPresentation";
@@ -29,20 +25,17 @@ export function presentationDelay(
   )
     return Promise.resolve();
 
-  // 阅读停留平时不受加速影响；仅在联机前方已有终局栅栏时折叠至 <= 30ms。
+  // 即使已经收到胜负结果，公开卡片仍保留完整阅读时间。
   const initialDelay =
     timing === "reading"
-      ? hasLivePendingBarrier()
-        ? computeBarrierFoldedDelayMs(duration / getLiveTimeScale())
-        : replayDuration(duration)
+      ? replayDuration(duration)
       : presentationDuration(duration);
 
   if (initialDelay <= 0) return Promise.resolve();
 
   return new Promise<void>((resolve) => {
     let settled = false;
-    const startedAt = defaultNow();
-    let scheduledEndAt = startedAt + initialDelay;
+    let scheduledEndAt = defaultNow() + initialDelay;
     let timer = setTimeout(() => finish(), initialDelay);
 
     const finish = () => {
@@ -52,7 +45,7 @@ export function presentationDelay(
       document.removeEventListener("visibilitychange", skip);
       unsubscribe();
       unregister();
-      unsubscribeBarrier();
+      unsubscribeBarrier?.();
       signal?.removeEventListener("abort", finish);
       resolve();
     };
@@ -62,20 +55,12 @@ export function presentationDelay(
     const onBarrier = () => {
       if (settled) return;
       const now = defaultNow();
-      const elapsed = Math.max(0, now - startedAt);
       const remaining = Math.max(0, scheduledEndAt - now);
       if (remaining <= 0) {
         finish();
         return;
       }
-      // 阅读空等折叠到总时长 <= 30ms；动画停留按剩余时间截断至 <= 45ms 平滑收尾。
-      const nextRemaining =
-        timing === "reading"
-          ? Math.max(
-              0,
-              Math.min(remaining, MAX_BARRIER_FOLD_DELAY_MS - elapsed),
-            )
-          : Math.min(remaining, computeBarrierSettleMs(remaining));
+      const nextRemaining = computeBarrierSettleMs(remaining);
       if (nextRemaining >= remaining) return;
       clearTimeout(timer);
       if (nextRemaining <= 4) {
@@ -89,7 +74,8 @@ export function presentationDelay(
     document.addEventListener("visibilitychange", skip);
     const unsubscribe = subscribe(settingStore.animation, skip, true);
     const unregister = registerDuelDialogReset(finish, "presentation");
-    const unsubscribeBarrier = subscribeBarrierArrived(onBarrier);
+    const unsubscribeBarrier =
+      timing === "animation" ? subscribeBarrierArrived(onBarrier) : undefined;
     signal?.addEventListener("abort", finish, { once: true });
   });
 }

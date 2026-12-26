@@ -287,7 +287,11 @@ export class PixiCardTexturePool {
       }
     }
 
-    return this.sleeveTextures.get(defaultUrl) ?? this.fallbackBack.texture;
+    return (
+      this.sleeveTextures.get(url) ??
+      this.sleeveTextures.get(defaultUrl) ??
+      this.fallbackBack.texture
+    );
   }
 
   /**
@@ -317,23 +321,20 @@ export class PixiCardTexturePool {
       return cached;
     }
 
-    if (
-      !this.contextLost &&
-      !this.disposed &&
-      !this.frontInFlight.has(url) &&
-      !this.failedFrontUrls.has(url)
-    ) {
-      return this.requestFrontTexture(url, getPinnedKeys);
+    if (this.contextLost || this.disposed || this.frontInFlight.has(url))
+      return null;
+    if (this.failedFrontUrls.has(url)) {
+      if (!cardImageRegistry.isReady(url)) return null;
+      this.failedFrontUrls.delete(url);
     }
-
-    return null;
+    return this.requestFrontTexture(url, getPinnedKeys);
   }
 
   /** 获取场地魔法艺术图纹理（支持本地 WebP 失败时回退远端 JPG）。 */
   getFieldTexture(primaryUrl: string, fallbackUrl?: string): Texture | null {
     const cachedPrimary = this.fieldTextures.get(primaryUrl);
     if (cachedPrimary) return cachedPrimary;
-    if (fallbackUrl) {
+    if (fallbackUrl && this.failedFieldUrls.has(primaryUrl)) {
       const cachedFallback = this.fieldTextures.get(fallbackUrl);
       if (cachedFallback) return cachedFallback;
     }
@@ -346,6 +347,7 @@ export class PixiCardTexturePool {
         this.requestFieldTexture(primaryUrl, fallbackUrl);
       } else if (
         fallbackUrl &&
+        this.failedFieldUrls.has(primaryUrl) &&
         fallbackUrl !== primaryUrl &&
         !this.fieldInFlight.has(fallbackUrl) &&
         !this.failedFieldUrls.has(fallbackUrl)
@@ -353,7 +355,13 @@ export class PixiCardTexturePool {
         this.requestFieldTexture(fallbackUrl);
       }
     }
-    return null;
+    return (
+      this.fieldTextures.get(primaryUrl) ??
+      (fallbackUrl && this.failedFieldUrls.has(primaryUrl)
+        ? this.fieldTextures.get(fallbackUrl)
+        : null) ??
+      null
+    );
   }
 
   /** 获取轻量常驻 UI 状态图标纹理（例如原版无效卡 `disabled.png` 叠加标志）。 */
@@ -441,7 +449,7 @@ export class PixiCardTexturePool {
 
   private commitFrontTexture(
     url: string,
-    image: CanvasImageSource,
+    image: HTMLImageElement,
     pinnedKeys: ReadonlySet<string>,
   ): Texture {
     const existing = this.frontTextures.get(url);
@@ -461,19 +469,16 @@ export class PixiCardTexturePool {
     }
 
     const page = this.ensureAtlasPage(alloc.record.pageIndex);
-    page.ctx.clearRect(
-      alloc.record.x,
-      alloc.record.y,
-      alloc.record.width,
-      alloc.record.height,
+    const { x, y, width, height } = alloc.record;
+    const scale = Math.min(
+      width / image.naturalWidth,
+      height / image.naturalHeight,
     );
-    page.ctx.drawImage(
-      image,
-      alloc.record.x,
-      alloc.record.y,
-      alloc.record.width,
-      alloc.record.height,
-    );
+    const w = image.naturalWidth * scale;
+    const h = image.naturalHeight * scale;
+    page.ctx.fillStyle = "#313746";
+    page.ctx.fillRect(x, y, width, height);
+    page.ctx.drawImage(image, x + (width - w) / 2, y + (height - h) / 2, w, h);
     // 仅标记图集页为 dirty，交由每帧 flushUpdates() 合并上传，杜绝连环 16MB 同步纹理重传卡顿。
     page.dirty = true;
 

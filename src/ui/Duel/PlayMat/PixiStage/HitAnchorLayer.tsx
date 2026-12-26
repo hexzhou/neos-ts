@@ -46,6 +46,7 @@ import { describeLocation } from "../FieldSelection/location";
 import {
   computeBoardStackMetrics,
   isCardRestingFaceup,
+  isDefensePosition,
 } from "../ZoneCounts/perfHelpers";
 import {
   type CardAnimationFlags,
@@ -830,7 +831,7 @@ function computeRelationCardEdge(card: CardType, dx: number, dy: number) {
       ? CARD_HEIGHT_O
       : BLOCK_HEIGHT_S;
   let width = height * CARD_RATIO;
-  if (card.location.position === ygopro.CardPosition.FACEUP_DEFENSE) {
+  if (isDefensePosition(card.location.position)) {
     [width, height] = [height, width];
   }
   const offset = Math.min(

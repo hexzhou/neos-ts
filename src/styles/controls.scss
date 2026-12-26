@@ -1054,7 +1054,7 @@
   border: none;
   background: none;
 }
-@media (pointer: coarse) {
+@media (any-pointer: coarse) {
   .neos-input,
   .neos-number-input,
   .neos-select-selection-search-input {
@@ -1087,7 +1087,7 @@ html[data-neos-glass="lite"] {
   --neos-pane-border-top: #dbf8ff80;
 
   .neos-dropdown-menu,
-  .neos-select-dropdown:not(.neos-select-dropdown-hidden),
+  .neos-select-dropdown,
   .neos-popover,
   .neos-tooltip,
   .neos-drawer-content {
@@ -1102,7 +1102,8 @@ html[data-neos-glass="lite"] {
 
   // 防止弹窗内部嵌套容器继承顶层实时模糊，避免多层合成叠加。
   .neos-modal-body,
-  .neos-modal-footer {
+  .neos-modal-footer,
+  .neos-drawer-body {
     --neos-pane-backdrop: none;
     --neos-pane-bg-color: rgba(9, 23, 49, 0.78);
   }

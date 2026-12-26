@@ -36,7 +36,7 @@ const GLASS_LABELS: Record<"cn" | "en" | "br", GlassLabels> = {
     },
     tierName: {
       baked: "极速（零实时模糊）",
-      lite: "均衡（仅弹窗菜单）",
+      lite: "均衡（面板和浮层轻度模糊）",
       full: "完整（全量实时磨砂）",
     },
   },
@@ -52,7 +52,7 @@ const GLASS_LABELS: Record<"cn" | "en" | "br", GlassLabels> = {
     },
     tierName: {
       baked: "Fast (Baked)",
-      lite: "Balanced (Popups only)",
+      lite: "Balanced (Light blur on panels and popups)",
       full: "Full (Live blur)",
     },
   },
@@ -68,7 +68,7 @@ const GLASS_LABELS: Record<"cn" | "en" | "br", GlassLabels> = {
     },
     tierName: {
       baked: "Rápido (Pré-assado)",
-      lite: "Equilibrado (Apenas pop-ups)",
+      lite: "Equilibrado (Desfoque leve em painéis e pop-ups)",
       full: "Completo (Desfoque em tempo real)",
     },
   },

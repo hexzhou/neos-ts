@@ -99,12 +99,12 @@ export function getDuelStageMountedAt(): number {
 
 /** 等待决斗盘舞台挂载就绪（无 DOM 环境或已挂载时同步直通，带超时与取消保护）。 */
 export function waitForDuelStageMounted(
-  isCancelled: () => boolean = () => false,
+  signal?: AbortSignal,
   timeoutMs = 600,
 ): Promise<void> {
   if (
     duelStageMounted ||
-    isCancelled() ||
+    signal?.aborted ||
     typeof document === "undefined" ||
     timeoutMs <= 0
   ) {
@@ -114,10 +114,12 @@ export function waitForDuelStageMounted(
     const finish = () => {
       clearTimeout(timer);
       duelStageWaiters.delete(finish);
+      signal?.removeEventListener("abort", finish);
       resolve();
     };
     const timer = setTimeout(finish, timeoutMs);
     duelStageWaiters.add(finish);
+    signal?.addEventListener("abort", finish, { once: true });
   });
 }
 

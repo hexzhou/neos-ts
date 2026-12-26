@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import * as nodeCrypto from "node:crypto";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { compileFunction } from "node:vm";
 
 import { build } from "esbuild";
 import * as wire from "ygopro-msg-encode";
+import { writeYrp3dPackets } from "ygopro-yrp3d-encode";
 
 import { YgoProPacket } from "../../src/api/ocgcore/ocgAdapter/packet.ts";
 import {
@@ -42,7 +43,6 @@ import {
 } from "../../src/api/ocgcore/ocgAdapter/protoDecl.ts";
 import {
   attachLookahead,
-  computeBarrierFoldedDelayMs,
   computeBarrierSettleMs,
   computeTimeScale,
   detachLookahead,
@@ -230,21 +230,24 @@ test("前瞻队列在常规交互包紧随到达时保持 1.0x 不腰斩，仅�
   queue.enqueue([phase1, draw1, move1, chain1, idlePrompt], clock);
   queue.beginDispatch(phase1);
   const pNormal = queue.getPressure();
-  assert.equal(pNormal.pendingAnimPackets, 4);
+  assert.equal(pNormal.pendingAnimPackets, 3);
   assert.equal(pNormal.hasPendingBarrier, false);
   assert.equal(pNormal.tier, 1);
   assert.equal(pNormal.timeScale, 1.0);
   assert.equal(signals.length, 0);
 
-  // 追加 3 个动画包（pendingAnimPackets = 7 >= 6）：温和切入档位 2（1.24x），仍不触发腰斩栅栏
+  // 在途包不计入积压，前方恰好五包时仍为原速。
   const move2 = game(MSG_MOVE);
   const move3 = game(MSG_MOVE);
   const draw2 = game(MSG_DRAW);
-  queue.enqueue([move2, move3, draw2], clock);
+  queue.enqueue([move2, move3], clock);
+  assert.equal(queue.getPressure().pendingAnimPackets, 5);
+  assert.equal(queue.getPressure().timeScale, 1);
+  queue.enqueue([draw2], clock);
   const p2 = queue.getPressure();
   assert.equal(p2.tier, 2);
-  assert.equal(p2.pendingAnimPackets, 7);
-  assert.ok(Math.abs(p2.timeScale - 1.24) < 1e-9);
+  assert.equal(p2.pendingAnimPackets, 6);
+  assert.ok(Math.abs(p2.timeScale - 1.12) < 1e-9);
   assert.equal(signals.length, 0);
 
   // 消化前 5 个包，剩余 move2(在途), move3, draw2（共 3 个动画包）
@@ -271,9 +274,9 @@ test("前瞻队列在常规交互包紧随到达时保持 1.0x 不腰斩，仅�
   assert.equal(p3.tier, 3);
   assert.equal(p3.hasPendingBarrier, true);
   assert.equal(p3.packetsBeforeBarrier, 3);
-  assert.equal(p3.animPacketsBeforeBarrier, 3);
+  assert.equal(p3.animPacketsBeforeBarrier, 2);
   assert.equal(p3.barrierWaitMs, 100);
-  assert.ok(Math.abs(p3.timeScale - 600 / 120) < 1e-9);
+  assert.ok(Math.abs(p3.timeScale - 400 / 120) < 1e-9);
 
   // 逐个消化前置包后，轮到终局栅栏包自身开始执行时自动退出档位 3
   queue.endDispatch(move2);
@@ -293,16 +296,12 @@ test("前瞻队列在常规交互包紧随到达时保持 1.0x 不腰斩，仅�
   assert.equal(queue.hasWorkAhead(), false);
 });
 
-test("在途弹簧收尾时长与空等折叠严格受 45ms / 30ms 上限约束", () => {
+test("在途弹簧收尾时长严格受 45ms 上限约束", () => {
   assert.equal(computeBarrierSettleMs(0), 0);
   assert.equal(computeBarrierSettleMs(30), 10);
   assert.equal(computeBarrierSettleMs(90), 30);
   assert.equal(computeBarrierSettleMs(135), 45);
   assert.equal(computeBarrierSettleMs(600), 45);
-
-  assert.equal(computeBarrierFoldedDelayMs(1000), 30);
-  assert.equal(computeBarrierFoldedDelayMs(18), 18);
-  assert.equal(computeBarrierFoldedDelayMs(-5), 0);
 });
 
 test("全局活跃联机队列支持解绑隔离（回放态恒 1.0）且旧连接断开不误伤新连接", (t) => {
@@ -418,6 +417,16 @@ const { outputFiles: liveTimingBundle } = await build({
       export { Container } from "@/container";
       export { getUIContainer, initUIContainer } from "@/container/compat";
       export { registerDuelPresentation } from "@/infra/duelPresentationBus";
+      export { notifyDuelStageMounted } from "@/infra/duelPresentationBus";
+      export { LocalReplayStream } from "@/infra/localReplayStream";
+      export { presentationDelay } from "@/infra/presentationDelay";
+      export { settingStore } from "@/stores/settingStore";
+      export { resetDuelDialogs } from "@/stores/duelDialogs";
+      export { replayPlayback } from "@/stores/replayStore";
+      export { adaptStoc } from "@/api/ocgcore/ocgAdapter/adapter";
+      export { prepareReplayTimeline } from "@/api/ocgcore/replay";
+      export { default as handleGameMsg } from "@/service/duel/gameMsg";
+      export { default as onMsgHint } from "@/service/duel/hint";
       export { detachLookahead, getLookahead } from "@/infra/packetLookahead";
       export {
         closeSocket,
@@ -461,6 +470,14 @@ const { outputFiles: liveTimingBundle } = await build({
     {
       name: "stub-heavy-browser-deps",
       setup(b) {
+        b.onResolve({ filter: /^@\/ui\/Duel\// }, ({ path }) => ({
+          path,
+          namespace: "presentation",
+        }));
+        b.onLoad({ filter: /.*/, namespace: "presentation" }, () => ({
+          contents:
+            "export const showCardModal = ({meta}) => window.shownCards.push(meta.id);",
+        }));
         b.onResolve({ filter: /deckStore$/ }, () => ({
           path: "stub-deck-store",
           namespace: "stub",
@@ -517,6 +534,7 @@ const { outputFiles: liveTimingBundle } = await build({
         b.onLoad({ filter: /^stub-audio$/, namespace: "stub" }, () => ({
           contents: `
             export const AudioActionType = {};
+            export function changeScene() {}
             export function playEffect() {}
           `,
           loader: "ts",
@@ -543,6 +561,8 @@ const { outputFiles: liveTimingBundle } = await build({
             }
             export const searchCards = () => [];
             export const searchCardAsync = async () => [];
+            export const sendSelectBattleCmdResponse = () => {};
+            export const sendSelectIdleCmdResponse = () => {};
             export const sendSelectMultiResponse = () => {};
             export const sendSelectSingleResponse = () => {};
             export const sendSelectPlaceResponse = () => {};
@@ -678,7 +698,9 @@ interface FakeSocketConn {
   cancelled: boolean;
   isClosed(): boolean;
   close(): void;
-  receiveFrame(packets: YgoProPacket[]): Promise<unknown>;
+  receiveFrame(
+    packets: YgoProPacket[],
+  ): Promise<MessageEvent<YgoProPacket[]> | undefined>;
 }
 
 const liveTimingMod = { exports: {} as Record<string, unknown> };
@@ -697,6 +719,17 @@ const {
   getUIContainer,
   initUIContainer,
   registerDuelPresentation,
+  notifyDuelStageMounted,
+  LocalReplayStream,
+  presentationDelay,
+  settingStore,
+  resetDuelDialogs,
+  replayPlayback,
+  replayStore,
+  adaptStoc,
+  prepareReplayTimeline,
+  handleGameMsg,
+  onMsgHint,
   getLookahead,
   closeSocket,
   initSocket,
@@ -720,9 +753,20 @@ const {
 } = liveTimingMod.exports as {
   subscribe: typeof import("valtio").subscribe;
   ygopro: typeof import("../../src/api/ocgcore/protocol.ts").ygopro;
-  getUIContainer: () => unknown;
+  getUIContainer: typeof import("../../src/container/compat.ts").getUIContainer;
   initUIContainer: (conn: unknown) => void;
   registerDuelPresentation: typeof import("../../src/infra/duelPresentationBus.ts").registerDuelPresentation;
+  notifyDuelStageMounted: typeof import("../../src/infra/duelPresentationBus.ts").notifyDuelStageMounted;
+  LocalReplayStream: typeof import("../../src/infra/localReplayStream.ts").LocalReplayStream;
+  presentationDelay: typeof import("../../src/infra/presentationDelay.ts").presentationDelay;
+  settingStore: typeof import("../../src/stores/settingStore/index.ts").settingStore;
+  resetDuelDialogs: typeof import("../../src/stores/duelDialogs.ts").resetDuelDialogs;
+  replayPlayback: typeof import("../../src/stores/replayStore.ts").replayPlayback;
+  replayStore: typeof import("../../src/stores/replayStore.ts").replayStore;
+  adaptStoc: typeof import("../../src/api/ocgcore/ocgAdapter/adapter.ts").adaptStoc;
+  prepareReplayTimeline: typeof import("../../src/api/ocgcore/replay.ts").prepareReplayTimeline;
+  handleGameMsg: typeof import("../../src/service/duel/gameMsg.ts").default;
+  onMsgHint: typeof import("../../src/service/duel/hint.ts").default;
   getLookahead: typeof import("../../src/infra/packetLookahead.ts").getLookahead;
   closeSocket: (conn: unknown) => void;
   initSocket: (info: {
@@ -814,6 +858,335 @@ function makeTimeLimitPacket(player: number, leftTime: number): YgoProPacket {
 function countTimeConfirms(sent: Uint8Array[]): number {
   return sent.filter((pkt) => pkt[2] === CTOS_TIME_CONFIRM).length;
 }
+
+function openLive(t: TestContext) {
+  resetUniverse();
+  const conn = initSocket({
+    duel: makeLiveDuel(),
+    ip: "ws://127.0.0.1:7911",
+    player: "Player",
+    passWd: "",
+    onState: () => {},
+  });
+  initUIContainer(conn);
+  t.after(() => {
+    closeSocket(conn);
+    resetUniverse();
+  });
+  return conn;
+}
+
+const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+function playPackets(t: TestContext, packets: Uint8Array[]) {
+  resetUniverse();
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const bytes = writeYrp3dPackets(
+    packets.map((packet) => ({ type: packet[0], payload: packet.slice(1) })),
+  );
+  const timeline = prepareReplayTimeline(bytes.slice().buffer as ArrayBuffer, {
+    hasCard: () => false,
+    hasDescription: () => false,
+    hasSystemString: () => false,
+  });
+  replayStore.beginReplay();
+  replayStore.setTimeline(timeline.names);
+  const stream = new LocalReplayStream(
+    { ...timeline, resolveCode: (code) => code },
+    resetUniverse,
+  );
+  initUIContainer(stream);
+  const running = stream.execute(async ({ data }) => {
+    await replayPlayback.handleMessage(data.gameMsg, () =>
+      handleGameMsg(getUIContainer(), {
+        msg: "stoc_game_msg",
+        stoc_game_msg: data,
+      }),
+    );
+  });
+  t.after(async () => {
+    stream.close();
+    t.mock.timers.tick(20);
+    await running;
+    notifyDuelStageMounted(false);
+    resetUniverse();
+  });
+  return async (ms: number) => {
+    t.mock.timers.tick(ms);
+    await flush();
+  };
+}
+
+test("开局停顿不受关闭动画和终局积压影响，刷新卡组按协议契约清空未知顺序并作为回放关键停点", async (t) => {
+  const conn = openLive(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  settingStore.animation.enabled = false;
+  t.after(() => settingStore.reset());
+  getLookahead(conn)!.enqueue([game(MSG_DRAW), game(MSG_WIN)]);
+  const start = adaptStoc(makeStartPacket(0));
+  assert.equal(start.msg, "stoc_game_msg");
+  let started = false;
+  const ready = handleGameMsg(getUIContainer(), start).then(() => {
+    started = true;
+  });
+  await flush();
+  t.mock.timers.tick(999);
+  await flush();
+  assert.equal(started, false);
+  t.mock.timers.tick(1);
+  await ready;
+  const top = cardStore.at(ygopro.CardZone.DECK, 0, 39)!;
+  top.code = 89631139;
+  const refresh = adaptStoc(game(34, 0));
+  assert.equal(refresh.msg, "stoc_game_msg");
+  await handleGameMsg(getUIContainer(), refresh);
+  assert.equal(top.code, 0);
+  replayStore.setTimeline(["start", "refresh_deck", "shuffle_deck", "draw"]);
+  assert.deepEqual(replayStore.keyframes, [0, 1, 2, 3]);
+});
+
+test("本地回放舞台开局 400 毫秒后挂载，总停顿仍为 1000 毫秒", async (t) => {
+  const advance = playPackets(t, [
+    makeStartPacket(0).exData,
+    game(MSG_WAITING).exData,
+  ]);
+  await advance(10);
+  await advance(400);
+  notifyDuelStageMounted(true);
+  await advance(600);
+  assert.equal(replayStore.currentIndex, 0);
+  await advance(10);
+  assert.equal(replayStore.currentIndex, 1);
+});
+
+test("回放倍速缩短开局停顿，等待舞台时暂停立即释放挂载等待", async (t) => {
+  const advance = playPackets(t, [
+    makeStartPacket(0).exData,
+    game(MSG_WAITING).exData,
+  ]);
+  replayStore.setSpeed(2);
+  await advance(10);
+  await advance(500);
+  replayStore.pause();
+  await flush();
+  await advance(5);
+  assert.equal(replayStore.waiting, true);
+  assert.equal(replayStore.currentIndex, 0);
+});
+
+test("卡片详情组件加载期间重置会话，不展示旧局的效果提示", async (t) => {
+  openLive(t);
+  const shownCards: number[] = [];
+  Object.assign(window, { shownCards });
+  t.after(() => {
+    Reflect.deleteProperty(window, "shownCards");
+  });
+  const pending = onMsgHint(getUIContainer(), {
+    hint_type: ygopro.StocGameMessage.MsgHint.HintType.HINT_EFFECT,
+    hint_data: 89631139,
+    player: 0,
+  });
+  resetDuelDialogs();
+  await pending;
+  assert.deepEqual(shownCards, []);
+  assert.equal(matStore.hint.detailCardCode, undefined);
+});
+
+test("精确命中第 64 帧的卡片提示恢复详情，增量到胜负帧只结算一次整场胜利", async (t) => {
+  const shownCards: number[] = [];
+  Object.assign(window, { shownCards });
+  t.after(() => {
+    Reflect.deleteProperty(window, "shownCards");
+  });
+  const advance = playPackets(t, [
+    makeStartPacket(0).exData,
+    ...Array.from({ length: 62 }, () => game(MSG_WAITING).exData),
+    new wire.YGOProMsgMatchKill().fromPartial({ code: 89631139 }).toPayload(),
+    new wire.YGOProMsgHint()
+      .fromPartial({ type: 10, player: 0, desc: 46986414 })
+      .toPayload(),
+    game(MSG_WIN, 0, 1).exData,
+  ]);
+  notifyDuelStageMounted(true);
+  await advance(10);
+  await advance(1000);
+  for (let i = 1; i <= 65; ++i) await advance(10);
+  assert.equal(replayStore.ended, true);
+  assert.deepEqual(shownCards, [46986414]);
+  assert.equal(matStore.matchKill, undefined);
+  const seek = async (index: number) => {
+    const done = replayStore.seek(index);
+    await advance(10);
+    assert.equal(replayStore.renderPending, true);
+    replayStore.finishRender(replayStore.revision);
+    assert.equal(await done, true);
+  };
+  await seek(64);
+  assert.equal(matStore.matchKill, 89631139);
+  assert.deepEqual(shownCards, [46986414, 46986414]);
+  await seek(65);
+  assert.equal(matStore.matchKill, undefined);
+  assert.equal(matStore.hint.detailCardCode, undefined);
+  assert.equal(shownCards.length, 2);
+  const wins = getUIContainer().context.historyStore.historys.filter(
+    (h) => h.text === "赢得整场比赛",
+  );
+  assert.deepEqual(
+    wins.map((h) => h.card),
+    [89631139],
+  );
+});
+
+test("同帧 reset_time 和旁路读秒按原包序生效，选择请求激活较晚的 95 秒", async (t) => {
+  const conn = openLive(t);
+  matStore.selfType = 1;
+  const queue = getLookahead(conn)!;
+  const reset = new wire.YGOProMsgResetTime()
+    .fromPartial({ player: 0, time: 180 })
+    .toPayload();
+  const resetPacket = stoc(STOC_GAME_MSG, ...reset);
+  const limit = makeTimeLimitPacket(0, 95);
+  const frame = await conn.receiveFrame([
+    resetPacket,
+    limit,
+    game(MSG_SELECT_OPTION, 0, 1, 1, 0, 0, 0),
+  ]);
+  assert.equal(frame?.data.length, 2);
+  async function dispatch(packet: YgoProPacket) {
+    queue.beginDispatch(packet);
+    try {
+      const message = adaptStoc(packet);
+      assert.equal(message.msg, "stoc_game_msg");
+      await handleGameMsg(getUIContainer(), message);
+    } finally {
+      queue.endDispatch(packet);
+    }
+  }
+  await dispatch(frame!.data[0]);
+  const clock = matStore.timeLimits;
+  assert.equal(clock.me, 180);
+  assert.equal(clock.activePlayer, null);
+  assert.equal(clock.pendingAuthoritative?.leftTime, 95);
+  const prompt = dispatch(frame!.data[1]);
+  await flush();
+  assert.equal(clock.activePlayer, 0);
+  assert.equal(clock.me, 95);
+  assert.equal(clock.pendingAuthoritative, null);
+  resetDuelDialogs();
+  await prompt;
+
+  const reversed = await conn.receiveFrame([limit, resetPacket]);
+  await dispatch(reversed!.data[0]);
+  assert.equal(clock.pendingAuthoritative, null);
+  assert.equal(clock.me, 180);
+  assert.equal(clock.activePlayer, 0);
+});
+
+test("双打同帧 TIME_LIMIT 后换人：按到包时的席位确认，不代队友确认也不漏发", async (t) => {
+  const conn = openLive(t);
+  roomStore.mode = 2;
+  roomStore.selfType = 2;
+  await conn.receiveFrame([
+    makeStartPacket(0),
+    makeTimeLimitPacket(0, 98),
+    game(MSG_TAG_SWAP, 0),
+  ]);
+  assert.equal(countTimeConfirms(conn.ws.sent), 0);
+  await conn.receiveFrame([makeTimeLimitPacket(0, 95), game(MSG_TAG_SWAP, 0)]);
+  assert.equal(countTimeConfirms(conn.ws.sent), 1);
+  assert.equal(matStore.timeLimits.authoritativeTagSeats?.[0], 0);
+});
+
+test("联机收到胜负包时，自动公开的卡片保留阅读时间", async (t) => {
+  const conn = openLive(t);
+  const start = adaptStoc(makeStartPacket(0));
+  assert.equal(start.msg, "stoc_game_msg");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const opening = handleGameMsg(getUIContainer(), start);
+  await flush();
+  t.mock.timers.tick(1000);
+  await opening;
+  Object.assign(document, { hidden: false });
+  let shown = 0;
+  let finished = 0;
+  registerDuelPresentation({
+    callCardConfirm: async (_, options) => {
+      shown++;
+      await presentationDelay(800, options?.signal, "reading");
+      finished++;
+    },
+  });
+  t.after(() => {
+    Object.assign(document, { hidden: true });
+    registerDuelPresentation({ callCardConfirm: async () => {} });
+  });
+  const reveal = () =>
+    handleGameMsg(getUIContainer(), {
+      msg: "stoc_game_msg",
+      stoc_game_msg: {
+        gameMsg: "confirm_cards",
+        confirm_cards: {
+          player: 0,
+          is_decktop: true,
+          cards: [
+            {
+              controller: 0,
+              location: ygopro.CardZone.DECK,
+              sequence: 39,
+              code: 89631139,
+            },
+          ],
+        },
+      },
+    });
+  const first = reveal();
+  await flush();
+  assert.equal(shown, 1);
+  await conn.receiveFrame([game(MSG_WIN, 0, 1)]);
+  t.mock.timers.tick(799);
+  await flush();
+  assert.equal(finished, 0);
+  t.mock.timers.tick(1);
+  await first;
+  const queued = reveal();
+  await flush();
+  assert.equal(shown, 2);
+  t.mock.timers.tick(800);
+  await queued;
+  assert.equal(finished, 2);
+});
+
+test("终局包已排队或在阅读中抵达，公开卡片仍展示完整 800 毫秒", async (t) => {
+  const conn = openLive(t);
+  const queue = getLookahead(conn)!;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  Object.assign(document, { hidden: false });
+  t.after(() => {
+    Object.assign(document, { hidden: true });
+  });
+  for (const barrier of [
+    game(MSG_WIN),
+    stoc(STOC_DUEL_END),
+    stoc(STOC_CHANGE_SIDE),
+  ]) {
+    const card = game(MSG_CONFIRM_CARDS);
+    queue.enqueue([card]);
+    queue.beginDispatch(card);
+    let finished = 0;
+    const read = () =>
+      presentationDelay(800, undefined, "reading").then(() => finished++);
+    const before = read();
+    queue.enqueue([barrier]);
+    const after = read();
+    t.mock.timers.tick(799);
+    await flush();
+    assert.equal(finished, 0);
+    t.mock.timers.tick(1);
+    await Promise.all([before, after]);
+    assert.equal(finished, 2);
+    queue.clear();
+  }
+});
 
 test("G1 后攻开局：MSG_START 尚未异步消费时，旁路 STOC_TIME_LIMIT 按权威席位精准确认己方并拒绝误发对手确认", async (t) => {
   resetUniverse();

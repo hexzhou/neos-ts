@@ -31,7 +31,6 @@ import { appearanceStore, sleeveUrl } from "@/stores/appearanceStore";
 import { fieldInspection } from "@/stores/fieldInspection";
 import { settingStore } from "@/stores/settingStore";
 
-import { deckShuffleX } from "../Card/springs/deckShuffle";
 import {
   directAttackPoint,
   faceupField,
@@ -40,20 +39,24 @@ import {
   zoneKey,
 } from "../fieldGeometry";
 import { fieldRelations } from "../fieldRelations";
-import { computeBoardStackMetrics } from "../ZoneCounts/perfHelpers";
+import {
+  computeBoardStackMetrics,
+  isDefensePosition,
+} from "../ZoneCounts/perfHelpers";
 import { type DestructionVisualState, type PixiDuelAnimator } from "./animator";
 import { PixiCardTexturePool } from "./atlasPool";
 import {
   type BoardZoneGeometry,
+  cardDrawOrder,
   type CardPose3D,
   computeBoardZoneGeometries,
-  computeEffectiveCardZ,
-  computeHoveredHandVisualPose,
+  computeStaticCardPose,
   MAT_BOARD_BASE_HEIGHT,
   MAT_BOARD_BASE_WIDTH,
   MAT_METRICS,
   type Point2D,
   projectCardPose,
+  type ProjectedCardQuad,
   projectPlanePoint,
   type ViewportProjectionParams,
 } from "./projection";
@@ -71,42 +74,72 @@ const {
 
 const AVAILABLE_FIELD_ART = new Set<number>(availableArt);
 
-/** 与 DestructionEffect.tsx 完全一致的 6 块中心无缝裂片多边形（归一化 [0..1]）。 */
+/** 破坏特效与原版共用的十一块卡面区域，坐标归一化到卡图范围。 */
 const RAW_SHARD_VERTICES: readonly (readonly (readonly [number, number])[])[] =
   [
     [
       [0, 0],
-      [0.48, 0],
-      [0.5, 0.48],
-      [0, 0.38],
+      [0.38, 0],
+      [0.43, 0.32],
+      [0, 0.23],
     ],
     [
-      [0.48, 0],
+      [0.38, 0],
       [1, 0],
-      [1, 0.34],
-      [0.5, 0.48],
+      [0.71, 0.28],
+      [0.43, 0.32],
     ],
     [
-      [0, 0.38],
-      [0.5, 0.48],
-      [0, 0.74],
+      [1, 0],
+      [1, 0.4],
+      [0.71, 0.28],
     ],
     [
-      [1, 0.34],
-      [1, 0.7],
-      [0.5, 0.48],
+      [0, 0.23],
+      [0.43, 0.32],
+      [0.31, 0.58],
+      [0, 0.65],
     ],
     [
-      [0, 0.74],
-      [0.5, 0.48],
-      [0.54, 1],
+      [0.43, 0.32],
+      [0.71, 0.28],
+      [0.66, 0.53],
+      [0.31, 0.58],
+    ],
+    [
+      [0.71, 0.28],
+      [1, 0.4],
+      [1, 0.69],
+      [0.66, 0.53],
+    ],
+    [
+      [0, 0.65],
+      [0.31, 0.58],
+      [0.46, 0.78],
       [0, 1],
     ],
     [
-      [0.5, 0.48],
-      [1, 0.7],
+      [0.31, 0.58],
+      [0.66, 0.53],
+      [0.72, 0.82],
+      [0.46, 0.78],
+    ],
+    [
+      [0.66, 0.53],
+      [1, 0.69],
       [1, 1],
-      [0.54, 1],
+      [0.72, 0.82],
+    ],
+    [
+      [0, 1],
+      [0.46, 0.78],
+      [0.72, 0.82],
+      [0.62, 1],
+    ],
+    [
+      [0.62, 1],
+      [0.72, 0.82],
+      [1, 1],
     ],
   ];
 
@@ -126,11 +159,20 @@ const SHARD_POLYGONS: readonly {
   };
 });
 
+interface PileVisual {
+  cards: CardType[];
+  top?: CardType;
+  topIndex: number;
+  restingCount: number;
+  shuffling: boolean;
+}
+
 interface CardVisualSlot {
   root: Container;
   sprite: Sprite;
   mesh: PerspectiveMesh;
   previewSprite: Sprite;
+  previewMesh?: PerspectiveMesh;
   disabledSprite: Sprite;
   overlayGraphics: Graphics;
 }
@@ -142,13 +184,6 @@ interface ShardMeshSlot {
   indices: Uint32Array;
 }
 
-interface TextPoolEntry {
-  node: Text;
-  lastText: string;
-  lastFill: number;
-  lastSize: number;
-}
-
 interface FieldArtVisualSet {
   me: Sprite;
   op: Sprite;
@@ -158,6 +193,31 @@ interface FieldArtVisualSet {
   opMaskSource: CanvasSource;
   meMaskTexture: Texture;
   opMaskTexture: Texture;
+}
+
+function setMeshCorners(
+  mesh: PerspectiveMesh,
+  quad: ProjectedCardQuad,
+  invert = false,
+): void {
+  const { tl, tr, br, bl } = quad;
+  if (invert) {
+    mesh.setCorners(br.x, br.y, bl.x, bl.y, tl.x, tl.y, tr.x, tr.y);
+  } else {
+    mesh.setCorners(tl.x, tl.y, tr.x, tr.y, br.x, br.y, bl.x, bl.y);
+  }
+}
+
+function previewBrightness(elapsed: number): number {
+  const phase = (elapsed % 3140) / 1570;
+  const x = phase <= 1 ? phase : 2 - phase;
+  // 反解 CSS ease-in-out 的横坐标，再求贝塞尔曲线的纵坐标。
+  let t = x;
+  for (let i = 0; i < 4; i++) {
+    const error = t * (1.26 + t * (-0.78 + 0.52 * t)) - x;
+    t -= error / (1.26 + 1.56 * t * (t - 1));
+  }
+  return 0.5 + 0.4 * t * t * (3 - 2 * t);
 }
 
 function isFaceupPosition(position: ygopro.CardPosition): boolean {
@@ -382,7 +442,7 @@ function drawRotatedRectCorners(
 
 /**
  * 决斗盘 PixiJS v8 单画布全景渲染器：
- * - 单 `<canvas>` 绘制决斗盘底层视觉（柔和遮罩场地图、棋盘格、牌堆立体厚度与洗切 3 层交错、
+ * - 单 `<canvas>` 绘制决斗盘底层视觉（柔和遮罩场地图、棋盘格、牌堆立体厚度与逐张洗切、
  *   可见卡片正反 3D 翻转/盖卡呼吸/发光流光/超量素材错位堆叠/无效图标/手牌悬停反馈、
  *   贝塞尔关系虚线、攻击宣言光箭、破坏多边形破碎粒子）；
  * - 场上信息 HUD、连接箭头、连锁金属徽章与 8 个牌堆计数复用原版精致 SVG/DOM 组件，零视觉重影；
@@ -413,7 +473,7 @@ export class PixiDuelStageRenderer {
   private readonly stackShuffleSprites: Sprite[] = [];
   private readonly overlayUnderlaySprites: Sprite[] = [];
   private readonly shardMeshPool: ShardMeshSlot[] = [];
-  private readonly textPool: TextPoolEntry[] = [];
+  private attackLabel?: Text;
   private readonly storeUnsubscribers: Array<() => void> = [];
 
   private readonly currentPinnedFrontUrls = new Set<string>();
@@ -427,7 +487,9 @@ export class PixiDuelStageRenderer {
   private contextLost = false;
   private destroyed = false;
   private needsRedraw = true;
-  private hadActiveZoneHint = false;
+  private hintExpiresAt = 0;
+  private hintTimer?: ReturnType<typeof setTimeout>;
+  private previewStartedAt = new Map<string, number>();
   private handleLostBound?: (event: Event) => void;
   private handleRestoredBound?: () => void;
 
@@ -532,7 +594,7 @@ export class PixiDuelStageRenderer {
       }
       const nowMs = performance.now();
       Ticker.system.update(nowMs);
-      this.animator.step(nowMs);
+      this.animator.step(nowMs, true);
       if (
         !this.needsRedraw &&
         !this.animator.hasActiveMotion() &&
@@ -547,7 +609,7 @@ export class PixiDuelStageRenderer {
 
     // 立即绘制首帧，仅在存在在途运动或连续相位特效时按需启动 ticker
     const firstNow = performance.now();
-    this.animator.step(firstNow);
+    this.animator.step(firstNow, true);
     this.renderFrame(firstNow);
     if (
       this.needsRedraw ||
@@ -590,6 +652,8 @@ export class PixiDuelStageRenderer {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    clearTimeout(this.hintTimer);
+    this.previewStartedAt.clear();
     this.animator.setWakeListener(undefined);
     this.animator.setPreloadListener(undefined);
     for (const unsub of this.storeUnsubscribers) {
@@ -622,7 +686,7 @@ export class PixiDuelStageRenderer {
     this.stackShuffleSprites.length = 0;
     this.overlayUnderlaySprites.length = 0;
     this.shardMeshPool.length = 0;
-    this.textPool.length = 0;
+    this.attackLabel = undefined;
     this.fieldSprites = null;
   }
 
@@ -701,6 +765,7 @@ export class PixiDuelStageRenderer {
     this.handleLostBound = (event: Event) => {
       event.preventDefault();
       this.contextLost = true;
+      this.animator.setRenderingAvailable(false);
       this.app?.ticker.stop();
       Ticker.system.stop();
       this.pool?.handleContextLost();
@@ -713,6 +778,7 @@ export class PixiDuelStageRenderer {
       this.pool?.handleContextRestored();
       this.setupFieldArtSprites();
       // 2. 从实时 Store 同步全部卡片到静止坐标
+      this.animator.setRenderingAvailable(true);
       this.animator.snapAllToResting();
       // 3. 立即重绘恢复画面，并在存在连续动画时重新唤醒 ticker
       this.pinnedFrontUrlsDirty = true;
@@ -739,21 +805,7 @@ export class PixiDuelStageRenderer {
    * - 无连续特效且无在途位姿缓动、无脏标记时，ticker 完全休眠 0 重绘。
    */
   private hasContinuousVisualAnimation(): boolean {
-    const hint = matStore.hint;
-    const activeZoneHint = Boolean(
-      hint.zones?.length &&
-        hint.zoneHintAt &&
-        hint.zoneHintAt + 1600 > Date.now(),
-    );
-    // 1600ms 区域提示刚到期的那一帧仍需重绘 1 次擦除高亮框
-    if (activeZoneHint || this.hadActiveZoneHint) {
-      return true;
-    }
-
-    if (matStore.attackDeclaration) {
-      return true;
-    }
-
+    if (!settingStore.animation.enabled) return false;
     const cards = cardStore.inner;
     const meController = isMe(0) ? 0 : 1;
     for (let i = 0; i < cards.length; i++) {
@@ -799,15 +851,14 @@ export class PixiDuelStageRenderer {
       return this.currentPinnedFrontUrls;
     }
     const cards = cardStore.inner;
-    const { stackSizes, extraStackIndices } = computeBoardStackMetrics(cards);
-    this.refreshPinnedFrontUrls(cards, stackSizes, extraStackIndices);
+    const piles = this.collectPiles(cards);
+    this.refreshPinnedFrontUrls(cards, piles);
     return this.currentPinnedFrontUrls;
   }
 
   private refreshPinnedFrontUrls(
     cards: readonly CardType[],
-    stackSizes: ReadonlyMap<string, number>,
-    extraStackIndices: ReadonlyMap<string, number>,
+    piles: ReadonlyMap<string, PileVisual>,
   ): void {
     this.currentPinnedFrontUrls.clear();
     const activeAnimUuids = this.animator.getActiveAnimationUuids();
@@ -815,7 +866,7 @@ export class PixiDuelStageRenderer {
       const c = cards[i];
       const frontCode = c.code === 0 ? c.meta.id : c.code;
       if (frontCode <= 0) continue;
-      const { zone, controller, sequence, is_overlay } = c.location;
+      const { zone, controller, is_overlay } = c.location;
       if (activeAnimUuids.has(c.uuid)) {
         this.currentPinnedFrontUrls.add(getCardImgUrl(frontCode));
         continue;
@@ -824,10 +875,8 @@ export class PixiDuelStageRenderer {
       if (zone === MZONE || zone === SZONE || zone === HAND) {
         this.currentPinnedFrontUrls.add(getCardImgUrl(frontCode));
       } else {
-        const size = stackSizes.get(`${controller}-${zone}`) ?? 0;
-        const idx =
-          zone === EXTRA ? extraStackIndices.get(c.uuid) ?? sequence : sequence;
-        if (idx >= size - 1) {
+        const pile = piles.get(`${controller}-${zone}`);
+        if (pile?.top?.uuid === c.uuid) {
           this.currentPinnedFrontUrls.add(getCardImgUrl(frontCode));
         }
       }
@@ -876,55 +925,6 @@ export class PixiDuelStageRenderer {
     return slot;
   }
 
-  private acquireText(
-    usedCount: number,
-    text: string,
-    fontSize: number,
-    fill: number,
-    bold = true,
-  ): Text {
-    while (this.textPool.length <= usedCount) {
-      const node = new Text({
-        text: "",
-        style: {
-          fontFamily: "Electrolize, sans-serif",
-          fontSize: 16,
-          fontWeight: "bold",
-          fill: 0xffffff,
-          stroke: { color: 0x0b1520, width: 3 },
-        },
-      });
-      node.anchor.set(0.5);
-      this.combatTextLayer.addChild(node);
-      this.textPool.push({
-        node,
-        lastText: "",
-        lastFill: 0xffffff,
-        lastSize: 16,
-      });
-    }
-    const entry = this.textPool[usedCount];
-    const roundedSize = Math.max(9, Math.round(fontSize));
-    if (entry.lastText !== text) {
-      entry.node.text = text;
-      entry.lastText = text;
-    }
-    if (entry.lastFill !== fill || entry.lastSize !== roundedSize) {
-      entry.node.style.fill = fill;
-      entry.node.style.fontSize = roundedSize;
-      entry.node.style.fontWeight = bold ? "bold" : "600";
-      entry.node.style.stroke = {
-        color: 0x0b1520,
-        width: Math.max(2, Math.round(roundedSize * 0.18)),
-      };
-      entry.lastFill = fill;
-      entry.lastSize = roundedSize;
-    }
-    entry.node.scale.set(1);
-    entry.node.visible = true;
-    return entry.node;
-  }
-
   private acquireUnderlaySprite(index: number): Sprite {
     while (this.overlayUnderlaySprites.length <= index) {
       const sp = new Sprite();
@@ -951,7 +951,7 @@ export class PixiDuelStageRenderer {
 
   private acquireShardMesh(index: number): ShardMeshSlot {
     while (this.shardMeshPool.length <= index) {
-      // 6 块多边形总共 22 个顶点、10 个三角形（30 个索引），单批次绘制
+      // 所有碎片共用一份网格和材质。
       let totalVerts = 0;
       let totalTris = 0;
       for (const poly of SHARD_POLYGONS) {
@@ -994,14 +994,15 @@ export class PixiDuelStageRenderer {
   private renderFrame(nowMs: number): void {
     const pool = this.pool;
     if (!pool || !this.app) return;
+    this.needsRedraw = false;
 
     const viewport = this.animator.getViewport();
     const cards = cardStore.inner;
-    const { stackSizes, extraStackIndices } = computeBoardStackMetrics(cards);
+    const piles = this.collectPiles(cards);
     const meController = isMe(0) ? 0 : 1;
 
     // 1. 刷新当前场上/手牌/活跃显示卡的正面 URL 钉住集合并积极预热已知卡图
-    this.refreshPinnedFrontUrls(cards, stackSizes, extraStackIndices);
+    this.refreshPinnedFrontUrls(cards, piles);
     for (const pinnedUrl of this.currentPinnedFrontUrls) {
       pool.preloadFrontTexture(pinnedUrl, this.getPinnedFrontUrlsBound);
     }
@@ -1012,33 +1013,13 @@ export class PixiDuelStageRenderer {
     // 3. 绘制 24+ 个棋盘格子底座、可选高亮、禁用红叉、连接与区域提示
     this.renderBoardGrid(cards, meController, viewport, nowMs);
 
-    // 4. 绘制 8 个牌堆的立体厚度块与洗切 3 层交错滑出演出
-    this.renderStackThicknessAndShuffle(
-      cards,
-      stackSizes,
-      extraStackIndices,
-      viewport,
-      pool,
-    );
-
-    // 5. 绘制所有可见卡片、超量素材错位堆叠、发光/流光、手牌悬停反馈与无效图标
-    this.renderCards(
-      cards,
-      stackSizes,
-      extraStackIndices,
-      viewport,
-      pool,
-      nowMs,
-    );
+    // 4. 底座和顶牌共用同一份静止牌统计，洗切时整叠改用逐张卡套。
+    this.renderStackThicknessAndShuffle(piles, viewport, pool);
+    // 5. 绘制可见卡片、素材和卡面特效。
+    this.renderCards(cards, piles, viewport, pool, nowMs);
 
     // 6. 绘制关联贝塞尔虚线与攻击宣言光箭
-    let usedTexts = 0;
-    usedTexts = this.renderRelationsAndAttack(
-      cards,
-      viewport,
-      nowMs,
-      usedTexts,
-    );
+    this.renderRelationsAndAttack(cards, viewport);
 
     // 7. 绘制单批次多边形破坏破碎粒子
     this.renderDestructions(viewport, pool);
@@ -1046,13 +1027,7 @@ export class PixiDuelStageRenderer {
     // 8. 按帧合并上传所有脏图集页（每页每帧至多调用 1 次 page.source.update()）
     pool.flushUpdates();
 
-    // 隐藏本帧未使用的文字池节点
-    for (let i = usedTexts; i < this.textPool.length; i++) {
-      this.textPool[i].node.visible = false;
-    }
-
     this.animator.clearDirtyFlag();
-    this.needsRedraw = false;
     this.app.render();
   }
 
@@ -1154,7 +1129,18 @@ export class PixiDuelStageRenderer {
         );
       }
     }
-    this.hadActiveZoneHint = hintedSet !== null;
+    // 提示本身静止，到期只唤醒一次擦除高亮。
+    const expiresAt = hintedSet ? hint.zoneHintAt! + 1600 : 0;
+    if (expiresAt !== this.hintExpiresAt) {
+      clearTimeout(this.hintTimer);
+      this.hintExpiresAt = expiresAt;
+      if (expiresAt) {
+        this.hintTimer = setTimeout(
+          () => this.wake(),
+          Math.max(0, expiresAt - Date.now()) + 16,
+        );
+      }
+    }
 
     // 检查己方牌堆是否存在可发动效果（黄光脉冲）
     const glowingZones = new Set<number>();
@@ -1172,7 +1158,9 @@ export class PixiDuelStageRenderer {
       }
     }
 
-    const pulse = 0.5 + 0.5 * Math.sin(nowMs * 0.004);
+    const pulse = settingStore.animation.enabled
+      ? 0.5 + 0.5 * Math.sin(nowMs * 0.004)
+      : 0.5;
 
     for (let i = 0; i < zones.length; i++) {
       const z = zones[i];
@@ -1395,163 +1383,134 @@ export class PixiDuelStageRenderer {
     }
   }
 
-  /**
-   * 为 8 个非空牌堆各绘制 1 个立体厚度块（彻底取代 80 张 .stack-surface DOM 节点），
-   * 并在牌堆洗切期间额外绘制 3 层交错滑出卡包。
-   */
+  /** 活动牌与静止牌分开统计，避免探出的栈顶牌带走整叠底座。 */
+  private collectPiles(cards: readonly CardType[]): Map<string, PileVisual> {
+    const { extraStackIndices } = computeBoardStackMetrics(cards);
+    const piles = new Map<string, PileVisual>();
+    const active = this.animator.getActiveAnimationUuids();
+    for (const card of cards) {
+      const { controller, zone, sequence, is_overlay } = card.location;
+      if (
+        is_overlay ||
+        (zone !== DECK && zone !== EXTRA && zone !== GRAVE && zone !== REMOVED)
+      )
+        continue;
+      const key = `${controller}-${zone}`;
+      let pile = piles.get(key);
+      if (!pile) {
+        pile = { cards: [], topIndex: -1, restingCount: 0, shuffling: false };
+        piles.set(key, pile);
+      }
+      if (zone === DECK) {
+        pile.cards[sequence] = card;
+        if (this.animator.isDeckShuffling(card.uuid)) pile.shuffling = true;
+      }
+      if (active.has(card.uuid) || this.animator.isEntering(card.uuid))
+        continue;
+      pile.restingCount++;
+      const index = extraStackIndices.get(card.uuid) ?? sequence;
+      if (index > pile.topIndex) {
+        pile.topIndex = index;
+        pile.top = card;
+      }
+    }
+    return piles;
+  }
+
   private renderStackThicknessAndShuffle(
-    cards: readonly CardType[],
-    stackSizes: ReadonlyMap<string, number>,
-    extraStackIndices: ReadonlyMap<string, number>,
+    piles: ReadonlyMap<string, PileVisual>,
     viewport: ViewportProjectionParams,
     pool: PixiCardTexturePool,
   ): void {
     const g = this.stackThicknessGraphics;
     g.clear();
     let usedShuffleSprites = 0;
-
-    // 按 (controller, zone) 收集每堆的代表卡（顶卡）与活跃洗切进度
-    const topByPile = new Map<
-      string,
-      {
-        card: CardType;
-        topIndex: number;
-        size: number;
-        shuffleProgress: number;
-      }
-    >();
-
-    for (let i = 0; i < cards.length; i++) {
-      const card = cards[i];
-      const { controller, zone, sequence, is_overlay } = card.location;
-      if (
-        is_overlay ||
-        (zone !== DECK && zone !== EXTRA && zone !== GRAVE && zone !== REMOVED)
-      ) {
+    for (const pile of piles.values()) {
+      if (pile.shuffling) {
+        // 每张牌用自己的洗切进度投影，先落下的底牌仍然参与整叠绘制。
+        for (const card of pile.cards) {
+          if (!card) continue;
+          const pose = this.animator.getPose(card.uuid);
+          if (!pose) continue;
+          const { sequence } = card.location;
+          const quad = projectCardPose(
+            { ...pose, z: sequence, subZ: 0, ry: 180 },
+            viewport,
+            sequence,
+            0.96,
+          );
+          const sp = this.acquireShuffleSprite(usedShuffleSprites++);
+          sp.texture = pool.getSleeveTexture(resolveCardSleeveUrl(card));
+          sp.position.set(quad.center.u, quad.center.v);
+          sp.width = quad.projectedWidth;
+          sp.height = quad.projectedHeight;
+          sp.rotation = (quad.rotationDeg * Math.PI) / 180;
+          sp.alpha = 1;
+        }
         continue;
       }
-      const key = `${controller}-${zone}`;
-      const size = stackSizes.get(key) ?? 0;
-      if (size <= 0) continue;
-      const idx =
-        zone === EXTRA
-          ? extraStackIndices.get(card.uuid) ?? sequence
-          : sequence;
-      const pose = this.animator.getPose(card.uuid);
-      const cut = pose?.deckCut ?? 0;
-      const existing = topByPile.get(key);
-      if (!existing || idx > existing.topIndex) {
-        topByPile.set(key, {
-          card,
-          topIndex: idx,
-          size,
-          shuffleProgress: Math.max(existing?.shuffleProgress ?? 0, cut),
-        });
-      } else if (cut > existing.shuffleProgress) {
-        existing.shuffleProgress = cut;
-      }
-    }
-
-    for (const pile of topByPile.values()) {
-      const { card, size, shuffleProgress } = pile;
-      const pose = this.animator.getPose(card.uuid);
-      if (!pose) continue;
+      const { top: card, restingCount: size } = pile;
+      if (!card || size <= 1) continue;
       const { zone } = card.location;
-
-      // 立体厚度：主/额外卡组按真实 Z 厚度投影，墓地/除外按张数给轻微厚度层次
-      const basePose: CardPose3D = {
-        ...pose,
-        z: 0,
-        subZ: 0,
-        deckCut: 0,
-      };
+      const basePose = computeStaticCardPose(card, {
+        isMe,
+        handCount: 0,
+        isCoarsePointer: false,
+        deckReserved: matStore.deckReserved,
+      });
+      basePose.z = 0;
+      basePose.ry = 180;
       const topZ =
         zone === DECK || zone === EXTRA
-          ? Math.max(1, size - 1)
+          ? size - 1
           : Math.min(size - 1, 14) * 0.45;
-      const topPose: CardPose3D = {
-        ...pose,
-        z: topZ,
-        subZ: 0,
-        deckCut: 0,
-      };
+      const topPose = { ...basePose, z: topZ };
 
-      if (size > 1) {
-        const botQuad = projectCardPose(basePose, viewport, 0, 0.96);
-        const topQuad = projectCardPose(topPose, viewport, 0, 0.96);
+      const botQuad = projectCardPose(basePose, viewport, 0, 0.96);
+      const topQuad = projectCardPose(topPose, viewport, 0, 0.96);
 
-        // 立体底面阴影 + 连接四条侧面构成完整卡叠厚度块
-        const botPoly = [
-          botQuad.tl.x,
-          botQuad.tl.y,
-          botQuad.tr.x,
-          botQuad.tr.y,
-          botQuad.br.x,
-          botQuad.br.y,
-          botQuad.bl.x,
-          botQuad.bl.y,
-        ];
-        g.poly(botPoly).fill({ color: 0x10141c, alpha: 0.72 });
+      // 立体底面阴影 + 连接四条侧面构成完整卡叠厚度块
+      const botPoly = [
+        botQuad.tl.x,
+        botQuad.tl.y,
+        botQuad.tr.x,
+        botQuad.tr.y,
+        botQuad.br.x,
+        botQuad.br.y,
+        botQuad.bl.x,
+        botQuad.bl.y,
+      ];
+      g.poly(botPoly).fill({ color: 0x10141c, alpha: 0.72 });
 
-        const sideEdges: readonly [
-          { x: number; y: number },
-          { x: number; y: number },
-          { x: number; y: number },
-          { x: number; y: number },
-          number,
-        ][] = [
-          [botQuad.tl, botQuad.tr, topQuad.tr, topQuad.tl, 0x3b4454],
-          [botQuad.tr, botQuad.br, topQuad.br, topQuad.tr, 0x2c3340],
-          [botQuad.br, botQuad.bl, topQuad.bl, topQuad.br, 0x242a36],
-          [botQuad.bl, botQuad.tl, topQuad.tl, topQuad.bl, 0x333b4a],
-        ];
-        for (const [b0, b1, t1, t0, color] of sideEdges) {
-          g.poly([b0.x, b0.y, b1.x, b1.y, t1.x, t1.y, t0.x, t0.y]).fill({
-            color,
-            alpha: 0.92,
-          });
-        }
-        // 在厚度侧面刻画 2~4 条精致卡边层纹
-        const stripes = Math.min(4, Math.max(1, Math.floor(size / 10)));
-        for (let s = 1; s <= stripes; s++) {
-          const frac = s / (stripes + 1);
-          const lx0 = botQuad.bl.x + (topQuad.bl.x - botQuad.bl.x) * frac;
-          const ly0 = botQuad.bl.y + (topQuad.bl.y - botQuad.bl.y) * frac;
-          const lx1 = botQuad.br.x + (topQuad.br.x - botQuad.br.x) * frac;
-          const ly1 = botQuad.br.y + (topQuad.br.y - botQuad.br.y) * frac;
-          g.moveTo(lx0, ly0)
-            .lineTo(lx1, ly1)
-            .stroke({ width: 1, color: 0xd8cdb8, alpha: 0.25 });
-        }
+      const sideEdges: readonly [
+        { x: number; y: number },
+        { x: number; y: number },
+        { x: number; y: number },
+        { x: number; y: number },
+        number,
+      ][] = [
+        [botQuad.tl, botQuad.tr, topQuad.tr, topQuad.tl, 0x3b4454],
+        [botQuad.tr, botQuad.br, topQuad.br, topQuad.tr, 0x2c3340],
+        [botQuad.br, botQuad.bl, topQuad.bl, topQuad.br, 0x242a36],
+        [botQuad.bl, botQuad.tl, topQuad.tl, topQuad.bl, 0x333b4a],
+      ];
+      for (const [b0, b1, t1, t0, color] of sideEdges) {
+        g.poly([b0.x, b0.y, b1.x, b1.y, t1.x, t1.y, t0.x, t0.y]).fill({
+          color,
+          alpha: 0.92,
+        });
       }
-
-      // 主卡组洗切 3 层交错滑出演出（用 3 个 Sprite 替代 40 张卡同时位移）
-      if (shuffleProgress > 0.001 && shuffleProgress < 0.999) {
-        const backTex = pool.getSleeveTexture(resolveCardSleeveUrl(card));
-        for (let packet = 0; packet < 3; packet++) {
-          const sp = this.acquireShuffleSprite(usedShuffleSprites++);
-          const cutX = deckShuffleX(
-            shuffleProgress,
-            packet,
-            pose.y,
-            pose.height,
-          );
-          const packetZ = topZ * ((packet + 1) / 3);
-          const packetPose: CardPose3D = {
-            ...pose,
-            x: pose.x + cutX,
-            z: packetZ,
-            deckCut: 0,
-            ry: 180,
-          };
-          const quad = projectCardPose(packetPose, viewport, packet, 0.96);
-          sp.texture = backTex;
-          sp.position.set(quad.center.u, quad.center.v);
-          sp.width = Math.max(1, quad.projectedWidth);
-          sp.height = Math.max(1, quad.projectedHeight);
-          sp.rotation = (quad.rotationDeg * Math.PI) / 180;
-          sp.alpha = 0.96;
-        }
+      // 在厚度侧面刻画 2~4 条精致卡边层纹
+      const stripes = Math.min(4, Math.max(1, Math.floor(size / 10)));
+      for (let s = 1; s <= stripes; s++) {
+        const frac = s / (stripes + 1);
+        const lx0 = botQuad.bl.x + (topQuad.bl.x - botQuad.bl.x) * frac;
+        const ly0 = botQuad.bl.y + (topQuad.bl.y - botQuad.bl.y) * frac;
+        const lx1 = botQuad.br.x + (topQuad.br.x - botQuad.br.x) * frac;
+        const ly1 = botQuad.br.y + (topQuad.br.y - botQuad.br.y) * frac;
+        g.moveTo(lx0, ly0)
+          .lineTo(lx1, ly1)
+          .stroke({ width: 1, color: 0xd8cdb8, alpha: 0.25 });
       }
     }
 
@@ -1562,17 +1521,25 @@ export class PixiDuelStageRenderer {
 
   private renderCards(
     cards: readonly CardType[],
-    stackSizes: ReadonlyMap<string, number>,
-    extraStackIndices: ReadonlyMap<string, number>,
+    piles: ReadonlyMap<string, PileVisual>,
     viewport: ViewportProjectionParams,
     pool: PixiCardTexturePool,
     nowMs: number,
   ): void {
-    // 预计算超量素材统计：hostSlotKey -> count
+    // 盖卡展开时整组层级一起回落，叠放次序只由实际深度决定。
+    let setShuffleBase = 50;
     const overlayCounts = new Map<string, number>();
     for (let i = 0; i < cards.length; i++) {
       const loc = cards[i].location;
-      if (loc.is_overlay && (loc.zone === MZONE || loc.zone === SZONE)) {
+      if (loc.zone !== MZONE && loc.zone !== SZONE) continue;
+      const flags = this.animator.getFlags(cards[i].uuid);
+      if (!loc.is_overlay && flags.shuffling) {
+        setShuffleBase = Math.min(
+          setShuffleBase,
+          this.animator.getPose(cards[i].uuid)?.zIndex ?? 50,
+        );
+      }
+      if (loc.is_overlay && !flags.overlayAnimation) {
         const key = `${loc.controller}-${loc.zone}-${loc.sequence}`;
         overlayCounts.set(key, (overlayCounts.get(key) ?? 0) + 1);
       }
@@ -1595,9 +1562,12 @@ export class PixiDuelStageRenderer {
     const disabledIconUrl = `${useConfig().assetsPath}/disabled.png`;
     let usedSlots = 0;
     let usedUnderlays = 0;
-    const glowWave = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(nowMs * 0.00314));
-    const setPreviewAlpha = 0.5 + 0.4 * (0.5 + 0.5 * Math.sin(nowMs * 0.002));
-    const streamPhase = (nowMs % 2000) / 2000;
+    const animate = settingStore.animation.enabled;
+    const glowWave = animate
+      ? 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(nowMs * 0.00314))
+      : 0.675;
+    const streamPhase = animate ? (nowMs % 2000) / 2000 : 0;
+    const previews = new Map<string, number>();
 
     for (let i = 0; i < cards.length; i++) {
       const card = cards[i];
@@ -1611,49 +1581,37 @@ export class PixiDuelStageRenderer {
       if (zone === TZONE && !flags.presenting) continue;
       if (is_overlay && !isAnimatingOverlay) continue;
 
-      // 4 个牌堆仅渲染栈顶代表卡或正在聚焦/确认/移卡的卡（底层已由立体厚度块表达；主卡组洗切由 stackShuffleLayer 3 层卡包统一绘制）
       if (
         !is_overlay &&
         (zone === DECK || zone === EXTRA || zone === GRAVE || zone === REMOVED)
       ) {
-        const size = stackSizes.get(`${controller}-${zone}`) ?? 0;
-        const idx =
-          zone === EXTRA
-            ? extraStackIndices.get(card.uuid) ?? sequence
-            : sequence;
-        const isTop = size > 0 && idx >= size - 1;
-        const isDeckOnlyShuffle =
-          zone === DECK &&
-          flags.shuffling &&
-          !flags.confirming &&
-          !flags.focusing;
-        if (isDeckOnlyShuffle && pose.deckCut > 0.001 && pose.deckCut < 0.999) {
+        const pile = piles.get(`${controller}-${zone}`);
+        if (pile?.shuffling) continue;
+        if (
+          pile?.top?.uuid !== card.uuid &&
+          !this.animator.getActiveAnimationUuids().has(card.uuid) &&
+          !this.animator.isEntering(card.uuid)
+        )
           continue;
-        }
-        const isActive =
-          (flags.presenting && !isDeckOnlyShuffle) ||
-          flags.focusing ||
-          flags.confirming ||
-          (flags.shuffling && zone !== DECK);
-        if (!isTop && !isActive) continue;
       }
 
       if (pose.height <= 0.5 || pose.opacity <= 0.01) continue;
 
       const knownHand = zone === HAND && card.code > 0;
-      const restingHand =
-        zone === HAND &&
-        !flags.confirming &&
-        !flags.focusing &&
-        !flags.shuffling;
-      // 己方静止手牌悬停或动作菜单展开反馈：与透明热区共享同源微上浮位姿，绝不污染外层 DOM 平面基准契约
       const isHoveredMyHand = this.animator.isHandCardLifted(card.uuid);
-      const visualPose: CardPose3D = isHoveredMyHand
-        ? computeHoveredHandVisualPose(pose)
-        : pose;
+      const visualPose = this.animator.getVisualPose(
+        card,
+        pose,
+        isHoveredMyHand,
+      );
 
       // 若是拥有超量素材的场上宿主，在其下方绘制 1~3 层错位素材卡背
-      if (!is_overlay && (zone === MZONE || zone === SZONE)) {
+      if (
+        !is_overlay &&
+        !flags.shuffling &&
+        !flags.presenting &&
+        (zone === MZONE || zone === SZONE)
+      ) {
         const matCount =
           overlayCounts.get(`${controller}-${zone}-${sequence}`) ?? 0;
         if (matCount > 0) {
@@ -1682,13 +1640,14 @@ export class PixiDuelStageRenderer {
 
       const slot = this.acquireCardSlot(usedSlots++);
       const quad = projectCardPose(visualPose, viewport, sequence, 0.96);
-      const effectiveZ = computeEffectiveCardZ(visualPose.z, visualPose.subZ);
-      // 严格按 zIndex + 微小 Z 高度排序；悬停的己方手牌微提权使边角不被邻牌压住
-      slot.root.zIndex =
-        visualPose.zIndex * 1000 +
-        (isHoveredMyHand ? 450 : 0) +
-        Math.round(effectiveZ * 2) +
-        i * 0.001;
+      slot.root.zIndex = cardDrawOrder(
+        visualPose,
+        quad,
+        zone,
+        flags.shuffling,
+        isHoveredMyHand,
+        setShuffleBase,
+      );
       slot.root.alpha = visualPose.opacity;
 
       const backTex = pool.getSleeveTexture(resolveCardSleeveUrl(card));
@@ -1701,7 +1660,7 @@ export class PixiDuelStageRenderer {
             )
           : null;
 
-      const showingFront = restingHand ? knownHand : quad.facingFront;
+      const showingFront = quad.facingFront;
       // 正面已知卡图尚未解码完成的几毫秒内使用与 <YgoCard> 一致的深灰蓝正面底板（0x313746），绝不画成反面卡背误导玩家
       const activeTexture = showingFront
         ? frontTex ?? (frontCode > 0 ? pool.getFallbackFrontTexture() : backTex)
@@ -1724,29 +1683,7 @@ export class PixiDuelStageRenderer {
         slot.mesh.visible = true;
         slot.mesh.texture = activeTexture;
         slot.mesh.tint = cardTint;
-        if (invertOpponentHand) {
-          slot.mesh.setCorners(
-            quad.br.x,
-            quad.br.y,
-            quad.bl.x,
-            quad.bl.y,
-            quad.tl.x,
-            quad.tl.y,
-            quad.tr.x,
-            quad.tr.y,
-          );
-        } else {
-          slot.mesh.setCorners(
-            quad.tl.x,
-            quad.tl.y,
-            quad.tr.x,
-            quad.tr.y,
-            quad.br.x,
-            quad.br.y,
-            quad.bl.x,
-            quad.bl.y,
-          );
-        }
+        setMeshCorners(slot.mesh, quad, invertOpponentHand);
       } else {
         slot.mesh.visible = false;
         slot.sprite.visible = true;
@@ -1767,18 +1704,45 @@ export class PixiDuelStageRenderer {
         card.code > 0 &&
         !flags.confirming &&
         !flags.focusing &&
-        !flags.shuffling &&
-        frontTex !== null;
-      if (previewSetCard && frontTex) {
-        slot.previewSprite.visible = true;
-        slot.previewSprite.texture = frontTex;
-        slot.previewSprite.position.set(quad.center.u, quad.center.v);
-        slot.previewSprite.width = Math.max(1, quad.projectedWidth);
-        slot.previewSprite.height = Math.max(1, quad.projectedHeight);
-        slot.previewSprite.rotation = (quad.rotationDeg * Math.PI) / 180;
-        slot.previewSprite.alpha = setPreviewAlpha;
-      } else {
-        slot.previewSprite.visible = false;
+        !flags.shuffling;
+      slot.previewSprite.visible = false;
+      if (slot.previewMesh) slot.previewMesh.visible = false;
+      if (previewSetCard) {
+        const start = this.previewStartedAt.get(card.uuid) ?? nowMs;
+        if (animate) previews.set(card.uuid, start);
+        if (frontTex) {
+          const v = animate ? previewBrightness(nowMs - start) : 0.7;
+          const tint = Math.round(v * 255) * 0x010101;
+          if (quad.needsPerspectiveMesh) {
+            if (!slot.previewMesh) {
+              slot.previewMesh = new PerspectiveMesh({
+                texture: frontTex,
+                verticesX: 6,
+                verticesY: 6,
+              });
+              slot.root.addChildAt(
+                slot.previewMesh,
+                slot.root.getChildIndex(slot.disabledSprite),
+              );
+            }
+            const mesh = slot.previewMesh;
+            mesh.visible = true;
+            mesh.texture = frontTex;
+            mesh.alpha = v;
+            mesh.tint = tint;
+            setMeshCorners(mesh, quad);
+          } else {
+            const sprite = slot.previewSprite;
+            sprite.visible = true;
+            sprite.texture = frontTex;
+            sprite.position.set(quad.center.u, quad.center.v);
+            sprite.width = quad.projectedWidth;
+            sprite.height = quad.projectedHeight;
+            sprite.rotation = cardRotRad;
+            sprite.alpha = v;
+            sprite.tint = tint;
+          }
+        }
       }
 
       // 卡片特效叠加层（无效标志、手牌悬停亮边、发光描边、聚焦脉冲、取对象流光）
@@ -2007,6 +1971,7 @@ export class PixiDuelStageRenderer {
       }
     }
 
+    this.previewStartedAt = previews;
     // 隐藏未用到的槽位
     for (let i = usedSlots; i < this.cardSlotPool.length; i++) {
       this.cardSlotPool[i].root.visible = false;
@@ -2019,9 +1984,8 @@ export class PixiDuelStageRenderer {
   private renderRelationsAndAttack(
     cards: readonly CardType[],
     viewport: ViewportProjectionParams,
-    nowMs: number,
-    usedTexts: number,
-  ): number {
+  ): void {
+    if (this.attackLabel) this.attackLabel.visible = false;
     const g = this.relationGraphics;
     g.clear();
     const scale = Math.max(0.01, viewport.scale);
@@ -2152,77 +2116,73 @@ export class PixiDuelStageRenderer {
         const dx = toPt.x - fromPt.x;
         const dy = toPt.y - fromPt.y;
         const dist = Math.hypot(dx, dy);
-        if (dist > 0) {
-          const offset = Math.min(48, dist / 4);
-          const p0 = projectPlanePoint(
-            fromPt.x + (dx / dist) * offset,
-            fromPt.y + (dy / dist) * offset,
-            0,
+        if (dist === 0) return;
+        const offset = Math.min(48, dist / 4);
+        const ux = dx / dist;
+        const uy = dy / dist;
+        const endX = toPt.x - ux * offset;
+        const endY = toPt.y - uy * offset;
+        const p0 = projectPlanePoint(
+          fromPt.x + ux * offset,
+          fromPt.y + uy * offset,
+          8,
+          viewport,
+        );
+        const p1 = projectPlanePoint(endX, endY, 8, viewport);
+        const arrowScale = scale * p1.k;
+        g.moveTo(p0.u, p0.v)
+          .lineTo(p1.u, p1.v)
+          .stroke({ width: 9 * arrowScale, color: 0x522c18, cap: "round" });
+        g.moveTo(p0.u, p0.v)
+          .lineTo(p1.u, p1.v)
+          .stroke({ width: 4 * arrowScale, color: 0xffba69, cap: "round" });
+
+        // 原箭头以 (16, 10) 为锚点，将二十单位的视框缩放到二十四像素。
+        const head: number[] = [];
+        for (const [x, y] of [
+          [2, 2],
+          [17, 10],
+          [2, 18],
+          [7, 10],
+        ]) {
+          const along = (x - 16) * 1.2;
+          const across = (y - 10) * 1.2;
+          const point = projectPlanePoint(
+            endX + along * ux - across * uy,
+            endY + along * uy + across * ux,
+            8,
             viewport,
           );
-          const p1 = projectPlanePoint(
-            toPt.x - (dx / dist) * offset,
-            toPt.y - (dy / dist) * offset,
-            0,
+          head.push(point.u, point.v);
+        }
+        g.poly(head).fill({ color: 0xffba69 });
+        if (!target) {
+          const label = projectPlanePoint(
+            toPt.x,
+            toPt.y + (toPt.y < 0 ? -14 : 24),
+            8,
             viewport,
           );
-          const pulse = 0.78 + 0.22 * Math.sin(nowMs * 0.008);
-          // 暗色外描边 + 灼红亮橙核心光箭
-          g.moveTo(p0.u, p0.v)
-            .lineTo(p1.u, p1.v)
-            .stroke({
-              width: Math.max(6, 9 * scale),
-              color: 0x24090c,
-              alpha: 0.78,
-              cap: "round",
+          if (!this.attackLabel) {
+            this.attackLabel = new Text({
+              text: "直接攻击",
+              style: {
+                fontFamily: "Electrolize, sans-serif",
+                fontWeight: "bold",
+                fontSize: 17,
+                fill: 0xffe0b6,
+                stroke: { color: 0x24140d, width: 4 },
+              },
             });
-          g.moveTo(p0.u, p0.v)
-            .lineTo(p1.u, p1.v)
-            .stroke({
-              width: Math.max(3.5, 5 * scale),
-              color: 0xff5a47,
-              alpha: pulse,
-              cap: "round",
-            });
-
-          const ang = Math.atan2(p1.v - p0.v, p1.u - p0.u);
-          const headLen = Math.max(14, 22 * scale);
-          const wing = headLen * 0.65;
-          const tail = headLen * 0.35;
-          const ca = Math.cos(ang);
-          const sa = Math.sin(ang);
-          const tipX = p1.u + ca * (headLen * 0.25);
-          const tipY = p1.v + sa * (headLen * 0.25);
-          const lx = tipX - ca * headLen - sa * wing;
-          const ly = tipY - sa * headLen + ca * wing;
-          const rx = tipX - ca * headLen + sa * wing;
-          const ry = tipY - sa * headLen - ca * wing;
-          const midX = tipX - ca * (headLen - tail);
-          const midY = tipY - sa * (headLen - tail);
-          g.poly([tipX, tipY, lx, ly, midX, midY, rx, ry])
-            .fill({ color: 0xff785a, alpha: 0.98 })
-            .stroke({ width: 1.5, color: 0xffe4b3, alpha: 0.9 });
-
-          if (!target) {
-            const labelProj = projectPlanePoint(
-              toPt.x,
-              toPt.y + (toPt.y < 0 ? -14 : 24),
-              0,
-              viewport,
-            );
-            const labelTxt = this.acquireText(
-              usedTexts++,
-              "直接攻击",
-              Math.max(13, 18 * scale),
-              0xffe0a8,
-            );
-            labelTxt.position.set(labelProj.u, labelProj.v);
+            this.attackLabel.anchor.set(0.5, 0.8);
+            this.combatTextLayer.addChild(this.attackLabel);
           }
+          this.attackLabel.visible = true;
+          this.attackLabel.scale.set(scale * label.k);
+          this.attackLabel.position.set(label.u, label.v);
         }
       }
     }
-
-    return usedTexts;
   }
 
   private renderDestructions(
@@ -2241,85 +2201,88 @@ export class PixiDuelStageRenderer {
       const scale = Math.max(0.01, viewport.scale);
 
       if (item.stage === "break") {
-        // 单批次 6 块多边形破碎卡面 Mesh
-        const quad = projectCardPose(item.source, viewport, 0, 1);
+        const center = projectPlanePoint(
+          item.source.x,
+          item.source.y,
+          8,
+          viewport,
+        );
+        const unit = scale * center.k;
         const slot = this.acquireShardMesh(usedShardMeshes++);
-        const tex =
-          pool.getFrontTexture(item.imageUrl, this.getPinnedFrontUrlsBound) ??
-          pool.getSleeveTexture(item.imageUrl);
-        slot.mesh.texture = tex;
+        slot.mesh.texture = item.faceup
+          ? pool.getFrontTexture(item.imageUrl, this.getPinnedFrontUrlsBound) ??
+            pool.getFallbackFrontTexture()
+          : pool.getSleeveTexture(item.imageUrl);
         slot.mesh.alpha = p < 0.35 ? 1 : Math.max(0, 1 - (p - 0.35) / 0.65);
 
         const spread = 1 - (1 - p) ** 3;
         const shrink = 1 - p * 0.25;
         const verts = slot.vertices;
         let cursor = 0;
-        const w = quad.projectedWidth;
-        const h = quad.projectedHeight;
-        const baseRot = (quad.rotationDeg * Math.PI) / 180;
+        const h = item.source.height * unit;
+        const w = h * MAT_METRICS.CARD_RATIO;
+        const baseRot = (item.source.rz * Math.PI) / 180;
         const cosB = Math.cos(baseRot);
         const sinB = Math.sin(baseRot);
-
         for (const poly of SHARD_POLYGONS) {
-          const cxNorm =
-            poly.vertices.reduce((s, [vx]) => s + vx, 0) / poly.vertices.length;
-          const cyNorm =
-            poly.vertices.reduce((s, [, vy]) => s + vy, 0) /
-            poly.vertices.length;
-          const shardRot = (poly.dir * spread * 24 * Math.PI) / 180;
-          const cosS = Math.cos(shardRot);
-          const sinS = Math.sin(shardRot);
-          const shiftX = poly.dx * spread * scale;
-          const shiftY = poly.dy * spread * scale;
-
+          // 裁切前的整张卡图绕中心缩放旋转，碎片位移方向也随守备角度旋转。
+          const rot = baseRot + (poly.dir * spread * 24 * Math.PI) / 180;
+          const cos = Math.cos(rot) * shrink;
+          const sin = Math.sin(rot) * shrink;
+          const x =
+            center.u + (poly.dx * cosB - poly.dy * sinB) * spread * unit;
+          const y =
+            center.v + (poly.dx * sinB + poly.dy * cosB) * spread * unit;
+          const start = cursor;
           for (const [ux, uy] of poly.vertices) {
-            const dxLocal = (ux - cxNorm) * w * shrink;
-            const dyLocal = (uy - cyNorm) * h * shrink;
-            const rx = dxLocal * cosS - dyLocal * sinS + (cxNorm - 0.5) * w;
-            const ry = dxLocal * sinS + dyLocal * cosS + (cyNorm - 0.5) * h;
-            const wx = quad.center.u + (rx * cosB - ry * sinB) + shiftX;
-            const wy = quad.center.v + (rx * sinB + ry * cosB) + shiftY;
-            verts[cursor++] = wx;
-            verts[cursor++] = wy;
+            const dx = (ux - 0.5) * w;
+            const dy = (uy - 0.5) * h;
+            verts[cursor++] = x + dx * cos - dy * sin;
+            verts[cursor++] = y + dx * sin + dy * cos;
           }
+          g.poly(Array.from(verts.subarray(start, cursor))).fill({
+            color: 0xffffff,
+            alpha: 0.12 * slot.mesh.alpha,
+          });
         }
         slot.mesh.geometry.getBuffer("aPosition").update();
 
         // 中心分层高亮爆闪与双层发光冲击波环（还原 DestructionEffect 径向炽白强光与发光环质感）
         const flashAlpha =
           p < 0.12
-            ? 0.35 + (p / 0.12) * 0.65
-            : p < 0.68
-            ? 1 - (p - 0.12) / 0.56
+            ? 0.3 + (p / 0.12) * 0.7
+            : p < 0.65
+            ? 1 - (p - 0.12) / 0.53
             : 0;
         if (flashAlpha > 0.01) {
-          g.circle(quad.center.u, quad.center.v, (28 + p * 112) * scale).fill({
+          const radius = 50 * (0.2 + p * 2.6) * unit;
+          g.circle(center.u, center.v, radius * 0.85).fill({
             color,
             alpha: flashAlpha * 0.26,
           });
-          g.circle(quad.center.u, quad.center.v, (18 + p * 76) * scale).fill({
+          g.circle(center.u, center.v, radius * 0.4).fill({
             color,
             alpha: flashAlpha * 0.52,
           });
-          g.circle(quad.center.u, quad.center.v, (11 + p * 44) * scale).fill({
+          g.circle(center.u, center.v, radius * 0.17).fill({
             color: 0xffffff,
             alpha: flashAlpha * 0.92,
           });
         }
-        const ringRadius = (20 + p * 98) * scale;
+        const ringRadius = 50 * (0.3 + p * 2) * unit;
         const ringFade = 1 - p;
-        g.circle(quad.center.u, quad.center.v, ringRadius).stroke({
+        g.circle(center.u, center.v, ringRadius).stroke({
           width: Math.max(5, 8.5 * scale),
           color,
           alpha: ringFade * 0.34,
         });
-        g.circle(quad.center.u, quad.center.v, ringRadius).stroke({
-          width: Math.max(2, 3.2 * scale),
+        g.circle(center.u, center.v, ringRadius).stroke({
+          width: 2 * (0.3 + p * 2) * unit,
           color,
           alpha: ringFade * 0.96,
         });
         if (p < 0.5) {
-          g.circle(quad.center.u, quad.center.v, ringRadius).stroke({
+          g.circle(center.u, center.v, ringRadius).stroke({
             width: Math.max(1, 1.5 * scale),
             color: 0xffffff,
             alpha: (1 - p / 0.5) * 0.72,
@@ -2333,10 +2296,10 @@ export class PixiDuelStageRenderer {
             item.source.y +
             (item.target.y - item.source.y) * sp -
             Math.sin(sp * Math.PI) * 65;
-          const proj = projectPlanePoint(px, py, 20, viewport);
+          const proj = projectPlanePoint(px, py, 8, viewport);
           const radius = Math.max(2, (10 - k * 0.8) * scale);
           const alpha =
-            (1 - k / 10) * Math.min(1, sp * 12) * Math.min(1, (1 - sp) * 12);
+            (1 - k / 10) * Math.min(1, p * 12) * Math.min(1, (1 - p) * 12);
           if (alpha > 0.01) {
             g.circle(proj.u, proj.v, radius * 1.9).fill({
               color,
@@ -2356,10 +2319,10 @@ export class PixiDuelStageRenderer {
         const proj = projectPlanePoint(
           item.target.x,
           item.target.y,
-          0,
+          8,
           viewport,
         );
-        const landRadius = (16 + p * 54) * scale;
+        const landRadius = 50 * (0.25 + p * 1.1) * scale * proj.k;
         const landFade = 1 - p;
         if (p < 0.45) {
           g.circle(proj.u, proj.v, (12 + p * 26) * scale).fill({
@@ -2395,7 +2358,7 @@ export class PixiDuelStageRenderer {
         ? CARD_HEIGHT_O
         : BLOCK_HEIGHT_S;
     let width = height * CARD_RATIO;
-    if (card.location.position === FACEUP_DEFENSE) {
+    if (isDefensePosition(card.location.position)) {
       [width, height] = [height, width];
     }
     const offset = Math.min(

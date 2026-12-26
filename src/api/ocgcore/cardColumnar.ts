@@ -7,9 +7,9 @@ import type { CardDatabaseResources } from "./cardSources";
 /** 二进制列式卡库魔数 "NCDB"（Little-Endian） */
 export const COLUMNAR_MAGIC = 0x4244434e;
 /** 列式二进制格式版本号 */
-export const COLUMNAR_FORMAT_VERSION = 2;
-/** Header 固定字节数（40 × Uint32，8 字节对齐） */
-const HEADER_U32_COUNT = 40;
+export const COLUMNAR_FORMAT_VERSION = 3;
+/** 文件头固定字节数（42 × Uint32，8 字节对齐） */
+const HEADER_U32_COUNT = 42;
 const HEADER_BYTE_LENGTH = HEADER_U32_COUNT * 4;
 
 /** IndexedDB 派生列式缓存数据库名称 */
@@ -65,15 +65,36 @@ export interface ColumnarCoreRow {
   category: number;
 }
 
+export interface ColumnarFingerprint {
+  releaseFingerprint: string;
+  preReleaseFingerprint: string;
+  preReleaseVersion?: string;
+}
+
+/** 指纹随卡库资源整体传给回放线程，不依赖上一次成功写入的缓存。 */
+export interface ReplayCardDatabases extends CardDatabaseResources {
+  columnarFingerprint?: ColumnarFingerprint;
+}
+
+/** 同语种的不同卡库版本也必须分别命中。 */
+export function columnarCacheKey(
+  locale: string,
+  fingerprint: ColumnarFingerprint,
+) {
+  return JSON.stringify([
+    locale,
+    fingerprint.releaseFingerprint,
+    fingerprint.preReleaseFingerprint,
+    fingerprint.preReleaseVersion ?? "",
+  ]);
+}
+
 /** IndexedDB 中保存的轻量缓存指纹元数据（与完整二进制 Blob 原子同步写入） */
-export interface ColumnarCacheMeta {
+export interface ColumnarCacheMeta extends ColumnarFingerprint {
   formatVersion: number;
   locale: string;
   releaseUrl: string;
   preReleaseUrl: string;
-  releaseFingerprint: string;
-  preReleaseFingerprint: string;
-  preReleaseVersion?: string;
   superPreVersion?: string;
   savedAt: number;
   coreByteLength: number;
@@ -103,6 +124,7 @@ export interface ColumnarMemoryStats {
 
 interface RawRow {
   id: number;
+  columnIndex: number;
   hasDatas: boolean;
   hasTexts: boolean;
   fieldMask: number;
@@ -303,7 +325,7 @@ class Utf8ArenaWriter {
 }
 
 /** 从单个 SQLite 数据库读取并按 id 严格升序合并 datas 与 texts */
-function extractDatabaseRows(db: Database): RawRow[] {
+function extractDatabaseRows(db: Database, textRows: RawRow[]): RawRow[] {
   const datasCols = new Set<string>(
     db
       .exec("PRAGMA table_info(datas)")[0]
@@ -323,6 +345,7 @@ function extractDatabaseRows(db: Database): RawRow[] {
     if (!row) {
       row = {
         id,
+        columnIndex: 0,
         hasDatas: false,
         hasTexts: false,
         fieldMask: 0,
@@ -479,6 +502,7 @@ function extractDatabaseRows(db: Database): RawRow[] {
       const id = Number(rawId) >>> 0;
       const row = ensureRow(id);
       row.hasTexts = true;
+      if (row.hasDatas) textRows.push(row);
       let mask = row.fieldMask | BIT_HAS_TEXTS;
 
       if (iName !== undefined && vals[iName] !== null) {
@@ -576,8 +600,10 @@ export function compileCardColumnarFromDatabases(
   releaseDb: Database,
   preReleaseDb: Database,
 ): ArrayBuffer {
-  const releaseRows = extractDatabaseRows(releaseDb);
-  const preReleaseRows = extractDatabaseRows(preReleaseDb);
+  // 两个倒排表都用 texts 的读出顺序编号，检索时再映射到按卡号排序的列。
+  const textRows: RawRow[] = [];
+  const releaseRows = extractDatabaseRows(releaseDb, textRows);
+  const preReleaseRows = extractDatabaseRows(preReleaseDb, textRows);
   const releaseCount = releaseRows.length;
   const preReleaseCount = preReleaseRows.length;
   const totalCount = releaseCount + preReleaseCount;
@@ -632,8 +658,8 @@ export function compileCardColumnarFromDatabases(
   const utf8ByteLength = utf8Bytes.byteLength;
 
   // 构建 nameBigrams 与 fullBigrams CSR 静态倒排表
-  const nameBigrams = buildBigramCsr(allRows, "name");
-  const fullBigrams = buildBigramCsr(allRows, "full");
+  const nameBigrams = buildBigramCsr(textRows, "name");
+  const fullBigrams = buildBigramCsr(textRows, "full");
 
   // 计算各段精确字节偏移（严格按 8B -> 4B -> 2B -> 1B 对齐）
   let cursor = HEADER_BYTE_LENGTH;
@@ -651,6 +677,7 @@ export function compileCardColumnarFromDatabases(
 
   // 4 字节对齐列
   const offIds = alloc(totalCount * 4, 4);
+  const offSearchOrder = alloc(textRows.length * 4, 4);
   const offOt = alloc(totalCount * 4, 4);
   const offAlias = alloc(totalCount * 4, 4);
   const offArtworkBaseAlias = alloc(totalCount * 4, 4);
@@ -731,6 +758,8 @@ export function compileCardColumnarFromDatabases(
   header[37] = offFullBigramKeys;
   header[38] = offFullBigramOffsets;
   header[39] = offFullBigramPostings;
+  header[40] = offSearchOrder;
+  header[41] = textRows.length;
 
   // 写入定长数值列
   const setcodeCol = new BigUint64Array(buffer, offSetcode, totalCount);
@@ -758,6 +787,7 @@ export function compileCardColumnarFromDatabases(
 
   for (let i = 0; i < totalCount; i++) {
     const row = allRows[i];
+    row.columnIndex = i;
     setcodeCol[i] = BigInt.asUintN(64, row.setcode);
     raceCol[i] = row.race;
     categoryCol[i] = row.category;
@@ -772,6 +802,11 @@ export function compileCardColumnarFromDatabases(
     attrCol[i] = row.attribute;
     fieldMaskCol[i] = row.fieldMask;
     strPresentMaskCol[i] = row.strPresentMask;
+  }
+
+  const searchOrder = new Uint32Array(buffer, offSearchOrder, textRows.length);
+  for (let i = 0; i < textRows.length; i++) {
+    searchOrder[i] = textRows[i].columnIndex;
   }
 
   // 写入偏移表与字符串池
@@ -1147,6 +1182,7 @@ export class CoreColumnarView {
   protected readonly race: Float64Array;
   protected readonly category: Float64Array;
   protected readonly ids: Uint32Array;
+  private readonly searchOrder: Uint32Array;
   protected readonly ot: Int32Array;
   protected readonly alias: Uint32Array;
   protected readonly artworkBaseAlias: Uint32Array;
@@ -1192,6 +1228,7 @@ export class CoreColumnarView {
     this.race = new Float64Array(buffer, header[15], N);
     this.category = new Float64Array(buffer, header[16], N);
     this.ids = new Uint32Array(buffer, header[17], N);
+    this.searchOrder = new Uint32Array(buffer, header[40], header[41]);
     this.ot = new Int32Array(buffer, header[18], N);
     this.alias = new Uint32Array(buffer, header[19], N);
     this.artworkBaseAlias = new Uint32Array(buffer, header[20], N);
@@ -1557,7 +1594,7 @@ export class CoreColumnarView {
     const { mask: otMask, slow: slowOts } = buildRangeMask(ots, "bit");
 
     const out: CardMeta[] = [];
-    const total = candidates ? candidates.length : this.totalCount;
+    const total = candidates ? candidates.length : this.searchOrder.length;
     const hasTypeFilter = types.length > 0;
     const hasLevelFilter = levels.length > 0;
     const hasLscaleFilter = lscales.length > 0;
@@ -1568,7 +1605,7 @@ export class CoreColumnarView {
     const hasSetcodeFilter = setcodes.length > 0;
 
     for (let k = 0; k < total; k++) {
-      const idx = candidates ? candidates[k] : k;
+      const idx = this.searchOrder[candidates ? candidates[k] : k];
       const mask = this.fieldMask[idx];
       // 严格等价 INNER JOIN：只返回同时存在于 datas 和 texts 的卡
       if ((mask & BIT_SEARCHABLE) !== BIT_SEARCHABLE) continue;
@@ -1842,7 +1879,7 @@ export async function readColumnarCacheBlob(
  */
 export async function readLatestColumnarCacheBlob(
   preferredLocale?: string,
-  options?: { exactLocaleOnly?: boolean },
+  options?: { exactLocaleOnly?: boolean; expectedKey?: string },
 ): Promise<{
   meta: ColumnarCacheMeta;
   blob: ArrayBuffer;
@@ -1857,7 +1894,11 @@ export async function readLatestColumnarCacheBlob(
       const getAllReq = metaStore.getAll();
       getAllReq.onsuccess = () => {
         const metas = (getAllReq.result as ColumnarCacheMeta[]).filter(
-          (m) => m && m.formatVersion === COLUMNAR_FORMAT_VERSION,
+          (m) =>
+            m &&
+            m.formatVersion === COLUMNAR_FORMAT_VERSION &&
+            (!options?.expectedKey ||
+              columnarCacheKey(m.locale, m) === options.expectedKey),
         );
         if (metas.length === 0) {
           resolve(null);

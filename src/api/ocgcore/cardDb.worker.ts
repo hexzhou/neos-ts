@@ -6,13 +6,14 @@ import type { FtsParams } from "@/middleware/sqlite/fts";
 import type { CardMeta } from "../cards";
 import {
   COLUMNAR_FORMAT_VERSION,
+  columnarCacheKey,
   type ColumnarCacheMeta,
   type ColumnarMemoryStats,
   compileCardColumnarBlob,
   extractCoreColumnarSlice,
   FullColumnarView,
-  readColumnarCacheBlob,
   readColumnarCacheMeta,
+  readLatestColumnarCacheBlob,
   touchColumnarCacheSavedAt,
   writeColumnarCache,
 } from "./cardColumnar";
@@ -156,29 +157,6 @@ function checkSqliteHeader(bytes: ArrayBuffer) {
   }
 }
 
-function isMatchingMeta(
-  meta: ColumnarCacheMeta | null,
-  expected: {
-    locale: string;
-    releaseUrl: string;
-    preReleaseUrl: string;
-    releaseFingerprint: string;
-    preReleaseFingerprint: string;
-    preReleaseVersion?: string;
-  },
-): boolean {
-  if (!meta) return false;
-  return (
-    meta.formatVersion === COLUMNAR_FORMAT_VERSION &&
-    meta.locale === expected.locale &&
-    meta.releaseUrl === expected.releaseUrl &&
-    meta.preReleaseUrl === expected.preReleaseUrl &&
-    meta.releaseFingerprint === expected.releaseFingerprint &&
-    meta.preReleaseFingerprint === expected.preReleaseFingerprint &&
-    (meta.preReleaseVersion ?? "") === (expected.preReleaseVersion ?? "")
-  );
-}
-
 async function handleMessage(message: CardDbWorkerRequest) {
   switch (message.type) {
     case "READ_META": {
@@ -228,17 +206,16 @@ async function handleMessage(message: CardDbWorkerRequest) {
     }
 
     case "LOAD_CACHED": {
-      const meta = await readColumnarCacheMeta(message.locale);
-      if (!isMatchingMeta(meta, message)) {
-        self.postMessage({
-          id: message.id,
-          ok: true,
-          hit: false,
-        } satisfies CardDbWorkerResponse);
-        return;
-      }
-      const blob = await readColumnarCacheBlob(message.locale);
-      if (!blob) {
+      // 在同一只读事务中核对指纹并读取快照，避免其他标签页在两次读取间更新卡库。
+      const cached = await readLatestColumnarCacheBlob(message.locale, {
+        exactLocaleOnly: true,
+        expectedKey: columnarCacheKey(message.locale, message),
+      });
+      if (
+        !cached ||
+        cached.meta.releaseUrl !== message.releaseUrl ||
+        cached.meta.preReleaseUrl !== message.preReleaseUrl
+      ) {
         self.postMessage({
           id: message.id,
           ok: true,
@@ -247,6 +224,7 @@ async function handleMessage(message: CardDbWorkerRequest) {
         return;
       }
       try {
+        const { blob } = cached;
         const view = new FullColumnarView(blob);
         const coreBuffer = extractCoreColumnarSlice(blob);
         activeView = view;
@@ -319,7 +297,8 @@ async function handleMessage(message: CardDbWorkerRequest) {
     }
 
     case "SEARCH": {
-      const results = activeView ? activeView.search(message.params) : [];
+      if (!activeView) throw new Error("卡库尚未加载完成");
+      const results = activeView.search(message.params);
       self.postMessage({
         id: message.id,
         ok: true,

@@ -3,6 +3,7 @@ import { Container } from "@/container";
 import { AudioActionType, playEffect } from "@/infra/audio";
 import { isRebuilding } from "@/infra/replayPresentation";
 
+import { captureRequest } from "./request";
 import { fetchEsHintMeta } from "./util";
 
 export default async (
@@ -25,9 +26,11 @@ export default async (
     flipSummoning.location,
   );
   if (isRebuilding()) return;
+  const current = captureRequest(container);
   const { displaySummonEffect } = await import(
     "@/ui/Duel/PlayMat/SummonEffect"
   );
+  if (!current() || container.conn.cancelled || isRebuilding()) return;
   await displaySummonEffect(
     flipSummoning.location,
     fetchCard(flipSummoning.code).data.type ?? 0,

@@ -329,24 +329,12 @@ export class CardImageRegistry {
     };
   }
 
-  /**
-   * 取消尚未完成的低优后台预热任务（例如退出房间断开连接或切换新卡组/语言时），
-   * 绝不影响高优在屏/弹窗请求，并完整保留已加载入池的 `readyImages`。
-   */
+  /** 只撤销尚未发出的低优任务，在途或已提权的请求继续完成。 */
   cancelLowPriorityQueue(sessionTag?: string): void {
     for (let i = this.lowQueue.length - 1; i >= 0; i--) {
       const entry = this.lowQueue[i];
       if (!sessionTag || entry.sessionTag === sessionTag) {
-        this.lowQueue.splice(i, 1);
         this.cancelEntry(entry, "低优预热队列已清理");
-      }
-    }
-    for (const entry of Array.from(this.inFlight.values())) {
-      if (
-        entry.priority === "low" &&
-        (!sessionTag || entry.sessionTag === sessionTag)
-      ) {
-        this.cancelEntry(entry, "低优在途预热已清理");
       }
     }
     this.pump();

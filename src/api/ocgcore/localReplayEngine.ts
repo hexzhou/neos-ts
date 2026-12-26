@@ -36,6 +36,7 @@ import {
   type ReleasedCardCodeMap,
   resolveReleasedCardCodeFromMap,
 } from "../releasedCardCodeMap";
+import { columnarCacheKey, type ReplayCardDatabases } from "./cardColumnar";
 import {
   CardSources,
   CoreColumnarView,
@@ -325,75 +326,44 @@ async function resolveColumnarLookup(
   keys?: ReplayWorkerResourceKeys,
   loadColumnarBuffer?: () => Promise<ArrayBuffer | null | undefined>,
 ): Promise<ReplayCardLookup> {
-  // 1. 优先复用与当前 columnarKey 匹配的 Worker 内存视图
-  if (keys?.columnarKey && cache?.columnar?.key === keys.columnarKey) {
+  const databases: ReplayCardDatabases | undefined = resources.databases;
+  const fingerprint = databases?.columnarFingerprint;
+  const expectedKey =
+    resources.locale && fingerprint
+      ? columnarCacheKey(resources.locale, fingerprint)
+      : undefined;
+  const key = expectedKey ?? keys?.columnarKey;
+  if (key && cache?.columnar?.key === key) {
     return toColumnarLookup(cache.columnar.view);
   }
 
-  // 2. 若主线程已随请求直传 columnarBuffer（如完全无 IndexedDB 环境），直接映射
-  if (resources.columnarBuffer && resources.columnarBuffer.byteLength > 0) {
-    const view = new CoreColumnarView(resources.columnarBuffer);
-    if (cache) {
-      cache.columnar = {
-        key: keys?.columnarKey ?? `inline:${resources.locale ?? ""}`,
-        view,
-      };
-    }
+  const mount = (buffer: ArrayBuffer, cacheKey?: string) => {
+    const view = new CoreColumnarView(buffer);
+    if (cache && cacheKey) cache.columnar = { key: cacheKey, view };
     return toColumnarLookup(view);
-  }
-
-  const tryCommitCached = (
-    cached: Awaited<ReturnType<typeof readLatestColumnarCacheBlob>>,
-  ): ReplayCardLookup | null => {
-    if (!cached) return null;
-    const key = `${cached.meta.locale}|${cached.meta.releaseFingerprint}|${cached.meta.preReleaseFingerprint}`;
-    if (cache?.columnar?.key === key) {
-      return toColumnarLookup(cache.columnar.view);
-    }
-    try {
-      const view = new CoreColumnarView(cached.blob);
-      if (cache) {
-        cache.columnar = { key, view };
-      }
-      return toColumnarLookup(view);
-    } catch {
-      // 缓存二进制损坏时自动降级到后续兜底链路
-      return null;
-    }
   };
-
-  // 3. 若指定了当前会话语种，优先精确匹配 IndexedDB 中同语种的派生列式缓存
-  if (resources.locale) {
-    const exactHit = tryCommitCached(
-      await readLatestColumnarCacheBlob(resources.locale, {
-        exactLocaleOnly: true,
-      }),
-    );
-    if (exactHit) return exactHit;
+  if (resources.columnarBuffer?.byteLength) {
+    return mount(resources.columnarBuffer, key);
   }
 
-  // 4. 当前语种未落盘（如配额受限/隐私模式）时，优先向主线程拉取当前会话已就绪的权威同语种 CoreColumnarView
-  const fallbackBuffer = await loadColumnarBuffer?.();
-  if (fallbackBuffer && fallbackBuffer.byteLength > 0) {
-    const view = new CoreColumnarView(fallbackBuffer);
-    if (cache) {
-      cache.columnar = {
-        key: keys?.columnarKey ?? `fallback:${resources.locale ?? ""}`,
-        view,
-      };
+  // 有会话信息时只读该语种、该版本。旧调用方未提供语种时仍可读取最近的快照。
+  const cached = await readLatestColumnarCacheBlob(resources.locale, {
+    exactLocaleOnly: !!resources.locale,
+    expectedKey,
+  });
+  if (cached) {
+    try {
+      return mount(
+        cached.blob,
+        columnarCacheKey(cached.meta.locale, cached.meta),
+      );
+    } catch {
+      // 磁盘快照损坏时也向主线程请求已编译的核心切片。
     }
-    return toColumnarLookup(view);
   }
 
-  // 5. 主线程也无法提供内存副本时，最后回退至 IndexedDB 中按 savedAt 降序的最近有效缓存
-  const anyCachedHit = tryCommitCached(
-    await readLatestColumnarCacheBlob(resources.locale),
-  );
-  if (anyCachedHit) return anyCachedHit;
-
-  if (cache?.columnar) {
-    return toColumnarLookup(cache.columnar.view);
-  }
+  const fallbackBuffer = await loadColumnarBuffer?.();
+  if (fallbackBuffer?.byteLength) return mount(fallbackBuffer, key);
 
   throw new Error("本地列式卡库缓存不可用，请刷新页面后重试");
 }
@@ -424,16 +394,19 @@ async function resolveSqlInstance(
   return instance;
 }
 
+function databaseCacheKey(keys?: ReplayWorkerResourceKeys): string | undefined {
+  return keys?.sqlWasmKey && keys.releaseDbKey && keys.preReleaseDbKey
+    ? `${keys.sqlWasmKey}|${keys.releaseDbKey}|${keys.preReleaseDbKey}`
+    : undefined;
+}
+
 function resolveCardSources(
   SQL: SqlJsStatic,
   resources: ReplayResources,
   cache?: ReplayEngineCache,
   keys?: ReplayWorkerResourceKeys,
 ): { sources: CardSources; owned: boolean } {
-  const key =
-    keys?.sqlWasmKey && keys?.releaseDbKey && keys?.preReleaseDbKey
-      ? `${keys.sqlWasmKey}|${keys.releaseDbKey}|${keys.preReleaseDbKey}`
-      : undefined;
+  const key = databaseCacheKey(keys);
   if (cache && key && cache.sources?.key === key) {
     return { sources: cache.sources.instance, owned: false };
   }
@@ -475,15 +448,18 @@ export async function renderYrp(
     options.cache,
     options.resourceKeys,
   );
+  // 已复用的原始卡库和引擎不会重复传输字节，不能将其误判为列式缓存请求。
+  const keys = options.resourceKeys;
+  const databaseKey = databaseCacheKey(keys);
+  const hasSql =
+    resources.sqlWasm?.byteLength ||
+    (keys?.sqlWasmKey && options.cache?.sql?.key === keys.sqlWasmKey);
+  const hasDatabases =
+    (resources.databases?.release?.byteLength &&
+      resources.databases?.preRelease?.byteLength) ||
+    (databaseKey && options.cache?.sources?.key === databaseKey);
   const useColumnarCache =
-    Boolean(resources.columnarBuffer?.byteLength) ||
-    Boolean(
-      options.resourceKeys?.columnarKey &&
-        options.cache?.columnar?.key === options.resourceKeys.columnarKey,
-    ) ||
-    !resources.databases?.release?.byteLength ||
-    !resources.databases?.preRelease?.byteLength ||
-    !resources.sqlWasm?.byteLength;
+    resources.columnarBuffer?.byteLength || !hasSql || !hasDatabases;
 
   let cardLookup: ReplayCardLookup;
   if (useColumnarCache) {

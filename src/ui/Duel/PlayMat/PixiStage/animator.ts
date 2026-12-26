@@ -17,11 +17,7 @@ import {
 } from "@/infra/duelPresentationBus";
 import { defaultNow } from "@/infra/packetLookahead";
 import { presentationDelay } from "@/infra/presentationDelay";
-import {
-  isRebuilding,
-  replayDuration,
-  replayPresentation,
-} from "@/infra/replayPresentation";
+import { isRebuilding, replayDuration } from "@/infra/replayPresentation";
 import { cardStore, type CardType, isMe, matStore } from "@/stores";
 import { appearanceStore, sleeveUrl } from "@/stores/appearanceStore";
 import { registerDuelDialogReset } from "@/stores/duelDialogs";
@@ -66,23 +62,36 @@ const EASINGS = {
 
 type NumericPoseKey = Exclude<keyof CardPose3D, "focusActive">;
 
-interface ActiveTween {
+interface TweenClock {
+  elapsed: number;
+  lastTick: number;
+  duration: number;
+}
+
+function advanceTween(
+  clock: TweenClock,
+  now: number,
+  clampDelta: boolean,
+): number {
+  const dt = Math.max(0, now - clock.lastTick);
+  clock.lastTick = now;
+  clock.elapsed += clampDelta ? Math.min(64, dt) : dt;
+  return Math.min(1, clock.elapsed / clock.duration);
+}
+
+interface ActiveTween extends TweenClock {
   keys: NumericPoseKey[];
   from: Partial<Record<NumericPoseKey, number>>;
   to: Partial<Record<NumericPoseKey, number>>;
-  startedAt: number;
-  duration: number;
-  easing: EasingFn;
+  easings: Record<NumericPoseKey, EasingFn>;
   resolve: () => void;
 }
 
-interface ActiveHitTween {
+interface ActiveHitTween extends TweenClock {
   fromX: number;
   fromY: number;
   toX: number;
   toY: number;
-  startedAt: number;
-  duration: number;
   easing: EasingFn;
   resolve: () => void;
 }
@@ -103,6 +112,7 @@ export interface DestructionVisualState {
   progress: number;
   source: CardPose3D;
   imageUrl: string;
+  faceup: boolean;
   target?: { x: number; y: number };
   banished: boolean;
 }
@@ -119,6 +129,8 @@ interface CardMotionEntry {
   pose: CardPose3D;
   flags: CardAnimationFlags;
   deckShuffling: boolean;
+  entering: boolean;
+  propEasings: Record<NumericPoseKey, EasingFn>;
   queue: Promise<void>;
   pendingPresentCount: number;
   activeTween: ActiveTween | null;
@@ -127,7 +139,7 @@ interface CardMotionEntry {
   focusFlashStartedAt: number;
   focusFlashDuration: number;
   lastZone: number;
-  lastSequence: number;
+  card: CardType;
 }
 
 const DEFAULT_FLAGS: Readonly<CardAnimationFlags> = Object.freeze({
@@ -143,7 +155,7 @@ const DEFAULT_FLAGS: Readonly<CardAnimationFlags> = Object.freeze({
 function shouldSkipAnimation(): boolean {
   return (
     (typeof document !== "undefined" && document.hidden) ||
-    replayPresentation.seeking ||
+    isRebuilding() ||
     !settingStore.animation.enabled
   );
 }
@@ -184,6 +196,8 @@ export class PixiDuelAnimator {
   private readonly destructionListeners = new Set<() => void>();
   private readonly destructions = new Map<string, ActiveDestructionTween>();
   private readonly activeAnimationUuids = new Set<string>();
+  private readonly preloadedHighCodes = new Set<number>();
+  private readonly preloadedLowCodes = new Set<number>();
 
   private viewport: ViewportProjectionParams = {
     width: typeof window !== "undefined" ? window.innerWidth : 1280,
@@ -191,6 +205,8 @@ export class PixiDuelAnimator {
     scale: 1,
   };
   private attached = false;
+  private renderingAvailable = true;
+
   private dirtyVisual = true;
   private lastDeckReserved?: boolean;
   private hoveredUuid: string | null = null;
@@ -201,6 +217,23 @@ export class PixiDuelAnimator {
   private unsubscribeAnimationSetting?: () => void;
   private unsubscribeDialogReset?: () => void;
   private onVisibilityChange?: () => void;
+
+  setRenderingAvailable(available: boolean): void {
+    this.renderingAvailable = available;
+    if (!available) this.flushAllActiveTweensToEnd();
+  }
+
+  private isCurrent(entry: CardMotionEntry): boolean {
+    return this.attached && this.entries.get(entry.uuid) === entry;
+  }
+
+  isDeckShuffling(uuid: string): boolean {
+    return this.entries.get(uuid)?.deckShuffling ?? false;
+  }
+
+  isEntering(uuid: string): boolean {
+    return this.entries.get(uuid)?.entering ?? false;
+  }
 
   /** 注册舞台渲染唤醒回调（任何位姿/标志/特效变脏时立即唤醒休眠的 Pixi ticker）。 */
   setWakeListener(listener?: () => void): void {
@@ -218,18 +251,24 @@ export class PixiDuelAnimator {
   }
 
   private maybePreloadCard(card: CardType, force = false): void {
+    if (!force && isRebuilding()) return;
     const frontCode = card.code === 0 ? card.meta.id : card.code;
     if (frontCode <= 0) return;
     const { zone, position, is_overlay } = card.location;
-    if (force) {
+    const preloadHigh = () => {
+      if (!force && this.preloadedHighCodes.has(frontCode)) return;
+      this.preloadedHighCodes.add(frontCode);
+      this.preloadedLowCodes.add(frontCode);
       preloadDuelCardCodes([frontCode], "high");
       this.preloadListener?.(frontCode);
+    };
+    if (force) {
+      preloadHigh();
       return;
     }
     if (zone === TZONE) return;
     if (!is_overlay && (zone === HAND || zone === MZONE || zone === SZONE)) {
-      preloadDuelCardCodes([frontCode], "high");
-      this.preloadListener?.(frontCode);
+      preloadHigh();
       return;
     }
     if (
@@ -242,12 +281,14 @@ export class PixiDuelAnimator {
       position !== ygopro.CardPosition.FACEDOWN_ATTACK &&
       position !== ygopro.CardPosition.FACEDOWN_DEFENSE
     ) {
-      preloadDuelCardCodes([frontCode], "high");
-      this.preloadListener?.(frontCode);
+      preloadHigh();
       return;
     }
-    // 超量素材或牌堆内已知卡号统一进入全局低优保活池，确保点开超量素材/区域抽屉时首帧同步直出
-    preloadDuelCardCodes([frontCode], "low");
+    // 超量素材或牌堆内已知卡号统一进入全局低优保活池，去重避免每次状态同步重复遍历调度
+    if (!this.preloadedLowCodes.has(frontCode)) {
+      this.preloadedLowCodes.add(frontCode);
+      preloadDuelCardCodes([frontCode], "low");
+    }
   }
 
   /** 挂载到决斗盘生命周期：绑定演出总线、交互栅栏与跳过监听（帧步进统一由 Pixi ticker 驱动）。 */
@@ -286,6 +327,8 @@ export class PixiDuelAnimator {
       true,
     );
     this.unsubscribeDialogReset = registerDuelDialogReset(() => {
+      this.preloadedHighCodes.clear();
+      this.preloadedLowCodes.clear();
       this.abortTransientPresentations();
       this.flushAllActiveTweensToEnd();
     }, "presentation");
@@ -323,6 +366,8 @@ export class PixiDuelAnimator {
     this.entries.clear();
     this.domAnchors.clear();
     this.activeAnimationUuids.clear();
+    this.preloadedHighCodes.clear();
+    this.preloadedLowCodes.clear();
   }
 
   /** 更新舞台视口尺寸与自适应缩放，并立即重投影全部已注册交互锚点。 */
@@ -380,8 +425,14 @@ export class PixiDuelAnimator {
     if (this.hoveredUuid !== uuid && this.menuOpenUuid !== uuid) {
       return false;
     }
-    const card = cardStore.byUuid(uuid);
-    if (!card || card.location.is_overlay || card.location.zone !== HAND) {
+    const entry = this.entries.get(uuid);
+    const card = entry?.card ?? cardStore.byUuid(uuid);
+    if (
+      !card ||
+      entry?.entering ||
+      card.location.is_overlay ||
+      (entry?.lastZone ?? card.location.zone) !== HAND
+    ) {
       return false;
     }
     if (!isMe(card.location.controller)) return false;
@@ -392,6 +443,26 @@ export class PixiDuelAnimator {
       !flags.focusing &&
       !flags.shuffling
     );
+  }
+
+  /** 抽牌和回手时卡面跟随公开状态，保留真实转角供下一段演出使用。 */
+  getVisualPose(
+    card: CardType,
+    pose: CardPose3D,
+    liftedHand: boolean,
+  ): CardPose3D {
+    const flags = this.getFlags(card.uuid);
+    const visualPose = liftedHand ? computeHoveredHandVisualPose(pose) : pose;
+    if (
+      card.location.zone === HAND &&
+      !flags.confirming &&
+      !flags.focusing &&
+      !flags.shuffling
+    ) {
+      const ry = card.code > 0 ? 0 : 180;
+      if (visualPose.ry !== ry) return { ...visualPose, ry };
+    }
+    return visualPose;
   }
 
   private refreshHandLiftAnchor(uuid: string | null): void {
@@ -456,29 +527,17 @@ export class PixiDuelAnimator {
 
       const existing = this.entries.get(card.uuid);
       if (!existing) {
-        const entry: CardMotionEntry = {
-          uuid: card.uuid,
-          pose: options.placeImmediately
-            ? staticPose
-            : createCardPose3D(staticPose),
-          flags: { ...DEFAULT_FLAGS },
-          deckShuffling: false,
-          queue: Promise.resolve(),
-          pendingPresentCount: 0,
-          activeTween: null,
-          activeHitTween: null,
-          activeAborts: new Set(),
-          focusFlashStartedAt: 0,
-          focusFlashDuration: 0,
-          lastZone: card.location.zone,
-          lastSequence: card.location.sequence,
-        };
-        this.entries.set(card.uuid, entry);
+        const entry = this.ensureEntry(
+          card,
+          options.placeImmediately,
+          staticPose,
+        );
         this.applyDomAnchorTransform(card.uuid, entry);
       } else {
-        existing.lastSequence = card.location.sequence;
-        if (options.placeImmediately || replayPresentation.seeking) {
+        existing.card = card;
+        if (options.placeImmediately || isRebuilding()) {
           // seek-snap 或重连补发：原地同步瞬移落位
+          existing.entering = false;
           this.finishTweenImmediately(existing);
           this.finishHitTweenImmediately(existing);
           Object.assign(existing.pose, staticPose);
@@ -486,6 +545,7 @@ export class PixiDuelAnimator {
           this.applyDomAnchorTransform(card.uuid, existing);
         } else {
           const isIdle =
+            !existing.entering &&
             !existing.activeTween &&
             !existing.flags.presenting &&
             !existing.flags.focusing &&
@@ -563,8 +623,8 @@ export class PixiDuelAnimator {
         const pose = this.computeRestingPose(card);
         this.applyPoseToDomElement(
           element,
+          card,
           pose,
-          card.location.sequence,
           this.isHandCardLifted(uuid),
         );
       }
@@ -632,7 +692,11 @@ export class PixiDuelAnimator {
   hasActiveMotion(): boolean {
     if (this.dirtyVisual || this.destructions.size > 0) return true;
     for (const entry of this.entries.values()) {
-      if (entry.activeTween || entry.activeHitTween || entry.flags.focusing) {
+      if (
+        entry.activeTween ||
+        entry.activeHitTween ||
+        (entry.flags.focusing && settingStore.animation.enabled)
+      ) {
         return true;
       }
     }
@@ -644,7 +708,7 @@ export class PixiDuelAnimator {
   }
 
   /** 推进一帧纯数值插值并直写发生位移卡片的透明 DOM 锚点 transform。 */
-  step(now = defaultNow()): void {
+  step(now = defaultNow(), clampDelta = false): void {
     let anyChanged = false;
     const completedResolvers: Array<() => void> = [];
 
@@ -652,16 +716,15 @@ export class PixiDuelAnimator {
       let entryMoved = false;
       const tween = entry.activeTween;
       if (tween) {
-        const elapsed = Math.max(0, now - tween.startedAt);
-        const rawT =
-          tween.duration <= 0 ? 1 : Math.min(1, elapsed / tween.duration);
-        const easedT = rawT >= 1 ? 1 : tween.easing(rawT);
+        const rawT = advanceTween(tween, now, clampDelta);
         for (let i = 0; i < tween.keys.length; i++) {
           const key = tween.keys[i];
           const fromVal = tween.from[key] ?? 0;
           const toVal = tween.to[key] ?? fromVal;
           entry.pose[key] =
-            rawT >= 1 ? toVal : fromVal + (toVal - fromVal) * easedT;
+            rawT >= 1
+              ? toVal
+              : fromVal + (toVal - fromVal) * tween.easings[key](rawT);
         }
         entryMoved = true;
         if (rawT >= 1) {
@@ -672,9 +735,7 @@ export class PixiDuelAnimator {
 
       const hitTween = entry.activeHitTween;
       if (hitTween) {
-        const elapsed = Math.max(0, now - hitTween.startedAt);
-        const rawT =
-          hitTween.duration <= 0 ? 1 : Math.min(1, elapsed / hitTween.duration);
+        const rawT = advanceTween(hitTween, now, clampDelta);
         const easedT = rawT >= 1 ? 1 : hitTween.easing(rawT);
         entry.pose.hitX =
           rawT >= 1
@@ -691,7 +752,11 @@ export class PixiDuelAnimator {
         }
       }
 
-      if (entry.flags.focusing && entry.focusFlashDuration > 0) {
+      if (
+        settingStore.animation.enabled &&
+        entry.flags.focusing &&
+        entry.focusFlashDuration > 0
+      ) {
         entry.pose.focusFlash = computeFocusFlashPulse(
           now - entry.focusFlashStartedAt,
           entry.focusFlashDuration,
@@ -730,26 +795,59 @@ export class PixiDuelAnimator {
     }
   }
 
-  private ensureEntry(card: CardType): CardMotionEntry {
-    let entry = this.entries.get(card.uuid);
-    if (!entry) {
-      entry = {
-        uuid: card.uuid,
-        pose: this.computeRestingPose(card),
-        flags: { ...DEFAULT_FLAGS },
-        deckShuffling: false,
-        queue: Promise.resolve(),
-        pendingPresentCount: 0,
-        activeTween: null,
-        activeHitTween: null,
-        activeAborts: new Set(),
-        focusFlashStartedAt: 0,
-        focusFlashDuration: 0,
-        lastZone: card.location.zone,
-        lastSequence: card.location.sequence,
-      };
-      this.entries.set(card.uuid, entry);
-      mountedCards.add(card.uuid);
+  private ensureEntry(
+    card: CardType,
+    placeImmediately = false,
+    staticPose?: CardPose3D,
+  ): CardMotionEntry {
+    const existing = this.entries.get(card.uuid);
+    if (existing) {
+      existing.card = card;
+      return existing;
+    }
+    const entering =
+      !placeImmediately && !shouldSkipAnimation() && this.renderingAvailable;
+    const pose = entering
+      ? createCardPose3D({ height: 0 })
+      : staticPose ?? this.computeRestingPose(card);
+    const entry: CardMotionEntry = {
+      uuid: card.uuid,
+      pose,
+      flags: { ...DEFAULT_FLAGS },
+      deckShuffling: false,
+      entering,
+      propEasings: Object.fromEntries(
+        Object.keys(pose)
+          .filter((key) => key !== "focusActive")
+          .map((key) => [key, EASINGS.linear]),
+      ) as Record<NumericPoseKey, EasingFn>,
+      queue: Promise.resolve(),
+      pendingPresentCount: 0,
+      activeTween: null,
+      activeHitTween: null,
+      activeAborts: new Set(),
+      focusFlashStartedAt: 0,
+      focusFlashDuration: 0,
+      lastZone: card.location.zone,
+      card,
+    };
+    this.entries.set(card.uuid, entry);
+    mountedCards.add(card.uuid);
+    if (entering) {
+      // 首次布局与后续移动共用队列，不提权牌堆底层的交互锚点。
+      void this.enqueue(
+        entry,
+        async () => {
+          if (!entry.entering) return;
+          try {
+            await this.runMove(card, entry, undefined, staticPose);
+          } finally {
+            entry.entering = false;
+            if (this.isCurrent(entry)) this.markVisualDirty();
+          }
+        },
+        false,
+      );
     }
     return entry;
   }
@@ -769,18 +867,24 @@ export class PixiDuelAnimator {
 
   private enqueue(
     entry: CardMotionEntry,
-    task: () => Promise<void>,
+    task: (beforeLift?: CardPose3D) => Promise<void>,
     present = true,
   ): Promise<void> {
+    let beforeLift: CardPose3D | undefined;
     if (present) {
       entry.pendingPresentCount += 1;
       if (entry.pendingPresentCount === 1) {
+        // 先把悬停偏移写入真实起点，再关闭视觉上浮；返回时仍用未上浮的静止姿态。
+        if (this.isHandCardLifted(entry.uuid)) {
+          beforeLift = { ...entry.pose };
+          Object.assign(entry.pose, computeHoveredHandVisualPose(entry.pose));
+        }
         this.updateFlags(entry, { presenting: true });
       }
     }
     const next = entry.queue.then(async () => {
       try {
-        await task();
+        if (this.isCurrent(entry)) await task(beforeLift);
       } finally {
         if (present) {
           entry.pendingPresentCount = Math.max(
@@ -797,10 +901,45 @@ export class PixiDuelAnimator {
     return next;
   }
 
+  // 临时演出在出队时保存每个属性的缓动，退出时恢复，避免影响下一次移动。
+  private enqueueEffect(
+    entry: CardMotionEntry,
+    signal: AbortSignal | undefined,
+    task: (controller: AbortController, current: CardPose3D) => Promise<void>,
+    present = true,
+  ): Promise<void> {
+    return this.enqueue(
+      entry,
+      async (beforeLift) => {
+        if (signal?.aborted) {
+          if (beforeLift) this.setPoseImmediate(entry, beforeLift);
+          return;
+        }
+        const savedEasings = { ...entry.propEasings };
+        const controller = new AbortController();
+        entry.activeAborts.add(controller);
+        const cancel = () => controller.abort();
+        const finish = () => this.finishTweenImmediately(entry);
+        controller.signal.addEventListener("abort", finish, { once: true });
+        signal?.addEventListener("abort", cancel, { once: true });
+        try {
+          await task(controller, beforeLift ?? { ...entry.pose });
+        } finally {
+          entry.propEasings = savedEasings;
+          signal?.removeEventListener("abort", cancel);
+          controller.signal.removeEventListener("abort", finish);
+          entry.activeAborts.delete(controller);
+        }
+      },
+      present,
+    );
+  }
+
   private updateFlags(
     entry: CardMotionEntry,
     patch: Partial<CardAnimationFlags>,
   ): void {
+    if (!this.isCurrent(entry)) return;
     let changed = false;
     const nextFlags = { ...entry.flags };
     for (const key of Object.keys(patch) as (keyof CardAnimationFlags)[]) {
@@ -844,6 +983,7 @@ export class PixiDuelAnimator {
     entry: CardMotionEntry,
     patch: Partial<CardPose3D>,
   ): void {
+    if (!this.isCurrent(entry)) return;
     Object.assign(entry.pose, patch);
     this.markVisualDirty();
     this.applyDomAnchorTransform(entry.uuid, entry);
@@ -853,41 +993,43 @@ export class PixiDuelAnimator {
     entry: CardMotionEntry,
     target: Partial<Record<NumericPoseKey, number>>,
     durationMs: number,
-    easing: EasingFn = EASINGS.easeOutCubic,
+    easing?: EasingFn,
     immediate = false,
   ): Promise<void> {
+    if (!this.isCurrent(entry)) return Promise.resolve();
     this.finishTweenImmediately(entry);
-    const scaledDuration =
-      immediate || shouldSkipAnimation()
-        ? 0
-        : Math.max(0, replayDuration(durationMs));
-
-    const keys = Object.keys(target) as NumericPoseKey[];
-    if (scaledDuration <= 0 || keys.length === 0) {
-      for (let i = 0; i < keys.length; i++) {
-        const key = keys[i];
-        const value = target[key];
-        if (value !== undefined) entry.pose[key] = value;
+    const keys: NumericPoseKey[] = [];
+    const from: ActiveTween["from"] = {};
+    for (const key of Object.keys(target) as NumericPoseKey[]) {
+      const value = target[key];
+      if (value === undefined) continue;
+      if (Math.abs(entry.pose[key] - value) <= 1e-6) {
+        entry.pose[key] = value;
+        continue;
       }
+      keys.push(key);
+      from[key] = entry.pose[key];
+      if (easing) entry.propEasings[key] = easing;
+    }
+    const duration =
+      immediate || !this.renderingAvailable || shouldSkipAnimation()
+        ? 0
+        : replayDuration(durationMs);
+    if (duration <= 0 || keys.length === 0) {
+      for (const key of keys) entry.pose[key] = target[key]!;
       this.markVisualDirty();
       this.applyDomAnchorTransform(entry.uuid, entry);
       return Promise.resolve();
     }
-
-    const from: Partial<Record<NumericPoseKey, number>> = {};
-    for (let i = 0; i < keys.length; i++) {
-      const key = keys[i];
-      from[key] = entry.pose[key];
-    }
-
     return new Promise<void>((resolve) => {
       entry.activeTween = {
         keys,
         from,
-        to: { ...target },
-        startedAt: defaultNow(),
-        duration: scaledDuration,
-        easing,
+        to: target,
+        lastTick: defaultNow(),
+        elapsed: 0,
+        duration,
+        easings: entry.propEasings,
         resolve,
       };
       this.markVisualDirty();
@@ -900,10 +1042,12 @@ export class PixiDuelAnimator {
     toY: number,
     durationMs: number,
   ): Promise<void> {
+    if (!this.isCurrent(entry)) return Promise.resolve();
     this.finishHitTweenImmediately(entry);
-    const scaledDuration = shouldSkipAnimation()
-      ? 0
-      : Math.max(0, replayDuration(durationMs));
+    const scaledDuration =
+      !this.renderingAvailable || shouldSkipAnimation()
+        ? 0
+        : Math.max(0, replayDuration(durationMs));
     if (scaledDuration <= 0) {
       entry.pose.hitX = toX;
       entry.pose.hitY = toY;
@@ -917,7 +1061,8 @@ export class PixiDuelAnimator {
         fromY: entry.pose.hitY,
         toX,
         toY,
-        startedAt: defaultNow(),
+        lastTick: defaultNow(),
+        elapsed: 0,
         duration: scaledDuration,
         easing: EASINGS.easeOutSine,
         resolve,
@@ -981,10 +1126,11 @@ export class PixiDuelAnimator {
     const card = cardStore.byUuid(uuid);
     if (!card) return;
     this.maybePreloadCard(card);
-    const entry = this.ensureEntry(card);
+    const entry = this.ensureEntry(card, options?.immediate);
     eventbus.emit(Task.Move, { taskId: "", args: [uuid, options] });
 
     if (options?.immediate) {
+      entry.entering = false;
       this.finishTweenImmediately(entry);
       this.finishHitTweenImmediately(entry);
       entry.lastZone = card.location.zone;
@@ -997,6 +1143,7 @@ export class PixiDuelAnimator {
       if (!liveCard) return;
       this.maybePreloadCard(liveCard);
       entry.lastZone = liveCard.location.zone;
+      entry.card = liveCard;
       this.updateFlags(entry, { overlayAnimation: options?.overlayAnimation });
       try {
         if (options?.destruction && !shouldSkipAnimation()) {
@@ -1017,6 +1164,7 @@ export class PixiDuelAnimator {
     card: CardType,
     entry: CardMotionEntry,
     options?: CardMoveOptions,
+    initialPose?: CardPose3D,
   ): Promise<void> {
     const immediate = Boolean(options?.immediate);
     if (!card.location.is_overlay) {
@@ -1027,7 +1175,7 @@ export class PixiDuelAnimator {
         entry,
         { opacity: 0 },
         duelDuration(duelAnimation.move),
-        EASINGS.linear,
+        undefined,
         immediate,
       );
       return;
@@ -1040,7 +1188,7 @@ export class PixiDuelAnimator {
       return;
     }
 
-    const resting = this.computeRestingPose(card);
+    const resting = initialPose ?? this.computeRestingPose(card);
     const { zone, controller, is_overlay } = card.location;
 
     if (zone === MZONE || zone === SZONE) {
@@ -1086,7 +1234,7 @@ export class PixiDuelAnimator {
             entry,
             { opacity: 0 },
             duelDuration(duelAnimation.overlay.fade),
-            EASINGS.linear,
+            undefined,
             immediate,
           );
         }
@@ -1155,7 +1303,7 @@ export class PixiDuelAnimator {
           zIndex: resting.zIndex,
         },
         duelDuration(duelAnimation.move),
-        EASINGS.easeOutCubic,
+        undefined,
         immediate,
       );
       return;
@@ -1174,7 +1322,7 @@ export class PixiDuelAnimator {
           height: resting.height,
         },
         duelDuration(duelAnimation.move),
-        EASINGS.easeOutCubic,
+        undefined,
         immediate,
       );
       return;
@@ -1194,7 +1342,7 @@ export class PixiDuelAnimator {
           zIndex: resting.zIndex,
         },
         duelDuration(duelAnimation.move),
-        EASINGS.easeOutCubic,
+        undefined,
         immediate,
       );
       this.setPoseImmediate(entry, { subZ: 0 });
@@ -1206,7 +1354,7 @@ export class PixiDuelAnimator {
         entry,
         { height: 0, opacity: 0 },
         duelDuration(duelAnimation.tokenDisappear),
-        EASINGS.linear,
+        undefined,
         immediate,
       );
       this.setPoseImmediate(entry, { opacity: 1 });
@@ -1226,8 +1374,11 @@ export class PixiDuelAnimator {
       ygopro.CardPosition.FACEUP_ATTACK,
       ygopro.CardPosition.FACEUP_DEFENSE,
     ].includes(options.destruction!.position);
-    const backSrc = getCardBackUrl(card);
-    const imageUrl = faceup && card.code ? getCardImgUrl(card.code) : backSrc;
+    const imageUrl = faceup
+      ? card.code
+        ? getCardImgUrl(card.code)
+        : ""
+      : getCardBackUrl(card);
     const target =
       card.location.zone === GRAVE || card.location.zone === REMOVED
         ? outsidePoint(card.location)
@@ -1238,7 +1389,12 @@ export class PixiDuelAnimator {
       stage: DestructionVisualState["stage"],
       baseDuration: number,
     ): Promise<void> => {
-      if (controller.signal.aborted || shouldSkipAnimation()) {
+      if (
+        !this.isCurrent(entry) ||
+        !this.renderingAvailable ||
+        controller.signal.aborted ||
+        shouldSkipAnimation()
+      ) {
         return Promise.resolve();
       }
       const duration = Math.max(0, replayDuration(duelDuration(baseDuration)));
@@ -1251,6 +1407,7 @@ export class PixiDuelAnimator {
           progress: 0,
           source,
           imageUrl,
+          faceup,
           target,
           banished,
         };
@@ -1276,6 +1433,7 @@ export class PixiDuelAnimator {
 
     try {
       await runPhase("break", duelAnimation.destroy.break);
+      if (!this.isCurrent(entry)) return;
       if (target && !controller.signal.aborted && !shouldSkipAnimation()) {
         await Promise.all([
           this.runMove(card, entry, { ...options, destruction: undefined }),
@@ -1291,7 +1449,7 @@ export class PixiDuelAnimator {
     } finally {
       controller.signal.removeEventListener("abort", onAbort);
       entry.activeAborts.delete(controller);
-      if (this.destructions.delete(card.uuid)) {
+      if (this.isCurrent(entry) && this.destructions.delete(card.uuid)) {
         this.emitDestructionsChange();
       }
       this.updateFlags(entry, { hiddenByDestruction: false });
@@ -1312,107 +1470,97 @@ export class PixiDuelAnimator {
       eventbus.emit(Task.Confirm, { taskId: "", args: [uuid, options] });
     }
 
-    await this.enqueue(entry, async () => {
-      const liveCard = cardStore.byUuid(uuid);
-      if (!liveCard || options?.signal?.aborted) return;
-      this.maybePreloadCard(liveCard, true);
-      const restingPose = this.computeRestingPose(liveCard);
-      if (shouldSkipAnimation()) {
-        this.setPoseImmediate(entry, { ry: restingPose.ry });
-        return;
-      }
+    await this.enqueueEffect(
+      entry,
+      options?.signal,
+      async (controller, current) => {
+        const liveCard = cardStore.byUuid(uuid);
+        if (!liveCard) return;
+        this.maybePreloadCard(liveCard, true);
+        const resting = {
+          ...current,
+          ry: this.computeRestingPose(liveCard).ry,
+        };
+        if (shouldSkipAnimation() || !this.renderingAvailable) {
+          this.setPoseImmediate(entry, resting);
+          return;
+        }
 
-      const current = { ...entry.pose };
-      const resting: CardPose3D = {
-        ...current,
-        ry: restingPose.ry,
-      };
-      const controller = new AbortController();
-      if (!options?.signal) {
-        entry.activeAborts.add(controller);
-      }
-      const cancel = () => {
-        controller.abort();
-        this.finishTweenImmediately(entry);
-        this.setPoseImmediate(entry, resting);
-      };
-      options?.signal?.addEventListener("abort", cancel, { once: true });
-      if (options?.signal?.aborted) cancel();
-
-      const timing = forActivation
-        ? duelAnimation.reveal
-        : duelAnimation.confirm;
-      if (forActivation) {
-        entry.focusFlashStartedAt = defaultNow();
-        entry.focusFlashDuration = Math.max(
-          1,
-          replayDuration(
-            duelDuration(timing.enter) +
-              duelDuration(timing.hold) +
-              duelDuration(timing.leave),
-          ),
-        );
-        entry.pose.focusFlash = 0;
-      }
-      this.updateFlags(
-        entry,
-        forActivation ? { focusing: true } : { confirming: true },
-      );
-      const distance =
-        liveCard.location.zone === HAND ||
-        liveCard.location.zone === DECK ||
-        liveCard.location.zone === EXTRA
-          ? current.height * 0.45
-          : current.height * 0.12;
-
-      try {
-        this.setPoseImmediate(entry, { zIndex: 100 });
-        await this.tweenPose(
-          entry,
-          {
-            y:
-              current.y +
-              (matStore.isMe(liveCard.location.controller) ? -1 : 1) * distance,
-            z: current.z + 18,
-            ry: 0,
-          },
-          duelDuration(timing.enter),
-          EASINGS.easeOutCubic,
-        );
-        if (controller.signal.aborted) return;
-        await presentationDelay(
-          timing.hold,
-          controller.signal,
-          forActivation ? "animation" : "reading",
-        );
-        if (controller.signal.aborted) return;
-        options?.onReturnStart?.();
-        await this.tweenPose(
-          entry,
-          {
-            x: resting.x,
-            y: resting.y,
-            z: resting.z,
-            ry: resting.ry,
-            rz: resting.rz,
-            height: resting.height,
-            zIndex: 100,
-          },
-          duelDuration(timing.leave),
-          EASINGS.easeInOutCubic,
-        );
-      } finally {
-        options?.signal?.removeEventListener("abort", cancel);
-        entry.activeAborts.delete(controller);
-        entry.focusFlashDuration = 0;
-        entry.pose.focusFlash = 0;
-        this.setPoseImmediate(entry, resting);
+        const timing = forActivation
+          ? duelAnimation.reveal
+          : duelAnimation.confirm;
+        if (forActivation) {
+          entry.focusFlashStartedAt = defaultNow();
+          entry.focusFlashDuration = Math.max(
+            1,
+            replayDuration(
+              duelDuration(timing.enter) +
+                duelDuration(timing.hold) +
+                duelDuration(timing.leave),
+            ),
+          );
+          entry.pose.focusFlash = 0;
+        }
         this.updateFlags(
           entry,
-          forActivation ? { focusing: false } : { confirming: false },
+          forActivation ? { focusing: true } : { confirming: true },
         );
-      }
-    });
+        const distance =
+          liveCard.location.zone === HAND ||
+          liveCard.location.zone === DECK ||
+          liveCard.location.zone === EXTRA
+            ? current.height * 0.45
+            : current.height * 0.12;
+
+        try {
+          this.setPoseImmediate(entry, { zIndex: 100 });
+          await this.tweenPose(
+            entry,
+            {
+              y:
+                current.y +
+                (matStore.isMe(liveCard.location.controller) ? -1 : 1) *
+                  distance,
+              z: current.z + 18,
+              ry: 0,
+            },
+            duelDuration(timing.enter),
+            EASINGS.easeOutCubic,
+          );
+          if (controller.signal.aborted) return;
+          if (this.renderingAvailable)
+            await presentationDelay(
+              timing.hold,
+              controller.signal,
+              forActivation ? "animation" : "reading",
+            );
+          if (controller.signal.aborted) return;
+          options?.onReturnStart?.();
+          await this.tweenPose(
+            entry,
+            {
+              x: resting.x,
+              y: resting.y,
+              z: resting.z,
+              ry: resting.ry,
+              rz: resting.rz,
+              height: resting.height,
+              zIndex: 100,
+            },
+            duelDuration(timing.leave),
+            EASINGS.easeInOutCubic,
+          );
+        } finally {
+          entry.focusFlashDuration = 0;
+          entry.pose.focusFlash = 0;
+          this.setPoseImmediate(entry, resting);
+          this.updateFlags(
+            entry,
+            forActivation ? { focusing: false } : { confirming: false },
+          );
+        }
+      },
+    );
   }
 
   private async callCardFocus(
@@ -1422,7 +1570,7 @@ export class PixiDuelAnimator {
     if (!this.attached) return;
     const card = cardStore.byUuid(uuid);
     if (!card) return;
-    this.ensureEntry(card);
+    const entry = this.ensureEntry(card);
     eventbus.emit(Task.Focus, { taskId: "", args: [uuid, options] });
     this.maybePreloadCard(card, true);
     if (
@@ -1434,25 +1582,20 @@ export class PixiDuelAnimator {
       return;
     }
 
-    const entry = this.ensureEntry(card);
-    const controller = new AbortController();
-    if (!options?.signal) {
-      entry.activeAborts.add(controller);
-    }
-    const cancel = () => {
-      controller.abort();
-      this.finishTweenImmediately(entry);
-    };
-    options?.signal?.addEventListener("abort", cancel, { once: true });
-    if (options?.signal?.aborted) cancel();
-
-    try {
-      await this.enqueue(entry, async () => {
+    await this.enqueueEffect(
+      entry,
+      options?.signal,
+      async (controller, current) => {
         const liveCard = cardStore.byUuid(uuid);
-        if (!liveCard || controller.signal.aborted || shouldSkipAnimation()) {
+        if (
+          !liveCard ||
+          controller.signal.aborted ||
+          shouldSkipAnimation() ||
+          !this.renderingAvailable
+        ) {
           return;
         }
-        const current = { ...entry.pose };
+
         const outside =
           liveCard.location.zone === GRAVE ||
           liveCard.location.zone === REMOVED;
@@ -1517,7 +1660,8 @@ export class PixiDuelAnimator {
               EASINGS.linear,
             );
           } else {
-            await presentationDelay(timing.hold, controller.signal);
+            if (this.renderingAvailable)
+              await presentationDelay(timing.hold, controller.signal);
           }
           if (controller.signal.aborted) return;
 
@@ -1553,11 +1697,8 @@ export class PixiDuelAnimator {
           });
           this.updateFlags(entry, { focusing: false });
         }
-      });
-    } finally {
-      options?.signal?.removeEventListener("abort", cancel);
-      entry.activeAborts.delete(controller);
-    }
+      },
+    );
   }
 
   private async callCardShuffle(
@@ -1576,56 +1717,104 @@ export class PixiDuelAnimator {
     );
     eventbus.emit(Task.Shuffle, { taskId: "", args: [uuid, options] });
 
-    await this.enqueue(
-      entry,
-      async () => {
-        const liveCard = cardStore.byUuid(uuid);
-        if (!liveCard || options.signal?.aborted) return;
-        const setCard = options.setCard;
-        const target = setCard?.slots[setCard.index];
+    let covered = false;
+    const coverOnce = () => {
+      if (covered || options.signal?.aborted || !options.onCovered) return;
+      covered = true;
+      options.onCovered();
+    };
+    try {
+      await this.enqueueEffect(
+        entry,
+        options.signal,
+        async (controller, current) => {
+          const liveCard = cardStore.byUuid(uuid);
+          if (!liveCard) return;
+          const setCard = options.setCard;
+          const target = setCard?.slots[setCard.index];
 
-        if (shouldSkipAnimation()) {
-          if (target) this.setPoseImmediate(entry, target);
-          if (options.onCovered) {
-            options.onCovered();
-            this.setPoseImmediate(entry, this.computeRestingPose(liveCard));
+          if (shouldSkipAnimation() || !this.renderingAvailable) {
+            if (target) this.setPoseImmediate(entry, target);
+            if (options.onCovered) {
+              coverOnce();
+              this.setPoseImmediate(entry, this.computeRestingPose(liveCard));
+            }
+            return;
           }
-          return;
-        }
 
-        const current = { ...entry.pose };
-        let resting: CardPose3D = target ? { ...current, ...target } : current;
-        const controller = new AbortController();
-        if (!options.signal) {
-          entry.activeAborts.add(controller);
-        }
-        const cancel = () => {
-          controller.abort();
-          this.finishTweenImmediately(entry);
-          this.setPoseImmediate(entry, resting);
-        };
-        options.signal?.addEventListener("abort", cancel, { once: true });
-        entry.deckShuffling = isDeckShuffle;
-        this.updateFlags(entry, { shuffling: true });
+          let resting = target ? { ...current, ...target } : current;
+          entry.deckShuffling = isDeckShuffle;
+          this.updateFlags(entry, { shuffling: true });
 
-        try {
-          if (setCard) {
-            const path = setShufflePath(setCard, current);
-            const timing = duelAnimation.setShuffle;
-            this.setPoseImmediate(entry, {
-              ry: 180,
-              zIndex: 50 + setCard.index,
-            });
-            for (const leg of ["gather", "split", "cross", "square"] as const) {
+          try {
+            if (setCard) {
+              const path = setShufflePath(setCard, current);
+              const timing = duelAnimation.setShuffle;
+              this.setPoseImmediate(entry, {
+                ry: 180,
+                zIndex: 50 + setCard.index,
+              });
+              for (const leg of [
+                "gather",
+                "split",
+                "cross",
+                "square",
+              ] as const) {
+                if (controller.signal.aborted) return;
+                await this.tweenPose(
+                  entry,
+                  path[leg],
+                  duelDuration(timing[leg]),
+                  EASINGS.easeInOutSine,
+                );
+              }
+              if (!controller.signal.aborted) {
+                await this.tweenPose(
+                  entry,
+                  {
+                    x: resting.x,
+                    y: resting.y,
+                    z: resting.z,
+                    rz: resting.rz,
+                    ry: resting.ry,
+                    zIndex: resting.zIndex,
+                  },
+                  duelDuration(timing.spread),
+                  EASINGS.easeInOutSine,
+                );
+              }
+              return;
+            }
+
+            if (options.onCovered) {
+              const path = handShufflePath(current, liveCard.location.sequence);
+              const timing = duelAnimation.handShuffle;
+              current.ry = liveCard.code > 0 ? 0 : 180;
+              this.setPoseImmediate(entry, { ry: current.ry });
+              await this.tweenPose(
+                entry,
+                { ...path.gather, z: current.z },
+                duelDuration(timing.gather),
+                EASINGS.easeInOutSine,
+              );
+              if (controller.signal.aborted) return;
+              coverOnce();
+              if (controller.signal.aborted) return;
+              resting = { ...current, ...this.computeRestingPose(liveCard) };
+              await this.tweenPose(
+                entry,
+                path.split,
+                duelDuration(timing.split),
+                EASINGS.easeInOutSine,
+              );
               if (controller.signal.aborted) return;
               await this.tweenPose(
                 entry,
-                path[leg],
-                duelDuration(timing[leg]),
+                path.cross,
+                duelDuration(timing.cross),
                 EASINGS.easeInOutSine,
               );
-            }
-            if (!controller.signal.aborted) {
+              if (controller.signal.aborted) return;
               await this.tweenPose(
                 entry,
                 {
@@ -1634,79 +1823,37 @@ export class PixiDuelAnimator {
                   z: resting.z,
                   rz: resting.rz,
                   ry: resting.ry,
+                  height: resting.height,
+                  zIndex: resting.zIndex,
                 },
                 duelDuration(timing.spread),
                 EASINGS.easeInOutSine,
               );
+              return;
             }
-            return;
-          }
 
-          if (options.onCovered) {
-            const path = handShufflePath(current, liveCard.location.sequence);
-            const timing = duelAnimation.handShuffle;
-            current.ry = liveCard.code > 0 ? 0 : 180;
-            this.setPoseImmediate(entry, { ry: current.ry });
+            const size = options.deckSize;
+            if (!size) return;
+            const sequence = liveCard.location.sequence;
+            this.setPoseImmediate(entry, { ry: 180, deckCut: 0 });
             await this.tweenPose(
               entry,
-              path.gather,
-              duelDuration(timing.gather),
-              EASINGS.easeInOutSine,
+              { deckCut: 1 },
+              duelDuration(duelAnimation.deckShuffle),
+              (t) => deckShuffleProgress(t, sequence, size),
             );
-            if (controller.signal.aborted) return;
-            options.onCovered();
-            resting = { ...current, ...this.computeRestingPose(liveCard) };
-            await this.tweenPose(
-              entry,
-              path.split,
-              duelDuration(timing.split),
-              EASINGS.easeInOutSine,
-            );
-            if (controller.signal.aborted) return;
-            await this.tweenPose(
-              entry,
-              path.cross,
-              duelDuration(timing.cross),
-              EASINGS.easeInOutSine,
-            );
-            if (controller.signal.aborted) return;
-            await this.tweenPose(
-              entry,
-              {
-                x: resting.x,
-                y: resting.y,
-                z: resting.z,
-                rz: resting.rz,
-                ry: resting.ry,
-                height: resting.height,
-                zIndex: resting.zIndex,
-              },
-              duelDuration(timing.spread),
-              EASINGS.easeInOutSine,
-            );
-            return;
+          } finally {
+            entry.deckShuffling = false;
+            this.setPoseImmediate(entry, { ...resting, deckCut: 0 });
+            this.updateFlags(entry, { shuffling: false });
           }
-
-          const size = options.deckSize;
-          if (!size) return;
-          const sequence = liveCard.location.sequence;
-          this.setPoseImmediate(entry, { ry: 180, deckCut: 0 });
-          await this.tweenPose(
-            entry,
-            { deckCut: 1 },
-            duelDuration(duelAnimation.deckShuffle),
-            (t) => deckShuffleProgress(t, sequence, size),
-          );
-        } finally {
-          options.signal?.removeEventListener("abort", cancel);
-          entry.activeAborts.delete(controller);
-          entry.deckShuffling = false;
-          this.setPoseImmediate(entry, { ...resting, deckCut: 0 });
-          this.updateFlags(entry, { shuffling: false });
-        }
-      },
-      !isDeckShuffle,
-    );
+        },
+        !isDeckShuffle,
+      );
+    } finally {
+      // 舞台关闭或条目被替换也要让未取消的连接完成换码。
+      coverOnce();
+    }
   }
 
   private callSetCardShuffle(
@@ -1730,35 +1877,24 @@ export class PixiDuelAnimator {
     if (!this.attached || options.signal?.aborted) return;
     const card = cardStore.byUuid(uuid);
     if (!card) return;
-    this.ensureEntry(card);
+    const entry = this.ensureEntry(card);
     eventbus.emit(Task.Attack, { taskId: "", args: [uuid, options] });
-    if (shouldSkipAnimation()) {
+    if (shouldSkipAnimation() || !this.renderingAvailable) {
       options.onImpact?.();
       return;
     }
 
-    const entry = this.ensureEntry(card);
-    const controller = new AbortController();
-    if (!options?.signal) {
-      entry.activeAborts.add(controller);
-    }
-    const cancel = () => {
-      controller.abort();
-      this.finishTweenImmediately(entry);
-    };
-    options.signal?.addEventListener("abort", cancel, { once: true });
-    if (options.signal?.aborted) cancel();
-
-    try {
-      await this.enqueue(entry, async () => {
+    await this.enqueueEffect(
+      entry,
+      options?.signal,
+      async (controller, current) => {
         const liveCard = cardStore.byUuid(uuid);
         if (!liveCard || controller.signal.aborted) return;
-        if (shouldSkipAnimation()) {
+        if (shouldSkipAnimation() || !this.renderingAvailable) {
           options.onImpact?.();
           return;
         }
 
-        const current = { ...entry.pose };
         const target = options.directAttack
           ? directAttackPoint(liveCard.location.controller)
           : fieldPoint(options.target);
@@ -1811,7 +1947,8 @@ export class PixiDuelAnimator {
 
           // 撞击瞬间释放战斗伤害等待，与原版完全同步。
           options.onImpact?.();
-          await presentationDelay(timing.hold, controller.signal);
+          if (this.renderingAvailable)
+            await presentationDelay(timing.hold, controller.signal);
           if (controller.signal.aborted) return;
 
           await this.tweenPose(
@@ -1830,11 +1967,8 @@ export class PixiDuelAnimator {
           this.setPoseImmediate(entry, current);
           this.updateFlags(entry, { attacking: false });
         }
-      });
-    } finally {
-      options.signal?.removeEventListener("abort", cancel);
-      entry.activeAborts.delete(controller);
-    }
+      },
+    );
   }
 
   private async callCardHit(
@@ -1849,13 +1983,14 @@ export class PixiDuelAnimator {
     eventbus.emit(Task.Hit, { taskId: "", args: [uuid, options] });
     const controller = new AbortController();
     entry.activeAborts.add(controller);
+    const cancel = () => controller.abort();
     const resetHit = () => {
-      controller.abort();
       this.finishHitTweenImmediately(entry);
       this.setPoseImmediate(entry, { hitX: 0, hitY: 0 });
     };
-    options.signal?.addEventListener("abort", resetHit, { once: true });
-    if (options.signal?.aborted) resetHit();
+    controller.signal.addEventListener("abort", resetHit, { once: true });
+    options.signal?.addEventListener("abort", cancel, { once: true });
+    if (options.signal?.aborted) cancel();
 
     try {
       await this.enqueue(
@@ -1893,7 +2028,8 @@ export class PixiDuelAnimator {
         false,
       );
     } finally {
-      options.signal?.removeEventListener("abort", resetHit);
+      controller.signal.removeEventListener("abort", resetHit);
+      options.signal?.removeEventListener("abort", cancel);
       entry.activeAborts.delete(controller);
     }
   }
@@ -1901,45 +2037,38 @@ export class PixiDuelAnimator {
   // >>> DOM 锚点零重渲染直写 >>>
 
   private syncAllDomAnchors(): void {
-    for (const [uuid, element] of this.domAnchors) {
+    for (const uuid of this.domAnchors.keys()) {
       const entry = this.entries.get(uuid);
-      if (entry) {
-        this.applyPoseToDomElement(
-          element,
-          entry.pose,
-          entry.lastSequence,
-          this.isHandCardLifted(uuid),
-        );
-      }
+      if (entry) this.applyDomAnchorTransform(uuid, entry);
     }
   }
 
   private applyDomAnchorTransform(uuid: string, entry: CardMotionEntry): void {
     const element = this.domAnchors.get(uuid);
-    if (!element) return;
+    if (!element || this.entries.get(uuid) !== entry) return;
     this.applyPoseToDomElement(
       element,
+      entry.card,
       entry.pose,
-      entry.lastSequence,
       this.isHandCardLifted(uuid),
     );
   }
 
   private applyPoseToDomElement(
     element: HTMLElement,
+    card: CardType,
     pose: CardPose3D,
-    sequence: number,
-    liftedHand = false,
+    liftedHand: boolean,
   ): void {
-    const baseQuad = projectCardPose(pose, this.viewport, sequence, 0.96);
-    const visualQuad = liftedHand
-      ? projectCardPose(
-          computeHoveredHandVisualPose(pose),
-          this.viewport,
-          sequence,
-          0.96,
-        )
-      : baseQuad;
+    const { sequence } = card.location;
+    const visualPose = this.getVisualPose(card, pose, liftedHand);
+    const visualQuad = projectCardPose(
+      visualPose,
+      this.viewport,
+      sequence,
+      0.96,
+      0,
+    );
     const scale = Math.max(0, pose.height / MAT_METRICS.DECK_CARD_HEIGHT);
     const cutX = pose.deckCut
       ? deckShuffleX(pose.deckCut, sequence, pose.y, pose.height)
@@ -1976,8 +2105,8 @@ export class PixiDuelAnimator {
     );
 
     element.dataset.cardHovered = liftedHand ? "true" : "false";
-    element.dataset.cardFacing = baseQuad.facingFront ? "front" : "back";
-    element.dataset.cardRy = String(pose.ry);
+    element.dataset.cardFacing = visualQuad.facingFront ? "front" : "back";
+    element.dataset.cardRy = String(visualPose.ry);
     element.dataset.cardDepth = String(
       pose.z + Math.min(pose.subZ, 100 - pose.subZ) * 4,
     );

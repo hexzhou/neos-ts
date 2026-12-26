@@ -1,6 +1,6 @@
 import { LeftOutlined } from "@ant-design/icons";
 import classnames from "classnames";
-import React, { useEffect } from "react";
+import React, { useEffect, useLayoutEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { proxy, useSnapshot } from "valtio";
 
@@ -65,31 +65,70 @@ function findLiveCard(
   return undefined;
 }
 
+/** 即使打开动画尚未结束就关闭，也等抽屉完成离场后再卸载内容；从未打开过时跳过挂载。 */
+export function useInspectionDrawer(isOpen: boolean) {
+  const [everOpened, setEverOpened] = useState(isOpen);
+  const [visible, setVisible] = useState(isOpen);
+  useLayoutEffect(() => {
+    if (isOpen) {
+      setEverOpened(true);
+      setVisible(true);
+    }
+  }, [isOpen]);
+  return {
+    everOpened: isOpen || everOpened,
+    mountedOrVisible: isOpen || visible,
+    afterOpenChange: setVisible,
+  };
+}
+
+const emptyCards = proxy({ inner: [] as CardType[] });
+const emptyMatState = proxy({
+  hint: {} as (typeof matStore)["hint"],
+  selfType: 0,
+});
+
 export const CardModal = () => {
   const { isOpen } = useSnapshot(store);
-  // 抽屉关闭时提前短路，避免对局中每次牌面变化都订阅 cardStore / matStore 并遍历全部卡片。
-  if (!isOpen) return null;
-  return <CardModalContent />;
+  const { everOpened, mountedOrVisible, afterOpenChange } =
+    useInspectionDrawer(isOpen);
+  if (!everOpened) return null;
+  return (
+    <CardModalShell
+      isOpen={isOpen}
+      mountedOrVisible={mountedOrVisible}
+      afterOpenChange={afterOpenChange}
+    />
+  );
 };
 
-const CardModalContent = () => {
+const CardModalShell: React.FC<{
+  isOpen: boolean;
+  mountedOrVisible: boolean;
+  afterOpenChange: (open: boolean) => void;
+}> = ({ isOpen, mountedOrVisible, afterOpenChange }) => {
   const { t: i18n } = useTranslation("CardDetails");
   const snap = useSnapshot(store);
   const { active: selectingOnField } = useSnapshot(fieldInteraction);
-  const cards = useSnapshot(cardStore);
   const { cardUuid } = snap;
-  const liveCard = findLiveCard(cards.inner as readonly CardType[], cardUuid);
-  const duelState = useSnapshot(matStore);
-  const graveBlocked = isGraveInspectionBlocked(liveCard?.location, duelState);
-  const cardLeftBoard = cardUuid !== null && !liveCard;
+  // 完全关闭后取消对全场卡片与对局状态的高频订阅，避免回放跳帧与常规协议流触发后台重渲染。
+  const cards = useSnapshot(mountedOrVisible ? cardStore : emptyCards);
+  const liveCard = mountedOrVisible
+    ? findLiveCard(cards.inner as readonly CardType[], cardUuid)
+    : undefined;
+  const duelState = useSnapshot(
+    mountedOrVisible ? matStore : (emptyMatState as unknown as typeof matStore),
+  );
+  const graveBlocked = mountedOrVisible
+    ? isGraveInspectionBlocked(liveCard?.location, duelState)
+    : false;
+  const cardLeftBoard = mountedOrVisible && cardUuid !== null && !liveCard;
   useEffect(() => {
     if (graveBlocked || cardLeftBoard) store.isOpen = false;
   }, [graveBlocked, cardLeftBoard]);
   const summonIncomplete =
     liveCard && hasIncompleteSummon(liveCard as CardType);
 
-  const { isOpen } = snap;
-  const open = isOpen && !graveBlocked && !cardLeftBoard;
   // 优先读取对局中的实时数据，使已打开的详情同步显示改名、属性和指示物。
   const meta = liveCard?.meta ?? snap.meta;
   const text = meta.text;
@@ -110,7 +149,8 @@ const CardModalContent = () => {
     <Drawer
       // 查看卡片时保留选卡按钮的焦点，便于继续用键盘选择。
       autoFocus={false}
-      open={open}
+      open={isOpen}
+      afterOpenChange={afterOpenChange}
       placement="left"
       onClose={() => (store.isOpen = false)}
       drawerRender={(node) => (
@@ -127,73 +167,78 @@ const CardModalContent = () => {
       })}
       mask={false}
       title={
-        <span
-          className={styles.cardName}
-          data-testid="duel-card-name"
-          data-renamed={renamed}
-          title={renamed ? `原卡名：${text.name ?? "?"}` : undefined}
-        >
-          {quoteCardName(text.name)}
-          {renamed && <small className={styles.renamedName}>({name})</small>}
-        </span>
+        mountedOrVisible &&
+        !graveBlocked && (
+          <span
+            className={styles.cardName}
+            data-testid="duel-card-name"
+            data-renamed={renamed}
+            title={renamed ? `原卡名：${text.name ?? "?"}` : undefined}
+          >
+            {quoteCardName(text.name)}
+            {renamed && <small className={styles.renamedName}>({name})</small>}
+          </span>
+        )
       }
       closeIcon={<LeftOutlined />}
       width="auto"
     >
-      <div
-        className={styles.container}
-        data-testid="duel-card-detail"
-        data-card-code={meta?.id}
-        data-card-alias={meta.data.alias ?? 0}
-      >
-        <div className={styles.summary}>
-          <YgoCard code={meta?.id} width="100%" style={{ borderRadius: 4 }} />
-          <div className={styles.info}>
-            {!!((meta.data.type ?? 0) & 1) && (
-              <AtkLine
-                atk={atk}
-                def={types.includes(TYPE_LINK) ? undefined : def}
-              />
+      {mountedOrVisible && !graveBlocked && (
+        <div
+          className={styles.container}
+          data-testid="duel-card-detail"
+          data-card-code={meta?.id}
+          data-card-alias={meta.data.alias ?? 0}
+        >
+          <div className={styles.summary}>
+            <YgoCard code={meta?.id} width="100%" style={{ borderRadius: 4 }} />
+            <div className={styles.info}>
+              {!!((meta.data.type ?? 0) & 1) && (
+                <AtkLine
+                  atk={atk}
+                  def={types.includes(TYPE_LINK) ? undefined : def}
+                />
+              )}
+              <CounterLine counters={counters} />
+              <AttLine types={types} race={race} attribute={attribute} />
+              {/* TODO: 展示星级/LINK数 */}
+            </div>
+          </div>
+          <Divider style={{ margin: "10px 0" }} />
+          <div className={styles.effects}>
+            {liveCard && <CardHints card={liveCard as CardType} />}
+            {summonIncomplete && (
+              <p
+                className={styles.summonIncomplete}
+                data-testid="card-summon-incomplete"
+              >
+                未正规登场
+              </p>
             )}
-            <CounterLine counters={counters} />
-            <AttLine types={types} race={race} attribute={attribute} />
-            {/* TODO: 展示星级/LINK数 */}
+            {desc.length > 1 && (
+              <p className={styles.effectHeading}>
+                {i18n("PendulumScale")}：← {meta.data.lscale ?? 0} -{" "}
+                {meta.data.rscale ?? 0} →
+              </p>
+            )}
+            {desc.map((effect, index) =>
+              effect ? (
+                <React.Fragment key={index}>
+                  {index > 0 && desc[0] && (
+                    <Divider style={{ margin: "10px 0" }} />
+                  )}
+                  {desc.length > 1 && (
+                    <p className={styles.effectHeading}>
+                      {i18n(index ? "MonsterEffect" : "PendulumEffect")}
+                    </p>
+                  )}
+                  <Desc desc={effect} />
+                </React.Fragment>
+              ) : null,
+            )}
           </div>
         </div>
-        <Divider style={{ margin: "10px 0" }} />
-        <div className={styles.effects}>
-          {liveCard && <CardHints card={liveCard as CardType} />}
-          {summonIncomplete && (
-            <p
-              className={styles.summonIncomplete}
-              data-testid="card-summon-incomplete"
-            >
-              未正规登场
-            </p>
-          )}
-          {desc.length > 1 && (
-            <p className={styles.effectHeading}>
-              {i18n("PendulumScale")}：← {meta.data.lscale ?? 0} -{" "}
-              {meta.data.rscale ?? 0} →
-            </p>
-          )}
-          {desc.map((effect, index) =>
-            effect ? (
-              <React.Fragment key={index}>
-                {index > 0 && desc[0] && (
-                  <Divider style={{ margin: "10px 0" }} />
-                )}
-                {desc.length > 1 && (
-                  <p className={styles.effectHeading}>
-                    {i18n(index ? "MonsterEffect" : "PendulumEffect")}
-                  </p>
-                )}
-                <Desc desc={effect} />
-              </React.Fragment>
-            ) : null,
-          )}
-        </div>
-      </div>
+      )}
     </Drawer>
   );
 };

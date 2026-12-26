@@ -84,6 +84,7 @@ export const DeckDatabase: React.FC = () => {
     emptySearchConditions,
   );
   const [searchCardResult, setSearchCardResult] = useState<CardMeta[]>([]);
+  const [pendingSearch, setPendingSearch] = useState(false);
 
   const defaultSort = (a: CardMeta, b: CardMeta) => a.id - b.id;
   const sortRef = useRef<(a: CardMeta, b: CardMeta) => number>(defaultSort);
@@ -97,7 +98,7 @@ export const DeckDatabase: React.FC = () => {
 
   const setSortRef = (sort: (a: CardMeta, b: CardMeta) => number) => {
     sortRef.current = sort;
-    setSearchCardResult([...searchCardResult.sort(sortRef.current)]);
+    setSearchCardResult((cards) => [...cards].sort(sort));
     setSortEdited(true);
   };
 
@@ -127,27 +128,40 @@ export const DeckDatabase: React.FC = () => {
     ] as const
   ).map(([label, onClick], key) => ({ key, label, onClick }));
 
-  const handleSearch = (conditions: FtsConditions = searchConditions) => {
+  const handleSearch = (
+    conditions: FtsConditions = searchConditions,
+    scopeNamesOnly = namesOnly,
+  ) => {
     if (showMdproDecks) {
       void mdproDeckStore.search(searchWord);
     } else {
       const seq = ++searchSeqRef.current;
-      void searchCardAsync({ query: searchWord, conditions, namesOnly }).then(
+      setPendingSearch(true);
+      void searchCardAsync({
+        query: searchWord,
+        conditions,
+        namesOnly: scopeNamesOnly,
+      }).then(
         (cards) => {
           if (seq !== searchSeqRef.current) return;
           const result = cards
             .filter((card) => !isToken(card.data.type ?? 0))
             .sort(sortRef.current); // 衍生物不显示
           setSearchCardResult(() => result);
+          setPendingSearch(false);
+        },
+        () => {
+          if (seq !== searchSeqRef.current) return;
+          setSearchCardResult([]);
+          setPendingSearch(false);
         },
       );
     }
   };
 
   useEffect(() => {
-    // 搜索范围变化后立即更新已经显示的结果。
     handleSearch();
-  }, [namesOnly]);
+  }, []);
 
   const [_, dropRef] = useDrop({
     accept: ["Card"], // 指明该区域允许接收的拖放物。可以是单个，也可以是数组
@@ -253,7 +267,10 @@ export const DeckDatabase: React.FC = () => {
             className={styles["search-name-only"]}
             data-testid="deck-search-name-only"
             checked={namesOnly}
-            onChange={(event) => setNamesOnly(event.target.checked)}
+            onChange={(event) => {
+              setNamesOnly(event.target.checked);
+              handleSearch(searchConditions, event.target.checked);
+            }}
           >
             {t("SearchNameOnly")}
           </Checkbox>
@@ -333,12 +350,30 @@ export const DeckDatabase: React.FC = () => {
         {showMdproDecks ? (
           <DeckResults />
         ) : (
-          <CardResults
-            results={searchCardResult}
-            scrollToTop={scrollToTop}
-            getScrollElement={getScrollElement}
-            scrollVersion={scrollVersion}
-          />
+          <div
+            style={{ display: "contents" }}
+            ref={(node) => {
+              // 保留虚拟列表和已有拖拽源，等待最新一轮结果时禁止从旧卡片发起交互。
+              if (node) node.inert = pendingSearch;
+            }}
+            onMouseUpCapture={(event) => {
+              if (pendingSearch && (event.button === 1 || event.button === 2))
+                event.stopPropagation();
+            }}
+            onDragStartCapture={(event) => {
+              if (pendingSearch) {
+                event.preventDefault();
+                event.stopPropagation();
+              }
+            }}
+          >
+            <CardResults
+              results={searchCardResult}
+              scrollToTop={scrollToTop}
+              getScrollElement={getScrollElement}
+              scrollVersion={scrollVersion}
+            />
+          </div>
         )}
       </ScrollableArea>
     </div>

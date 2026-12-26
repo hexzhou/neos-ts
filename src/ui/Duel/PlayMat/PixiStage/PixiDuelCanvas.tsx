@@ -79,6 +79,7 @@ export const PixiDuelCanvas: React.FC<PixiDuelCanvasProps> = ({
 
     void renderer.init(initial.width, initial.height).catch((error) => {
       if (disposed) return;
+      animator.setRenderingAvailable(false);
       console.warn("PixiJS 决斗舞台初始化失败，自动降级为 DOM 模式", error);
       renderer.destroy();
       rendererRef.current = null;

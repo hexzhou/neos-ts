@@ -453,14 +453,23 @@ export class ReplayPlayback {
                 index,
                 this.timelineMessages[index],
               );
-              // 重建跳过演出，定期交还事件循环，长录像仍能响应退出操作。
-              if (index % 200 === 0) await this.delay(0);
+              // 重建跳过演出，每 20 条增量消息交还一次事件循环，保持长录像与 64 帧跳帧零 >50ms 长任务。
+              if (
+                index < request.index &&
+                (index - startIndex + 1) % 20 === 0
+              ) {
+                await this.delay(0);
+              }
               if (this.session !== session || session.closed) return;
               const inspect = request.inspection?.records.has(index);
               if (index === request.index || inspect) {
                 if (index === request.index) {
                   await session.checkpoints?.afterSeekReconcile?.(inPlace);
                   if (this.session !== session || session.closed) return;
+                  if (request.index - startIndex >= 8) {
+                    await this.delay(0);
+                    if (this.session !== session || session.closed) return;
+                  }
                 }
                 // Each observation needs a fresh render token, including consecutive records.
                 if (inspect) this.state.revision++;

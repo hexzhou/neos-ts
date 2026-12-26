@@ -5,6 +5,7 @@ import { Container } from "@/container";
 import { AudioActionType, changeScene, playEffect } from "@/infra/audio";
 import { isRebuilding } from "@/infra/replayPresentation";
 
+import { captureRequest } from "./request";
 import { fetchEsHintMeta } from "./util";
 
 export default async (
@@ -40,7 +41,9 @@ export default async (
     changeScene(AudioActionType.BGM_DISADVANTAGE);
   }
   if (isRebuilding() || !amount) return;
+  const current = captureRequest(container);
   const { displayLifeChange } = await import("@/ui/Duel/PlayMat/LifeChange");
+  if (!current() || container.conn.cancelled || isRebuilding()) return;
   await displayLifeChange(
     context.matStore.isMe(msgUpdateHp.player),
     amount,

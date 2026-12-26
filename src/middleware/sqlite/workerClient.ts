@@ -18,9 +18,13 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
 type WorkerRequestPayload = DistributiveOmit<CardDbWorkerRequest, "id">;
 
 interface PendingRequest {
+  type: WorkerRequestPayload["type"];
   resolve: (response: CardDbWorkerResponse) => void;
   reject: (error: Error) => void;
 }
+
+/** 通信中断不代表卡库损坏，资源缓存应保留已下载的数据。 */
+export class CardDbWorkerError extends ValidationDeferredError {}
 
 /**
  * 常驻卡库 Worker 通信客户端。
@@ -33,6 +37,7 @@ class CardDbWorkerClient {
   private readonly pending = new Map<number, PendingRequest>();
   private readonly progressListeners = new Set<(value: number) => void>();
   private failed = false;
+  onDispose?: () => void;
 
   isAvailable(): boolean {
     return !this.failed && typeof globalThis.Worker === "function";
@@ -48,6 +53,7 @@ class CardDbWorkerClient {
 
   private ensureWorker(): Worker {
     if (this.worker) return this.worker;
+    if (this.failed) throw new CardDbWorkerError("卡库线程不可用");
     const NativeWorker = globalThis.Worker;
     let createdBlobUrl: string | undefined;
     // 局部命名为 Worker 以触发 Vite 原生 workerImportMetaUrlPlugin 静态识别，
@@ -76,9 +82,8 @@ class CardDbWorkerClient {
         { type: "module" },
       );
     } catch (error) {
-      this.failed = true;
       if (createdBlobUrl) URL.revokeObjectURL(createdBlobUrl);
-      throw error;
+      throw this.fail(error);
     }
 
     this.worker = worker;
@@ -86,17 +91,33 @@ class CardDbWorkerClient {
 
     worker.onmessage = (event: MessageEvent<CardDbWorkerResponse>) => {
       const response = event.data;
+      if (!response || typeof response !== "object") {
+        this.fail("卡库线程返回的消息无效");
+        return;
+      }
       if ("type" in response && response.type === "SQL_PROGRESS") {
         for (const listener of this.progressListeners) {
           listener(response.value);
         }
         return;
       }
-      if (!("id" in response)) return;
+      if (!("id" in response) || typeof response.ok !== "boolean") {
+        this.fail("卡库线程返回的消息无效");
+        return;
+      }
       const entry = this.pending.get(response.id);
       if (!entry) return;
       this.pending.delete(response.id);
       if (!response.ok) {
+        // 这些请求不解析用户下载的卡库，失败表示线程自身无法就绪。
+        if (
+          entry.type === "RESET_SQL_ERROR" ||
+          entry.type === "READ_META" ||
+          entry.type === "LOAD_CACHED"
+        ) {
+          entry.reject(this.fail(response.error));
+          return;
+        }
         entry.reject(
           response.deferred
             ? new ValidationDeferredError(response.error)
@@ -108,19 +129,24 @@ class CardDbWorkerClient {
     };
 
     worker.onerror = (event) => {
-      const error = new Error(event.message || "卡库后台 Worker 异常");
-      this.rejectAll(error);
-      this.dispose();
+      this.fail(event.message || "卡库后台 Worker 异常");
+    };
+    worker.onmessageerror = () => {
+      this.fail("无法读取卡库线程消息");
     };
 
     return worker;
   }
 
-  private rejectAll(error: Error) {
+  private fail(reason: unknown) {
+    const error = new CardDbWorkerError(String(reason));
+    this.failed = true;
+    this.dispose();
     for (const entry of this.pending.values()) {
       entry.reject(error);
     }
     this.pending.clear();
+    return error;
   }
 
   private send<T extends CardDbWorkerResponse>(
@@ -132,13 +158,18 @@ class CardDbWorkerClient {
     const message = { ...payload, id } as CardDbWorkerRequest;
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, {
+        type: payload.type,
         resolve: resolve as (response: CardDbWorkerResponse) => void,
         reject,
       });
-      if (transfer && transfer.length > 0) {
-        worker.postMessage(message, transfer);
-      } else {
-        worker.postMessage(message);
+      try {
+        if (transfer && transfer.length > 0) {
+          worker.postMessage(message, transfer);
+        } else {
+          worker.postMessage(message);
+        }
+      } catch (error) {
+        this.fail(error);
       }
     });
   }
@@ -154,7 +185,15 @@ class CardDbWorkerClient {
   }
 
   async resetSqlError(): Promise<void> {
-    await this.send({ type: "RESET_SQL_ERROR" });
+    // 首次模块加载被拦截时，部分浏览器可能既不回包也不触发错误事件。
+    const timer = this.worker
+      ? undefined
+      : setTimeout(() => this.fail("卡库线程启动超时"), 10000);
+    try {
+      await this.send({ type: "RESET_SQL_ERROR" });
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async releaseSql(): Promise<void> {
@@ -229,10 +268,12 @@ class CardDbWorkerClient {
     return res.results;
   }
 
-  dispose() {
+  private dispose() {
+    this.onDispose?.();
     if (this.worker) {
       this.worker.onmessage = null;
       this.worker.onerror = null;
+      this.worker.onmessageerror = null;
       this.worker.terminate();
       this.worker = undefined;
     }

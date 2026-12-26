@@ -1,7 +1,7 @@
 // 触屏设备原生惯性滚动容器样式：保留系统级动量滚动与细微浅蓝滚动条，并覆盖 overlayscrollbars.css 的 overflow: hidden !important。
 .native {
   -webkit-overflow-scrolling: touch;
-  overscroll-behavior: contain;
+  overscroll-behavior: auto;
   scrollbar-width: thin;
   scrollbar-color: #86b3d470 transparent;
 

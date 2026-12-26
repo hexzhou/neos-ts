@@ -5,6 +5,8 @@ import { liveProgress } from "@/infra/diagnostics";
 import { isRebuilding } from "@/infra/replayPresentation";
 import { replayStore } from "@/stores";
 
+import { captureRequest } from "./request";
+
 export default async (
   container: Container,
   newPhase: ygopro.StocGameMessage.MsgNewPhase,
@@ -23,9 +25,11 @@ export default async (
   });
   // 横幅只控制展示节奏，是否等待玩家发动由 selectChain 单独决定。
   if (!isRebuilding() && (replayStore.isReplay || !container.conn.isClosed())) {
+    const current = captureRequest(container);
     const { displayPhaseBanner } = await import(
       "@/ui/Duel/PlayMat/PhaseBanner"
     );
+    if (!current() || container.conn.cancelled || isRebuilding()) return;
     await displayPhaseBanner(newPhase.phase_type);
   }
 };

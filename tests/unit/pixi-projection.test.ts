@@ -15,6 +15,7 @@ import {
 } from "../../src/ui/Duel/PlayMat/PixiStage/atlasAllocator.ts";
 import {
   type AnchorBucketCardLike,
+  cardDrawOrder,
   computeBoardZoneGeometries,
   computeEffectiveCardZ,
   computeHitSurfaceCompensation,
@@ -68,7 +69,7 @@ test("同源 3D 透视投影公式与 d = 1500*s、k = d/(d-Z) 严格一致", ()
   });
   const quad = projectCardPose(pose, viewport);
   const effectiveZ = computeEffectiveCardZ(200, 0);
-  const expectedK = 1500 / (1500 - effectiveZ);
+  const expectedK = 1500 / (1500 - effectiveZ - 0.5);
   const expectedH = 120 * s * expectedK;
   const expectedW = expectedH * MAT_METRICS.CARD_RATIO;
 
@@ -134,6 +135,85 @@ test("同源 3D 透视投影公式与 d = 1500*s、k = d/(d-Z) 严格一致", ()
   assert.equal(myMzone2.y, -opMzone2.y);
 });
 
+test("手牌收拢 118 毫秒时偏轴卡已换背，二维缩放不改变卡边的局部深度", () => {
+  const vp = { width: 1280, height: 720, scale: 1 };
+  const ry = 90 * (1 - Math.cos((Math.PI * 118) / 240));
+  const pose = createCardPose3D({ x: 102, y: 390, z: 10, height: 130, ry });
+  const quad = projectCardPose(pose, vp, 5, 0.96);
+  assert.ok(quad.cosRy > 0);
+  assert.equal(quad.facingFront, false);
+  const u = 120 * 0.48 * MAT_METRICS.CARD_RATIO;
+  const expected = projectPlanePoint(
+    pose.x + (130 / 120) * u * quad.cosRy,
+    pose.y - 130 * 0.48,
+    10.1 - u * Math.sin((ry * Math.PI) / 180),
+    vp,
+  );
+  assert.ok(Math.abs(quad.tl.x - expected.u) < 1e-8);
+  assert.ok(Math.abs(quad.tl.y - expected.v) < 1e-8);
+  assert.ok(quad.tr.x > quad.tl.x);
+  for (const angle of [89.99, 90, 90.01]) {
+    assert.equal(
+      projectCardPose({ ...pose, ry: angle }, vp).facingFront,
+      false,
+    );
+    assert.equal(
+      projectCardPose({ ...pose, ry: angle, x: -102 }, vp).facingFront,
+      true,
+    );
+  }
+  const front = projectCardPose({ ...pose, x: -102, ry: 90 }, vp);
+  assert.ok(Math.abs(front.center.worldX - (-102 + (0.5 * 130) / 120)) < 1e-8);
+  assert.equal(projectCardPose({ ...pose, height: 0 }, vp).facingFront, true);
+});
+
+test("六张手牌收拢 160 毫秒按交叠中心的卡面深度排序，盖卡按两叠真实高度排序", () => {
+  const vp = { width: 1280, height: 720, scale: 1 };
+  const order = (pose: ReturnType<typeof createCardPose3D>, zone: number) =>
+    cardDrawOrder(pose, projectCardPose(pose, vp), zone, true, false);
+  const hand = [1, 2, 3, 4].map((sequence) =>
+    computeStaticCardPose(
+      {
+        code: 1,
+        location: {
+          controller: 0,
+          zone: DUEL_CARD_ZONE.HAND,
+          sequence,
+          position: 0,
+        },
+      },
+      {
+        isMe: () => true,
+        handCount: 6,
+        isCoarsePointer: false,
+        deckReserved: false,
+      },
+    ),
+  );
+  const depths = hand.map(
+    (pose) =>
+      order(
+        { ...pose, x: pose.x / 4, rz: pose.rz / 4, ry: 135 },
+        DUEL_CARD_ZONE.HAND,
+      ) - 50000,
+  );
+  assert.deepEqual(
+    depths.map((d) => Number(d.toFixed(1))),
+    [33.6, 16.3, -1.1, -18.4],
+  );
+  assert.ok(
+    order(hand[0], DUEL_CARD_ZONE.HAND) < order(hand[3], DUEL_CARD_ZONE.HAND),
+  );
+  for (const [first, second] of [
+    [88.5, 71.5],
+    [102.5, 57.5],
+  ]) {
+    const set = (z: number, zIndex: number) =>
+      order(createCardPose3D({ z, zIndex, ry: 180 }), DUEL_CARD_ZONE.SZONE);
+    assert.ok(set(first, 50) > set(second, 51));
+  }
+});
+
 test("computeStaticCardPose 对齐场上、守备、场地魔法、手牌与卡组姿态", () => {
   const ctx = {
     isMe: (c: number) => c === 0,
@@ -175,6 +255,25 @@ test("computeStaticCardPose 对齐场上、守备、场地魔法、手牌与卡�
   assert.equal(myDefMonster.rz, -90);
   assert.equal(myDefMonster.ry, 180);
   assert.equal(myDefMonster.height, MAT_METRICS.BLOCK_WIDTH);
+
+  assert.equal(DUEL_CARD_POSITION.DEFENSE, 7);
+  for (const controller of [0, 1]) {
+    const defense = computeStaticCardPose(
+      {
+        code: 1,
+        location: {
+          controller,
+          zone: DUEL_CARD_ZONE.SZONE,
+          sequence: 2,
+          position: 7,
+        },
+      },
+      ctx,
+    );
+    assert.equal(defense.rz, controller === 0 ? -90 : 90);
+    assert.equal(defense.height, 120);
+    assert.equal(defense.ry, 0);
+  }
 
   const deckCard = computeStaticCardPose(
     {

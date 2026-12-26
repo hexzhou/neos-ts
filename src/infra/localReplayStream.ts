@@ -1,6 +1,7 @@
 import { subscribe } from "valtio";
 
 import { fetchCard } from "@/api/cards";
+import { hintZones } from "@/api/duelHints";
 import { ygopro } from "@/api/ocgcore/protocol";
 import {
   cloneGameMessage,
@@ -10,10 +11,10 @@ import { resolveGameMessageCardCodes } from "@/api/ocgcore/replayReleasedCards";
 import { useConfig } from "@/config";
 import {
   callCardMove,
-  getDuelStageMountedAt,
   mountedCards,
   waitForDuelStageMounted,
 } from "@/infra/duelPresentationBus";
+import { replayDuration } from "@/infra/replayPresentation";
 import { genCard, wrapCardMeta } from "@/service/utils/genCard";
 import { cardStore } from "@/stores/cardStore";
 import { resetDuelDialogs } from "@/stores/duelDialogs";
@@ -80,12 +81,14 @@ export class LocalReplayStream {
   public ws = new LocalReplaySocket() as unknown as WebSocket;
   stream = new ReadableStream();
   private session: ReplayInputSession;
+  private readonly firstStart: number;
   private readonly resolvedCache: (ResolvedReplayFrameCache | undefined)[];
 
   constructor(
     private readonly input: ReplayPlaybackInput,
     reset: () => void,
   ) {
+    this.firstStart = input.names.indexOf("start");
     this.resolvedCache = new Array(input.frames.length);
     const checkpoints = this.createCheckpointHooks(input.names);
     this.session = replayPlayback.open(input.frames.length, reset, checkpoints);
@@ -108,6 +111,9 @@ export class LocalReplayStream {
         };
         this.resolvedCache[index] = cached;
       }
+      const opening = index === this.firstStart && !replayStore.seeking;
+      const startedAt = Date.now();
+      const delay = opening ? replayDuration(useConfig().startDelay) : 0;
       await onMessage(
         new ReplayGameEvent(
           cloneGameMessage(cached.message),
@@ -115,53 +121,45 @@ export class LocalReplayStream {
           cached.shuffleUpdates?.map(cloneGameMessage),
         ),
       );
-      // 首帧 START 触发 playbackReady 与 /duel 路由跳转后，确保舞台真实挂载在屏幕上满 startDelay 再推进后续消息（热启动已满时 0 额外等待，点暂停时立即释放）。
-      if (
-        index === 0 &&
-        typeof document !== "undefined" &&
-        !this.cancelled &&
-        !replayStore.seeking &&
-        !replayStore.rebuilding
-      ) {
-        await waitForDuelStageMounted(() => this.cancelled, 5000);
-        const mountedAt = getDuelStageMountedAt();
-        const holdMs = Math.max(800, useConfig().startDelay);
-        const remainingOnScreenMs =
-          mountedAt > 0 ? Math.max(0, holdMs - (Date.now() - mountedAt)) : 0;
-        if (
-          remainingOnScreenMs > 0 &&
-          !this.cancelled &&
-          !replayStore.seeking &&
-          !replayStore.rebuilding &&
-          !replayStore.paused
-        ) {
-          await new Promise<void>((rs) => {
-            let done = false;
-            const finish = () => {
-              if (done) return;
-              done = true;
-              clearTimeout(timer);
-              unsub();
-              rs();
-            };
-            const timer = setTimeout(
-              finish,
-              remainingOnScreenMs / Math.max(0.5, replayStore.speed),
-            );
-            const unsub = subscribe(replayStore, () => {
-              if (
-                this.cancelled ||
-                replayStore.paused ||
-                replayStore.seeking ||
-                replayStore.rebuilding
-              ) {
-                finish();
-              }
-            });
-          });
-        }
+      if (opening && typeof document !== "undefined") {
+        await this.waitForOpening(startedAt, delay);
       }
     });
+  }
+
+  private async waitForOpening(startedAt: number, delay: number) {
+    const interrupted = () =>
+      this.cancelled ||
+      replayStore.paused ||
+      replayStore.seeking ||
+      replayStore.rebuilding;
+    if (interrupted()) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const unsubscribe = subscribe(
+      replayStore,
+      () => {
+        if (interrupted()) controller.abort();
+      },
+      true,
+    );
+    try {
+      // 开局消息处理和挂载等待共用截止时间，舞台较晚挂载时不再追加完整停顿。
+      await waitForDuelStageMounted(signal, startedAt + 5000 - Date.now());
+      const remaining = startedAt + delay - Date.now();
+      if (signal.aborted || remaining <= 0) return;
+      await new Promise<void>((resolve) => {
+        const finish = () => {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", finish);
+          resolve();
+        };
+        const timer = setTimeout(finish, remaining);
+        signal.addEventListener("abort", finish, { once: true });
+      });
+    } finally {
+      unsubscribe();
+    }
   }
 
   close() {
@@ -190,6 +188,7 @@ export class LocalReplayStream {
         replayStore.game = game;
       },
       getSwapped: () => replayStore.swapped,
+      hintZones,
       fetchCard,
       wrapMeta: wrapCardMeta,
       createCard: genCard,
@@ -254,6 +253,21 @@ export class LocalReplayStream {
         };
       },
       afterSeekReconcile: async (inPlace) => {
+        // 精确命中快照时不会再次分发提示，增量重建也只展示目标帧的详情。
+        const hint = matStore.hint;
+        const code = hint.detailCardCode;
+        if (code !== undefined) {
+          const revision = replayStore.revision;
+          const { showCardModal } = await import("@/ui/Duel/Message/CardModal");
+          if (
+            this.cancelled ||
+            replayStore.revision !== revision ||
+            matStore.hint !== hint ||
+            hint.detailCardCode !== code
+          )
+            return;
+          showCardModal({ meta: fetchCard(code) });
+        }
         appliedSwapped = replayStore.swapped;
         if (!inPlace || !beforeLayout || mountedCards.size === 0) {
           beforeLayout = undefined;

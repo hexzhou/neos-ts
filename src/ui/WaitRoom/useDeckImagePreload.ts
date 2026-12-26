@@ -1,9 +1,12 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { useSnapshot } from "valtio";
 
-import { warmDuelDeckSession } from "@/infra/duelImageWarmup";
+import {
+  stopDuelDeckWarmup,
+  warmDuelDeckSession,
+} from "@/infra/duelImageWarmup";
 import { getCardResourceLocale } from "@/infra/language";
-import { type IDeck, replayStore } from "@/stores";
+import { type IDeck, replayStore, RoomStage, roomStore } from "@/stores";
 import { connectionStore } from "@/stores/connectionStore";
 
 const network = (
@@ -42,8 +45,10 @@ export function useDeckImagePreload(
       isReplay
     )
       return;
-    // 委托至全局 cardImageRegistry 会话级低优 4 并发预热池（覆盖 main + extra + side 与卡套），
-    // 进入 /duel 对局页面后继续无缝完成预热并常驻强引用池，绝不因等待室组件卸载而中断。
     warmDuelDeckSession(deck);
+    return () => {
+      // 卸载时读取实时阶段，只有进入本局决斗时才保留排队的卡图和卡套。
+      if (roomStore.stage !== RoomStage.DUEL_START) stopDuelDeckWarmup();
+    };
   }, [deck, seat, phase, isReplay, locale]);
 }

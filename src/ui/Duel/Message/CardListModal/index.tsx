@@ -11,7 +11,7 @@ import { YgoCard } from "@/ui/Shared";
 import { cancelOnRightClick } from "../../cancelOnRightClick";
 import { focusReader } from "../../useDecisionPriority";
 import { CardHints } from "../CardHints";
-import { showCardModal } from "../CardModal";
+import { showCardModal, useInspectionDrawer } from "../CardModal";
 import styles from "./index.module.scss";
 
 const DRAWER_WIDTH = "168px";
@@ -69,24 +69,10 @@ function collectOverlayCards(
 }
 
 export const CardListModal = () => {
-  const { isOpen } = useSnapshot(store);
-  // 区域列表抽屉关闭时提前短路，避免每次牌面更新都在后台遍历 110+ 张卡。
-  if (!isOpen) return null;
-  return <CardListModalContent />;
-};
-
-const CardListModalContent = () => {
-  const { zone, monster, isOpen, isZone, controller } = useSnapshot(store);
-  const { inner } = useSnapshot(cardStore);
-  const duelState = useSnapshot(matStore);
-  const graveBlocked = isGraveInspectionBlocked(
-    { zone, controller },
-    duelState,
-  );
-  const cardList = isZone
-    ? collectZoneCards(inner as readonly CardType[], zone, controller)
-    : collectOverlayCards(inner as readonly CardType[], monster.location);
-
+  const { isOpen, isZone } = useSnapshot(store);
+  const { everOpened, mountedOrVisible, afterOpenChange } =
+    useInspectionDrawer(isOpen);
+  if (!everOpened) return null;
   const handleOkOrCancel = () => {
     store.isOpen = false;
   };
@@ -96,6 +82,7 @@ const CardListModalContent = () => {
       rootClassName={`duel-side-drawer duel-translucent-drawer duel-inspection-list ${styles.drawer}`}
       data-testid="duel-card-list-drawer"
       open={isOpen}
+      afterOpenChange={afterOpenChange}
       onClose={handleOkOrCancel}
       drawerRender={(node) => (
         <div
@@ -110,44 +97,53 @@ const CardListModalContent = () => {
       style={{ maxHeight: "100%" }}
       mask={false}
     >
-      {graveBlocked ? (
-        <p data-testid="grave-inspection-blocked">暂不能查看自己的墓地</p>
-      ) : (
-        <div className={styles.entries}>
-          {cardList.map((card) => {
-            const { name, renamed } = getCardDisplayName(
-              card.meta,
-              card.originalData,
-            );
-            return (
-              <button
-                key={card.uuid}
-                type="button"
-                className={styles.card}
-                data-testid="duel-card-list-entry"
-                data-card-uuid={card.uuid}
-                onClick={() => showCardModal(card)}
-              >
-                <YgoCard
-                  code={card.code}
-                  targeted={card.targeted}
-                  width="100%"
-                />
-                {card.code > 0 && (
-                  <>
-                    <span className={styles.name}>{card.meta.text.name}</span>
-                    {renamed && (
-                      <span className={styles.renamed}>({name})</span>
-                    )}
-                    <CardHints card={card as CardType} showSummonStatus />
-                  </>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      )}
+      {mountedOrVisible && <CardListModalContent />}
     </Drawer>
+  );
+};
+
+const CardListModalContent = () => {
+  const { zone, monster, isZone, controller } = useSnapshot(store);
+  const { inner } = useSnapshot(cardStore);
+  const duelState = useSnapshot(matStore);
+  const graveBlocked = isGraveInspectionBlocked(
+    { zone, controller },
+    duelState,
+  );
+  const cardList = isZone
+    ? collectZoneCards(inner as readonly CardType[], zone, controller)
+    : collectOverlayCards(inner as readonly CardType[], monster.location);
+
+  return graveBlocked ? (
+    <p data-testid="grave-inspection-blocked">暂不能查看自己的墓地</p>
+  ) : (
+    <div className={styles.entries}>
+      {cardList.map((card) => {
+        const { name, renamed } = getCardDisplayName(
+          card.meta,
+          card.originalData,
+        );
+        return (
+          <button
+            key={card.uuid}
+            type="button"
+            className={styles.card}
+            data-testid="duel-card-list-entry"
+            data-card-uuid={card.uuid}
+            onClick={() => showCardModal(card)}
+          >
+            <YgoCard code={card.code} targeted={card.targeted} width="100%" />
+            {card.code > 0 && (
+              <>
+                <span className={styles.name}>{card.meta.text.name}</span>
+                {renamed && <span className={styles.renamed}>({name})</span>}
+                <CardHints card={card as CardType} showSummonStatus />
+              </>
+            )}
+          </button>
+        );
+      })}
+    </div>
   );
 };
 

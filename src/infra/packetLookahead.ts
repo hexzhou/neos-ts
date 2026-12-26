@@ -46,9 +46,6 @@ export const MAX_BARRIER_LAG_MS = 220;
 /** 终局/异常栅栏到达后，在途弹簧平滑收尾最大时长（毫秒） */
 export const MAX_BARRIER_SPRING_SETTLE_MS = 45;
 
-/** 终局/异常栅栏到达后，开局停顿与阅读空等折叠上限（毫秒） */
-export const MAX_BARRIER_FOLD_DELAY_MS = 30;
-
 /**
  * 顶层 STOC 终局/异常栅栏协议号集合。
  * 注意：STOC_SELECT_HAND / STOC_SELECT_TP 等常规玩家交互决策不列入栅栏，避免腰斩正常对局动画。
@@ -101,7 +98,7 @@ const ANIM_GAME_MSG_OPCODES = new Set<number>([
 export type PacketLike = Pick<YgoProPacket, "proto" | "exData">;
 
 export interface LookaheadPressure {
-  /** 待播演出包数（含当前正在播放的演出包与队列中待播演出包） */
+  /** 尚未开始播放的演出包数，不含正在消费的包 */
   pendingAnimPackets: number;
   /** 距首个未决交互栅栏的前置包总数（含当前在途包；无栅栏时为 0） */
   packetsBeforeBarrier: number;
@@ -209,20 +206,14 @@ export function computeBarrierSettleMs(remainingMs: number): number {
   return Math.min(Math.max(0, remainingMs) / 3, MAX_BARRIER_SPRING_SETTLE_MS);
 }
 
-/** 开局停顿与阅读空等在栅栏到达时的折叠时长（ms） */
-export function computeBarrierFoldedDelayMs(
-  remainingMs: number,
-  maxMs = MAX_BARRIER_FOLD_DELAY_MS,
-): number {
-  return Math.min(Math.max(0, remainingMs), maxMs);
-}
-
 /**
  * 单个联机连接对应的前瞻队列追踪器。
  * 接收层在 ws.onmessage 阶段入队，消费层在每包开始与结束时更新，实时维护队列压力与栅栏信号。
  */
 export class PacketLookaheadQueue {
   private active: QueuedPacketEntry | null = null;
+  private packetSeq = 0;
+  private readonly sequences = new WeakMap<PacketLike, number>();
   private awaitingInput = false;
   private queued: QueuedPacketEntry[] = [];
   private listeners = new Set<BarrierArrivedListener>();
@@ -230,6 +221,17 @@ export class PacketLookaheadQueue {
 
   constructor(now: () => number = defaultNow) {
     this.now = now;
+  }
+
+  /** 在分流之前编号，主队列与旁路读秒共享同一连接的包序。 */
+  noteArrival(packet: PacketLike): number {
+    const seq = ++this.packetSeq;
+    this.sequences.set(packet, seq);
+    return seq;
+  }
+
+  get activePacketSeq(): number | undefined {
+    return this.active ? this.sequences.get(this.active.packet) : undefined;
   }
 
   /** 将进入主串行队列的协议包加入前瞻窗口；若新到达交互栅栏且前方有待播包，立即广播信号。 */
@@ -305,11 +307,11 @@ export class PacketLookaheadQueue {
   /** 实时计算前瞻压力指标与三档时间缩放倍率。 */
   getPressure(at = this.now()): LookaheadPressure {
     let barrierIndex = -1;
-    let totalQueuedAnim = 0;
+    let pendingAnimPackets = 0;
     let animBeforeBarrier = 0;
     for (let i = 0; i < this.queued.length; i++) {
       const entry = this.queued[i];
-      if (entry.anim) totalQueuedAnim++;
+      if (entry.anim) pendingAnimPackets++;
       if (barrierIndex === -1) {
         if (entry.barrier) {
           barrierIndex = i;
@@ -319,15 +321,11 @@ export class PacketLookaheadQueue {
       }
     }
 
-    const activeAnim = this.active?.anim ? 1 : 0;
-    const pendingAnimPackets = activeAnim + totalQueuedAnim;
     const hasPendingBarrier = barrierIndex !== -1;
     const packetsBeforeBarrier = hasPendingBarrier
       ? (this.active ? 1 : 0) + barrierIndex
       : 0;
-    const animPacketsBeforeBarrier = hasPendingBarrier
-      ? activeAnim + animBeforeBarrier
-      : 0;
+    const animPacketsBeforeBarrier = hasPendingBarrier ? animBeforeBarrier : 0;
     const barrierWaitMs = hasPendingBarrier
       ? Math.max(0, at - this.queued[barrierIndex].enqueuedAt)
       : 0;

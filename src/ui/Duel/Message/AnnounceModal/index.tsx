@@ -26,9 +26,11 @@ const PAGE_SIZE = 30;
 const SCOPE_DEBOUNCE_MS = 60;
 
 export const AnnounceModal: React.FC = () => {
-  const { request } = useSnapshot(declarationState);
-  const selected = request?.state.selected;
-  const id = request?.id;
+  const { request: snapshot } = useSnapshot(declarationState);
+  const selected = snapshot?.state.selected;
+  // 快照仅用于订阅，事件校验必须捕获可与当前请求直接比较的代理对象。
+  const request = declarationState.request;
+  const activeReq = request;
   const [searchWord, setSearchWord] = useState("");
   const [namesOnly, setNamesOnly] = useState(false);
   const { t } = useTranslation("BuildDeck");
@@ -40,9 +42,7 @@ export const AnnounceModal: React.FC = () => {
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
-  const prevNamesOnlyRef = useRef(namesOnly);
-  const searchWordRef = useRef(searchWord);
-  searchWordRef.current = searchWord;
+  const resultSeq = searchSeqRef.current;
 
   const pageStart = (page - 1) * PAGE_SIZE;
   const visibleCards = cardList.slice(pageStart, pageStart + PAGE_SIZE);
@@ -60,64 +60,55 @@ export const AnnounceModal: React.FC = () => {
     searchSeqRef.current += 1;
   }, []);
 
-  /** 执行宣言卡片检索（优先调用数据源注入的 searchAsync，遵循 request 搜索契约并严格屏蔽过期回包） */
-  const executeSearch = useCallback(
-    async (word: string, scopeNamesOnly: boolean, seq: number) => {
-      const activeRequest = declarationState.request;
-      if (!activeRequest || !activeRequest.current()) return;
-      const legalCards = activeRequest.searchAsync
-        ? await activeRequest.searchAsync(word, scopeNamesOnly)
-        : activeRequest.search(word, scopeNamesOnly);
-      if (
-        seq !== searchSeqRef.current ||
-        declarationState.request !== activeRequest ||
-        !activeRequest.current()
-      ) {
-        return;
-      }
-      setCardList(legalCards);
-    },
-    [],
-  );
+  const scheduleSearch = (
+    word: string,
+    scopeNamesOnly: boolean,
+    debounceMs = 0,
+  ) => {
+    if (
+      !activeReq ||
+      declarationState.request !== activeReq ||
+      !activeReq.current()
+    )
+      return;
+    cancelPendingSearch();
+    const seq = searchSeqRef.current;
+    activeReq.select();
+    setCardList([]);
+    setPage(1);
 
-  const scheduleSearch = useCallback(
-    (word: string, scopeNamesOnly: boolean, debounceMs = 0) => {
-      const activeRequest = declarationState.request;
-      if (!activeRequest) return;
-      cancelPendingSearch();
-      const seq = searchSeqRef.current;
-      activeRequest.select();
-      setPage(1);
-      if (debounceMs > 0) {
-        debounceTimerRef.current = setTimeout(() => {
-          debounceTimerRef.current = undefined;
-          void executeSearch(word, scopeNamesOnly, seq);
-        }, debounceMs);
-      } else {
-        void executeSearch(word, scopeNamesOnly, seq);
-      }
-    },
-    [cancelPendingSearch, executeSearch],
-  );
+    const isCurrent = () =>
+      seq === searchSeqRef.current &&
+      declarationState.request === activeReq &&
+      activeReq.current();
+    const executeSearch = async () => {
+      if (!isCurrent()) return;
+      const legalCards = activeReq.searchAsync
+        ? await activeReq.searchAsync(word, scopeNamesOnly)
+        : activeReq.search(word, scopeNamesOnly);
+      if (isCurrent()) setCardList(legalCards);
+    };
+    if (debounceMs > 0) {
+      debounceTimerRef.current = setTimeout(() => {
+        debounceTimerRef.current = undefined;
+        void executeSearch();
+      }, debounceMs);
+    } else {
+      void executeSearch();
+    }
+  };
 
   const handleSearch = () => {
     scheduleSearch(searchWord, namesOnly, 0);
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     cancelPendingSearch();
     setSearchWord("");
     setCardList([]);
     setPage(1);
     composing.current = false;
-  }, [id, cancelPendingSearch]);
-
-  useEffect(() => {
-    if (prevNamesOnlyRef.current === namesOnly) return;
-    prevNamesOnlyRef.current = namesOnly;
-    // 搜索范围改变时防抖异步重查当前宣言列表，并清除不再可靠的旧选择。
-    scheduleSearch(searchWordRef.current, namesOnly, SCOPE_DEBOUNCE_MS);
-  }, [namesOnly, scheduleSearch]);
+  }, [snapshot?.id, cancelPendingSearch]);
 
   useEffect(() => () => cancelPendingSearch(), [cancelPendingSearch]);
 
@@ -132,7 +123,16 @@ export const AnnounceModal: React.FC = () => {
           type="primary"
           data-testid="duel-announce-submit"
           disabled={selected === undefined}
-          onClick={() => declarationState.request?.confirm()}
+          onClick={() => {
+            if (
+              !activeReq ||
+              declarationState.request !== activeReq ||
+              !activeReq.current()
+            )
+              return;
+            if (resultSeq !== searchSeqRef.current) return;
+            activeReq.confirm();
+          }}
         >
           确定
         </Button>
@@ -179,7 +179,11 @@ export const AnnounceModal: React.FC = () => {
           <Checkbox
             data-testid="duel-announce-name-only"
             checked={namesOnly}
-            onChange={(event) => setNamesOnly(event.target.checked)}
+            onChange={(event) => {
+              const checked = event.target.checked;
+              setNamesOnly(checked);
+              scheduleSearch(searchWord, checked, SCOPE_DEBOUNCE_MS);
+            }}
           >
             {t("SearchNameOnly")}
           </Checkbox>
@@ -215,11 +219,16 @@ export const AnnounceModal: React.FC = () => {
                   className={styles.option}
                   aria-label={item.text.name || `卡片 ${item.id}`}
                   checked={item.id === selected?.id}
-                  onChange={(event) =>
-                    declarationState.request?.select(
-                      event.target.checked ? item : undefined,
+                  onChange={(event) => {
+                    if (
+                      !activeReq ||
+                      declarationState.request !== activeReq ||
+                      !activeReq.current()
                     )
-                  }
+                      return;
+                    if (resultSeq !== searchSeqRef.current) return;
+                    activeReq.select(event.target.checked ? item : undefined);
+                  }}
                 >
                   <YgoCard
                     className={styles.card}

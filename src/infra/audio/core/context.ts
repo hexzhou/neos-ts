@@ -55,6 +55,8 @@ function getDocumentTarget(): DocumentLike | undefined {
   return undefined;
 }
 
+const EFFECT_UNLOCK_WINDOW_MS = 600;
+
 function isPausedState(state: string | undefined): boolean {
   return state === "suspended" || state === "interrupted";
 }
@@ -83,7 +85,12 @@ export class SharedAudioEngine {
   private activeEffectSources = new Set<AudioBufferSourceNode>();
   private resumeHooks = new Map<() => void, () => boolean>();
   private unlockHolders = new Set<symbol>();
-  private pendingEffectUnlock = false;
+  private effectSequence = 0;
+  private pendingEffect?: {
+    buffer: AudioBuffer;
+    requestedAt: number;
+    sequence: number;
+  };
   private effectsActive = false;
   private gestureTarget?: EventTargetLike;
   private visibilityTarget?: DocumentLike;
@@ -122,7 +129,7 @@ export class SharedAudioEngine {
       if (isPausedState(ctx.state)) {
         this.attachUnlockListeners();
       } else if (ctx.state === "running") {
-        this.pendingEffectUnlock = false;
+        this.pendingEffect = undefined;
       }
       this.attachVisibilityListener();
       return ctx;
@@ -144,6 +151,7 @@ export class SharedAudioEngine {
 
   public setEffectVolume(volume: number) {
     this.effectVolume = clampAudioVolume(volume);
+    if (!this.effectVolume) this.pendingEffect = undefined;
     if (this.effectGainNode) {
       this.effectGainNode.gain.value = this.effectVolume;
     }
@@ -160,7 +168,7 @@ export class SharedAudioEngine {
         this.attachVisibilityListener();
       }
     } else {
-      this.pendingEffectUnlock = false;
+      this.pendingEffect = undefined;
       this.pruneListenersIfIdle();
     }
   }
@@ -245,26 +253,63 @@ export class SharedAudioEngine {
     this.pendingDecodes.clear();
   }
 
-  /** 使用一次性 AudioBufferSourceNode 经由全局 effectGainNode 播放短音效。 */
-  public playEffectBuffer(buffer: AudioBuffer): AudioBufferSourceNode | null {
-    this.effectsActive = true;
+  /** 在手势栈中发起恢复，序号和有效期均从触发时算起，避免旧音效后解码先播放。 */
+  public beginEffect() {
     const ctx = this.getContext();
-    const gain = this.effectGainNode;
-    if (!ctx || !gain) return null;
+    const sequence = ++this.effectSequence;
+    this.pendingEffect = undefined;
+    const requestedAt = Date.now();
+    const paused = isPausedState(ctx?.state);
+    const resume = paused ? this.resumeContext() : undefined;
+    return { sequence, requestedAt, paused, resume };
+  }
 
+  public playEffectBuffer(
+    buffer: AudioBuffer,
+    request = this.beginEffect(),
+  ): AudioBufferSourceNode | null {
+    const ctx = this.ctx;
+    if (!ctx || !this.effectVolume || ctx.state === "closed") return null;
+    const { sequence, requestedAt, paused, resume } = request;
+    if (
+      (paused || isPausedState(ctx.state)) &&
+      (sequence !== this.effectSequence ||
+        Date.now() - requestedAt > EFFECT_UNLOCK_WINDOW_MS)
+    )
+      return null;
+    this.effectsActive = true;
     if (isPausedState(ctx.state)) {
-      this.pendingEffectUnlock = true;
       this.attachUnlockListeners();
-      void this.resumeContext();
-      if (isPausedState(ctx.state)) {
-        // 非用户手势上下文无法立即恢复，直接丢弃历史瞬时短音效，防止挂在 currentTime=0 造成首次解锁齐射爆音。
-        return null;
-      }
-      this.pendingEffectUnlock = false;
-    } else if (ctx.state === "running") {
-      this.pendingEffectUnlock = false;
+      this.pendingEffect = { buffer, requestedAt, sequence };
+      const unlocking = resume ?? this.resumeContext();
+      // 恢复结束后若仍未解锁，不把这次音效留到下一次手势。
+      void Promise.resolve(unlocking).then(() => {
+        if (this.pendingEffect?.sequence === sequence)
+          this.pendingEffect = undefined;
+      });
+      return null;
     }
+    return this.startEffect(buffer);
+  }
 
+  private flushPendingEffect() {
+    const pending = this.pendingEffect;
+    this.pendingEffect = undefined;
+    if (
+      pending &&
+      this.effectsActive &&
+      this.effectVolume > 0 &&
+      pending.sequence === this.effectSequence &&
+      Date.now() - pending.requestedAt <= EFFECT_UNLOCK_WINDOW_MS
+    ) {
+      this.startEffect(pending.buffer);
+    }
+  }
+
+  private startEffect(buffer: AudioBuffer) {
+    const ctx = this.ctx;
+    const gain = this.effectGainNode;
+    if (!ctx || ctx.state !== "running" || !gain) return null;
     const source = ctx.createBufferSource();
     source.buffer = buffer;
     source.connect?.(gain);
@@ -286,6 +331,8 @@ export class SharedAudioEngine {
 
   /** 立即停止并释放所有正在播放的短音效节点。 */
   public stopAllEffects() {
+    this.effectSequence++;
+    this.pendingEffect = undefined;
     for (const source of this.activeEffectSources) {
       try {
         source.stop?.();
@@ -359,8 +406,8 @@ export class SharedAudioEngine {
       if (result && typeof result.then === "function") {
         return result
           .then(() => {
-            if (this.ctx?.state === "running") {
-              this.pendingEffectUnlock = false;
+            if (this.ctx === ctx && ctx.state === "running") {
+              this.flushPendingEffect();
             }
             this.pruneListenersIfIdle();
           })
@@ -370,9 +417,7 @@ export class SharedAudioEngine {
             }
           });
       }
-      if (ctx.state === "running") {
-        this.pendingEffectUnlock = false;
-      }
+      if (ctx.state === "running") this.flushPendingEffect();
       this.pruneListenersIfIdle();
       return undefined;
     } catch (error) {
@@ -423,9 +468,7 @@ export class SharedAudioEngine {
     if (this.ctx && isPausedState(this.ctx.state)) {
       this.attachUnlockListeners();
     } else {
-      if (this.ctx?.state === "running") {
-        this.pendingEffectUnlock = false;
-      }
+      if (this.ctx?.state === "running") this.flushPendingEffect();
       this.pruneListenersIfIdle();
     }
   };
@@ -473,7 +516,7 @@ export class SharedAudioEngine {
         this.unlockHolders.size > 0 ||
         this.resumeHooks.size > 0 ||
         this.pendingDecodes.size > 0 ||
-        this.pendingEffectUnlock ||
+        this.pendingEffect ||
         this.effectsActive
       ) {
         return true;
@@ -505,7 +548,7 @@ export class SharedAudioEngine {
     this.stopAllEffects();
     this.resumeHooks.clear();
     this.unlockHolders.clear();
-    this.pendingEffectUnlock = false;
+    this.pendingEffect = undefined;
     this.effectsActive = false;
     this.detachUnlockListeners();
     this.detachVisibilityListener();

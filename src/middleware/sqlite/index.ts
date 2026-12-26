@@ -10,8 +10,8 @@ import type { SqlJsStatic } from "sql.js";
 
 import { isSuperReleaseCard } from "@/api";
 import type { CardMeta } from "@/api/cards";
+import type { ColumnarFingerprint } from "@/api/ocgcore/cardColumnar";
 import {
-  type ColumnarCacheMeta,
   type ColumnarMemoryStats,
   compileCardColumnarBlob,
   constructCardMeta,
@@ -30,7 +30,7 @@ import {
 
 import type { FtsParams } from "./fts";
 import { createWeightedProgress } from "./progress";
-import { cardDbWorkerClient } from "./workerClient";
+import { cardDbWorkerClient, CardDbWorkerError } from "./workerClient";
 
 export enum sqliteCmd {
   // 初始化
@@ -79,6 +79,10 @@ let coreView: CoreColumnarView | undefined;
 let activeCoreLocale: string | undefined;
 /** 标记常驻 cardDb.worker.ts 是否已挂载完整 FullColumnarView */
 let workerReady = false;
+let activeFingerprint: ColumnarFingerprint | undefined;
+cardDbWorkerClient.onDispose = () => {
+  workerReady = false;
+};
 /** 仅在无 Worker 的主线程回退模式下保留原始回放资源，浏览器 Worker 模式下始终为 undefined */
 let fallbackReplayResources:
   | {
@@ -124,6 +128,7 @@ export function getReplaySqlResources() {
     ...(columnarBuffer ? { columnarBuffer } : {}),
     sqlWasm: new ArrayBuffer(0),
     databases: {
+      columnarFingerprint: activeFingerprint,
       release: new ArrayBuffer(0),
       preRelease: new ArrayBuffer(0),
     },
@@ -276,19 +281,12 @@ async function initializeWithWorker(
       info.progressCallback?.(value);
   });
   const progressListener = (value: number) => progress("sql", value);
-  cardDbWorkerClient.clearProgressListeners();
-  cardDbWorkerClient.addProgressListener(progressListener);
-
-  // 重置上一轮可能残留的 WASM 加载失败状态，并并行读取轻量列式缓存指纹（约 200 B）
-  let cachedMeta: ColumnarCacheMeta | null = null;
   await cardDbWorkerClient.resetSqlError();
-  try {
-    cachedMeta = await cardDbWorkerClient.readMeta(locale);
-  } catch {
-    cachedMeta = null;
-  }
+  const cachedMeta = await cardDbWorkerClient.readMeta(locale);
   if (controller.signal.aborted || generation !== initGeneration)
     throw new Error("资源初始化已被新请求替代");
+  cardDbWorkerClient.clearProgressListeners();
+  cardDbWorkerClient.addProgressListener(progressListener);
 
   const makeValidator =
     (database: CardDatabase) =>
@@ -390,7 +388,12 @@ async function initializeWithWorker(
     // 主线程只映射 ~6 MiB CoreColumnarSlice，彻底不持有 sql.js WASM 与原始 .cdb 引用
     coreView = new CoreColumnarView(coreBuffer);
     activeCoreLocale = locale;
-    workerReady = true;
+    activeFingerprint = {
+      releaseFingerprint,
+      preReleaseFingerprint,
+      preReleaseVersion: resolvedPreReleaseVersion,
+    };
+    workerReady = cardDbWorkerClient.isAvailable();
     fallbackReplayResources = undefined;
   } catch (error) {
     // 等待其余下载停止写入进度和缓存，再允许下一轮初始化。
@@ -401,7 +404,8 @@ async function initializeWithWorker(
     throw error;
   } finally {
     loading = false;
-    cardDbWorkerClient.clearProgressListeners();
+    if (generation === initGeneration)
+      cardDbWorkerClient.clearProgressListeners();
   }
 }
 
@@ -452,6 +456,7 @@ async function initializeFallback(
     const fullBuffer = compileCardColumnarBlob(SQL, { release, preRelease });
     coreView = new FullColumnarView(fullBuffer);
     activeCoreLocale = locale;
+    activeFingerprint = undefined;
     workerReady = false;
     fallbackReplayResources = sqlWasm
       ? { sqlWasm, databases: { release, preRelease } }
@@ -475,26 +480,31 @@ async function initializeDatabases(info: InitInfo, generation: number) {
   const releaseDbUrl = info.releaseDbUrl.replace("zh-CN", locale);
   const preReleaseDbUrl = info.preReleaseDbUrl.replace("zh-CN", locale);
 
+  const args = [
+    info,
+    generation,
+    locale,
+    releaseDbUrl,
+    preReleaseDbUrl,
+    controller,
+  ] as const;
+  workerReady = false;
   try {
     if (cardDbWorkerClient.isAvailable()) {
-      await initializeWithWorker(
-        info,
-        generation,
-        locale,
-        releaseDbUrl,
-        preReleaseDbUrl,
-        controller,
-      );
-    } else {
-      await initializeFallback(
-        info,
-        generation,
-        locale,
-        releaseDbUrl,
-        preReleaseDbUrl,
-        controller,
-      );
+      try {
+        await initializeWithWorker(...args);
+        return;
+      } catch (error) {
+        // 仅线程启动或通信异常需要切换执行环境，下载或卡库校验失败交给原有重试流程。
+        if (
+          !(error instanceof CardDbWorkerError) ||
+          controller.signal.aborted ||
+          generation !== initGeneration
+        )
+          throw error;
+      }
     }
+    await initializeFallback(...args);
   } finally {
     if (activeInitAbort === controller) activeInitAbort = undefined;
   }

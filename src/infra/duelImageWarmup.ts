@@ -43,8 +43,7 @@ export function resolvePreloadCardImageUrl(
   if (!Number.isSafeInteger(code) || code <= 0) return undefined;
   if (
     requireKnownMeta &&
-    typeof safeCardsApi.fetchCard === "function" &&
-    safeCardsApi.fetchCard(code).data.type === undefined
+    safeCardsApi.fetchCard?.(code).data.type === undefined
   ) {
     return undefined;
   }
@@ -95,6 +94,7 @@ export function preloadDuelPositionImages(
 /** 预热默认卡背与当前双方主/额外卡组配置的 4 个卡套，确保决斗盘与所有里侧弹窗共享同一缓存。 */
 export function preloadActiveSleeveImages(
   priority: CardImagePriority = "low",
+  sessionTag?: string,
 ): void {
   const urls = new Set<string>([
     sleeveUrl(appearanceStore.meMain),
@@ -104,7 +104,7 @@ export function preloadActiveSleeveImages(
   ]);
   const defaultBack = safeGetCardImgUrl(0, true);
   if (defaultBack) urls.add(defaultBack);
-  cardImageRegistry.preloadUrls(urls, { priority });
+  cardImageRegistry.preloadUrls(urls, { priority, sessionTag });
 }
 
 /**
@@ -118,7 +118,10 @@ export function warmDuelDeckSession(
     | (Pick<IDeck, "main" | "extra"> & Partial<Pick<IDeck, "side">>)
     | undefined,
 ): void {
-  if (!deck || isSaveDataEnabled()) return;
+  if (!deck || isSaveDataEnabled()) {
+    stopDuelDeckWarmup();
+    return;
+  }
 
   const locale = getCardResourceLocale();
   const orderedCodes = [
@@ -129,18 +132,15 @@ export function warmDuelDeckSession(
   const uniqueCodes = [...new Set(orderedCodes)];
   const signature = `${locale}:${uniqueCodes.join(",")}`;
 
-  preloadActiveSleeveImages("low");
-  if (uniqueCodes.length === 0) return;
-
   if (activeDeckWarmupKey && activeDeckWarmupKey !== signature) {
     cardImageRegistry.cancelLowPriorityQueue(DECK_SESSION_TAG);
   }
   activeDeckWarmupKey = signature;
+  preloadActiveSleeveImages("low", DECK_SESSION_TAG);
 
   const urls: string[] = [];
   for (const code of uniqueCodes) {
-    const url =
-      resolvePreloadCardImageUrl(code, true) ?? safeGetCardImgUrl(code, false);
+    const url = resolvePreloadCardImageUrl(code, true);
     if (url) urls.push(url);
   }
 

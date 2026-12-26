@@ -46,9 +46,7 @@ const HAND_PAPER = 3 as HandResult;
 const OP_MOVE = 1 as History["operation"];
 const OP_SUMMON = 6 as History["operation"];
 
-function makeLoc(
-  partial: Partial<ygopro.CardLocation>,
-): ygopro.CardLocation {
+function makeLoc(partial: Partial<ygopro.CardLocation>): ygopro.CardLocation {
   return {
     controller: partial.controller ?? 0,
     zone: partial.zone ?? DECK,
@@ -147,6 +145,7 @@ function createMockDuelWorld() {
     chainCards: [] as DuelStoreAdapter["matStore"]["chainCards"],
     playerHints: {} as Record<number, Record<number, number>>,
     deckReserved: false,
+    matchKill: undefined as number | undefined,
     waitingForPlayer: false,
     hint: { code: -1 } as DuelStoreAdapter["matStore"]["hint"],
     currentPlayer: 0,
@@ -241,7 +240,9 @@ function createMockDuelWorld() {
     true,
   );
 
-  const historyStore = proxy({ historys: [] as History[] });
+  const historyStore = proxy({
+    historys: [] as DuelStoreAdapter["historyStore"]["historys"],
+  });
   const roomStore = proxy({
     players: [
       {
@@ -268,6 +269,7 @@ function createMockDuelWorld() {
       game = next;
     },
     getSwapped: () => swapped,
+    hintZones: () => [],
     fetchCard: fakeCardDb,
     wrapMeta,
     createCard,
@@ -476,6 +478,82 @@ test("原地 UUID 稳定复用 Diff 调和保留改名、加攻、指示物、�
     false,
   );
   assert.deepEqual(changedUuids, [dragon.uuid]);
+});
+
+test("第 64 帧恢复时重新计时，换视角后区域文字、历史和额外怪兽区代表格一致", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  const { adapter, matStore, historyStore } = createMockDuelWorld();
+  const history = new ReplayHistoryLog();
+  const rawHint = {
+    rawHintType: 11,
+    rawHintData: 1 | (1 << 5) | (1 << 22),
+    rawHintPlayer: 0,
+  };
+  const first = { controller: 0, zone: MZONE, sequence: 0 };
+  const left = { controller: 0, zone: MZONE, sequence: 5 };
+  const right = { controller: 1, zone: MZONE, sequence: 6 };
+  adapter.hintZones = (data, player) => {
+    assert.equal(data, rawHint.rawHintData);
+    assert.equal(player, 0);
+    return [first, left, right];
+  };
+  const text = "选择区域：我方怪兽区 1、我方额外怪兽区 1";
+  matStore.hint = {
+    code: -1,
+    rawHint,
+    rawHintText: text,
+    esHint: "我方" + text,
+    zones: [first, left],
+    zoneHint: rawHint,
+    zoneHintAt: Date.now(),
+  };
+  historyStore.historys.push({
+    card: 0,
+    player: 0,
+    opponent: false,
+    operation: 10,
+    text,
+    rawHint,
+  });
+  const cp = captureDuelCheckpoint(adapter, 64, "hint", history);
+  t.mock.timers.tick(8000);
+  matStore.hint.zones = [];
+  reconcileDuelCheckpoint(adapter, cp, true, history);
+  const flipped = "选择区域：对方怪兽区 1、我方额外怪兽区 2";
+  assert.equal(matStore.hint.zoneHintAt, 9000);
+  assert.deepEqual(matStore.hint.zones, [first, right]);
+  assert.equal(matStore.hint.esHint, "对方" + flipped);
+  assert.equal(historyStore.historys[0].text, flipped);
+  assert.equal(historyStore.historys[0].opponent, true);
+  reconcileDuelCheckpoint(adapter, cp, false, history);
+  assert.equal(matStore.hint.esHint, "我方" + text);
+  assert.equal(historyStore.historys[0].text, text);
+  assert.equal(cp.mat.hint.zoneHintAt, 1000);
+  t.mock.timers.tick(1600);
+  const expired = captureDuelCheckpoint(adapter, 128, "move", history);
+  reconcileDuelCheckpoint(adapter, expired, false, history);
+  assert.equal(matStore.hint.zoneHintAt, undefined);
+  matStore.hint.zoneHintAt = Date.now();
+  matStore.hint.zones = [];
+  const cleared = captureDuelCheckpoint(adapter, 192, "move", history);
+  reconcileDuelCheckpoint(adapter, cleared, true, history);
+  assert.deepEqual(matStore.hint.zones, []);
+  assert.equal(matStore.hint.zoneHintAt, undefined);
+});
+
+test("跨过快照还原待结算的 match_kill 卡号和当前帧协议详情，空快照清除残留", () => {
+  const { adapter, matStore } = createMockDuelWorld();
+  const history = new ReplayHistoryLog();
+  const start = captureDuelCheckpoint(adapter, 0, "start", history);
+  matStore.matchKill = 89631139;
+  matStore.hint.detailCardCode = 46986414;
+  const cp = captureDuelCheckpoint(adapter, 64, "hint", history);
+  reconcileDuelCheckpoint(adapter, start, false, history);
+  assert.equal(matStore.matchKill, undefined);
+  assert.equal(matStore.hint.detailCardCode, undefined);
+  reconcileDuelCheckpoint(adapter, cp, true, history);
+  assert.equal(matStore.matchKill, 89631139);
+  assert.equal(matStore.hint.detailCardCode, 46986414);
 });
 
 test("swapView 跨视角原地调和正确镜像翻转血量、格子、历史归属与视角，且双向可逆", () => {
@@ -745,9 +823,15 @@ test("槽位复用导致的 UUID 重映射同步修正装备、持续对象、�
   )!;
   const restoredTarget = cardStore.inner[68];
   assert.equal(restoredSpell.equipTarget, restoredHost.uuid);
-  assert.deepEqual([...(restoredSpell.effectTargets ?? [])], [restoredTarget.uuid]);
+  assert.deepEqual(
+    [...(restoredSpell.effectTargets ?? [])],
+    [restoredTarget.uuid],
+  );
   assert.equal(matStore.chainCards[0].cardUuid, restoredHost.uuid);
-  assert.deepEqual([...(matStore.chainCards[0].targets ?? [])], [restoredTarget.uuid]);
+  assert.deepEqual(
+    [...(matStore.chainCards[0].targets ?? [])],
+    [restoredTarget.uuid],
+  );
   assert.equal(matStore.attackDeclaration?.attackerUuid, restoredHost.uuid);
   assert.equal(matStore.attackDeclaration?.targetUuid, restoredTarget.uuid);
 });

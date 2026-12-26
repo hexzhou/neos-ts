@@ -19,6 +19,7 @@ import {
   STOC_DUEL_END,
   STOC_GAME_MSG,
 } from "@/api/ocgcore/ocgAdapter/protoDecl";
+import type { ygopro } from "@/api/ocgcore/protocol";
 import type { ReplayPlaybackInput } from "@/api/ocgcore/replay";
 import { currentUIContainer } from "@/container/compat";
 import { LocalReplayStream, WebSocketStream } from "@/infra";
@@ -31,7 +32,10 @@ import {
   type PacketLookaheadQueue,
 } from "@/infra/packetLookahead";
 import type { SocketState } from "@/infra/stream";
-import handleTimeLimit from "@/service/duel/timeLimit";
+import handleTimeLimit, {
+  captureTimeLimitSeats,
+  type HandleTimeLimitOptions,
+} from "@/service/duel/timeLimit";
 import { type DuelResume, LiveFrame } from "@/service/duelResume";
 import { SpectatorHistory } from "@/service/spectatorHistory";
 import {
@@ -64,6 +68,7 @@ const duels = new WeakMap<
   WebSocketStream,
   {
     duel: LiveDuel;
+    reveal?: { resetPending: boolean };
     onState: (state: SocketState, message?: string) => void;
   }
 >();
@@ -71,6 +76,24 @@ const duels = new WeakMap<
 // A normal close can precede presentation of a queued MSG_WIN.
 export function receivedDuelEnd(conn: WebSocketStream) {
   return duels.get(conn)?.duel.game === "finished";
+}
+
+/** 自动展示期间收到胜负包时，等公开卡片读完再重置弹窗。断线和主动退出仍立即取消。 */
+export function beginCardReveal(conn: WebSocketStream) {
+  const live = duels.get(conn);
+  if (!live) return;
+  const reveal = { resetPending: false };
+  live.reveal = reveal;
+  return () => {
+    if (live.reveal !== reveal) return;
+    live.reveal = undefined;
+    if (
+      reveal.resetPending &&
+      !conn.cancelled &&
+      currentUIContainer()?.conn === conn
+    )
+      resetDuelDialogs("result");
+  };
 }
 
 // A match may already have another result or DUEL_END queued behind this WIN.
@@ -141,8 +164,8 @@ export function initSocket(initInfo: {
 
       const display: YgoProPacket[] = [];
       const bypassTimeLimits: {
-        packet: YgoProPacket;
-        generation: number;
+        timeLimit: ygopro.StocTimeLimit;
+        options: HandleTimeLimitOptions;
       }[] = [];
       let passedReloadDisplay = !restoring;
       for (const packet of rawDisplay) {
@@ -166,16 +189,26 @@ export function initSocket(initInfo: {
 
       let passedReloadRecord = !restoring;
       for (const [index, packet] of (frame?.recording ?? packets).entries()) {
+        const packetSeq = lookahead?.noteArrival(packet);
         const partners = frame?.partners[index];
         if (partners && !replayStore.isReplay)
           replayStore.restoreTagPartners(partners);
         const canBypassNow = passedReloadRecord && isActiveLiveConn;
         if (canBypassNow && container && isTimeLimitPacket(packet)) {
-          bypassTimeLimits.push({
-            packet,
-            generation:
-              container.context.matStore.timeLimits.authoritativeGeneration,
-          });
+          const message = adaptStoc(packet);
+          if (message.msg === "stoc_time_limit") {
+            const timeLimit = message.stoc_time_limit;
+            bypassTimeLimits.push({
+              timeLimit,
+              options: {
+                packetSeq,
+                generation:
+                  container.context.matStore.timeLimits.authoritativeGeneration,
+                seats: captureTimeLimitSeats(container, timeLimit.player),
+                serverArrivedAt: arrivedAt,
+              },
+            });
+          }
           continue;
         }
         if (packet.proto === STOC_GAME_MSG) {
@@ -265,7 +298,9 @@ export function initSocket(initInfo: {
               matStore.timeLimits.authoritativeSelfType || matStore.selfType;
             matStore.timeLimits.clearPendingAuthoritative(true);
             if ([1, 2].includes(effectiveSelfType)) {
-              resetDuelDialogs("result");
+              const reveal = duels.get(conn)?.reveal;
+              if (reveal) reveal.resetPending = true;
+              else resetDuelDialogs("result");
             }
           }
         }
@@ -290,15 +325,11 @@ export function initSocket(initInfo: {
           ) {
             return;
           }
-          for (const { packet, generation } of bypassTimeLimits) {
-            const message = adaptStoc(packet);
-            if (message.msg === "stoc_time_limit") {
-              handleTimeLimit(container, message.stoc_time_limit, {
-                deferClock: lookahead?.shouldDeferClock() ?? false,
-                serverArrivedAt: arrivedAt,
-                generation,
-              });
-            }
+          for (const { timeLimit, options } of bypassTimeLimits) {
+            handleTimeLimit(container, timeLimit, {
+              ...options,
+              deferClock: lookahead?.shouldDeferClock() ?? false,
+            });
           }
         });
       }

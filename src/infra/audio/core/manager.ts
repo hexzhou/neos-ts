@@ -1,3 +1,5 @@
+import { createStore, get } from "idb-keyval";
+
 import { AudioActionType } from "../type";
 import {
   clampAudioVolume,
@@ -11,6 +13,9 @@ import {
   loadAudio,
   removeAudio,
 } from "./resource";
+
+// 与短音效共用已有音频缓存；流式播放失败时只读缓存，避免再次发起网络请求。
+const cachedAudio = createStore("audio", "sources");
 
 /** 判断音频地址是否跨域；同源资源不设置 crossOrigin，跨域时启用匿名 CORS 供 WebAudio 接管。 */
 function isCrossOriginUrl(url: string): boolean {
@@ -69,6 +74,8 @@ export class AudioManager {
   private musicEnabled = false;
   private musicPendingPlay = false;
   private musicGeneration = 0;
+  private musicFallbackAttempted = false;
+  private musicObjectUrl?: string;
 
   private effectsEnabled = true;
   private effectVolume = 1;
@@ -143,10 +150,50 @@ export class AudioManager {
   };
 
   private handleMusicError = () => {
-    if (!this.musicEnabled) return;
+    if (!this.musicEnabled || !this.currentMusicPath || !this.musicElement)
+      return;
     this.musicPendingPlay = false;
-    console.warn("Unable to stream music", this.currentMusicPath);
+    this.engine.syncListeners();
+    if (this.musicFallbackAttempted) return;
+    this.musicFallbackAttempted = true;
+    void this.playCachedMusic(
+      this.musicElement,
+      this.currentMusicPath,
+      this.musicGeneration,
+    );
   };
+
+  private async playCachedMusic(
+    audioEl: HTMLAudioElement,
+    name: string,
+    generation: number,
+  ) {
+    try {
+      const cached =
+        (await get<ArrayBuffer | Blob>(name, cachedAudio)) ??
+        (await get<ArrayBuffer | Blob>(this.getUrl(name), cachedAudio));
+      if (!cached || !this.musicEnabled || generation !== this.musicGeneration)
+        return;
+      const blob =
+        cached instanceof Blob
+          ? cached
+          : new Blob([cached], { type: "audio/mpeg" });
+      if (!blob.size) return;
+      this.musicObjectUrl = URL.createObjectURL(blob);
+      // 切换来源后忽略原先流式播放的异步回调。
+      const nextGeneration = ++this.musicGeneration;
+      audioEl.src = this.musicObjectUrl;
+      this.triggerMusicPlay(audioEl, nextGeneration);
+    } catch (error) {
+      if (generation === this.musicGeneration)
+        console.warn("无法读取音乐缓存", name, error);
+    }
+  }
+
+  private releaseMusicObjectUrl() {
+    if (this.musicObjectUrl) URL.revokeObjectURL(this.musicObjectUrl);
+    this.musicObjectUrl = undefined;
+  }
 
   /** 手势解锁或页面切回前台时同步尝试续播挂起的 BGM。 */
   private handleMusicResume = () => {
@@ -159,43 +206,22 @@ export class AudioManager {
     this.musicPendingPlay = true;
     this.engine.syncListeners();
     void this.engine.resumeContext();
+    const onFailure = (error: unknown) => {
+      if (generation !== this.musicGeneration || !this.musicEnabled) return;
+      const name = (error as { name?: string } | null)?.name;
+      // 换曲中断无需重试，自动播放受限则等待下次手势。
+      if (name === "AbortError" || name === "NotAllowedError") return;
+      this.handleMusicError();
+    };
     try {
-      const playResult = audioEl.play?.();
-      if (playResult && typeof playResult.then === "function") {
-        void playResult
-          .then(() => {
-            if (generation === this.musicGeneration && this.musicEnabled) {
-              this.musicPendingPlay = false;
-              this.engine.syncListeners();
-            }
-          })
-          .catch((error: unknown) => {
-            if (generation !== this.musicGeneration || !this.musicEnabled)
-              return;
-            const errName =
-              error instanceof Error
-                ? error.name
-                : (error as { name?: string } | null)?.name;
-            // 快速切歌导致的中断属于正常竞态，直接忽略。
-            if (errName === "AbortError") return;
-            // 自动播放受限，保留挂起状态并在下次手势同步唤醒。
-            if (errName === "NotAllowedError") {
-              this.musicPendingPlay = true;
-              this.engine.syncListeners();
-              return;
-            }
-            this.musicPendingPlay = false;
-            this.engine.syncListeners();
-            console.warn("Unable to play music", this.currentMusicPath, error);
-          });
-      } else {
-        this.musicPendingPlay = false;
-        this.engine.syncListeners();
-      }
+      void Promise.resolve(audioEl.play()).then(() => {
+        if (generation === this.musicGeneration && this.musicEnabled) {
+          this.musicPendingPlay = false;
+          this.engine.syncListeners();
+        }
+      }, onFailure);
     } catch (error) {
-      if (generation === this.musicGeneration && this.musicEnabled) {
-        console.warn("Unable to play music", this.currentMusicPath, error);
-      }
+      onFailure(error);
     }
   }
 
@@ -208,6 +234,7 @@ export class AudioManager {
     if (!audioEl) return;
 
     const generation = ++this.musicGeneration;
+    this.musicFallbackAttempted = false;
     this.currentMusicPath = name;
     const url = this.getUrl(name);
 
@@ -220,6 +247,7 @@ export class AudioManager {
     }
 
     audioEl.pause?.();
+    this.releaseMusicObjectUrl();
     audioEl.src = url;
     if (!this.musicResumeUnregister) {
       this.musicResumeUnregister = this.engine.registerResumeHook(
@@ -236,6 +264,7 @@ export class AudioManager {
     this.musicPendingPlay = false;
     this.musicResumeUnregister?.();
     this.musicResumeUnregister = undefined;
+    this.releaseMusicObjectUrl();
     if (!this.musicElement) return;
     this.musicElement.pause?.();
     // 使用 removeAttribute("src") + load() 释放媒体缓冲，避免赋值空串触发错误请求。
@@ -252,7 +281,7 @@ export class AudioManager {
     this.effectVolume = clampAudioVolume(volume);
     this.engine.setEffectsActive(enabled);
     this.engine.setEffectVolume(enabled ? this.effectVolume : 0);
-    if (!enabled) {
+    if (!enabled || !this.effectVolume) {
       this.effectGeneration++;
       this.engine.stopAllEffects();
     }
@@ -260,19 +289,14 @@ export class AudioManager {
 
   public async playEffect(effect: AudioActionType, volume: number) {
     const name = getEffectName(effect);
-    if (!name) return;
+    if (!name || !this.effectsEnabled) return;
 
-    this.effectsEnabled = true;
     this.effectVolume = clampAudioVolume(volume);
     const ctx = this.engine.getContext();
     if (!ctx) return;
     this.engine.setEffectsActive(true);
     this.engine.setEffectVolume(this.effectVolume);
-    // 在同步手势调用栈内立即尝试唤醒 AudioContext，避免 await 解码返回后脱离手势栈被 WebKit 拦截。
-    if (ctx.state !== "running" && ctx.state !== "closed") {
-      void this.engine.resumeContext();
-    }
-
+    const request = this.engine.beginEffect();
     const generation = this.effectGeneration;
     let buffer: AudioBuffer | undefined;
     try {
@@ -289,7 +313,7 @@ export class AudioManager {
     // 加载和解码期间若音效已被静音或关闭，立即中止播放。
     if (!buffer || generation !== this.effectGeneration || !this.effectsEnabled)
       return;
-    this.engine.playEffectBuffer(buffer);
+    this.engine.playEffectBuffer(buffer, request);
   }
 
   /** 释放管理器与关联资源（主要用于单元测试隔离）。 */

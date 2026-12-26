@@ -13,7 +13,11 @@ import type { SparsePlaceSlot } from "./placeStore.ts";
 // 与 protocol.ts 对齐的只读数值常量，避免在 Node strip-only 模式下值导入 TS namespace/enum。
 const ZONE_DECK = 0;
 const ZONE_HAND = 1;
+const ZONE_MZONE = 2;
 const ZONE_EXTRA = 6;
+const HINT_ZONE = 11;
+// 与决斗盘的区域高亮时长一致；到期后界面停止绘制，但区域列表可能仍保留。
+const ZONE_HINT_DURATION_MS = 1600;
 const PLAYER_FIRST = 1;
 const PLAYER_SECOND = 2;
 const PLAYER_OBSERVER = 3;
@@ -76,6 +80,59 @@ export interface PlainPlayerSnapshot {
   state: ygopro.StocHsPlayerChange.State;
 }
 
+export interface RawHint {
+  rawHintType: number;
+  rawHintData: number;
+  rawHintPlayer: number;
+}
+
+export interface DuelHint extends HintState {
+  rawHint?: RawHint;
+  /** 未加我方或对方前缀的原文，供判断提示是否已被其他消息覆盖。 */
+  rawHintText?: string;
+  /** 区域高亮可与后来的文字提示同时存在。 */
+  zoneHint?: RawHint;
+  detailCardCode?: number;
+}
+
+interface HintHistory extends History {
+  rawHint?: RawHint;
+}
+
+/** 额外怪兽区的两个协议位置对应同一格，优先显示当前视角一侧的编号。 */
+export function formatZoneHint(
+  locations: NonNullable<HintState["zones"]>,
+  isMe: MatState["isMe"],
+) {
+  const zones = locations.filter(
+    (location) =>
+      location.zone !== ZONE_MZONE ||
+      location.sequence < 5 ||
+      isMe(location.controller) ||
+      !locations.some(
+        (other) =>
+          other.zone === location.zone &&
+          other.controller !== location.controller &&
+          other.sequence === 11 - location.sequence,
+      ),
+  );
+  const names = zones.map(({ controller, zone, sequence }) => {
+    const side = isMe(controller) ? "我方" : "对方";
+    const name =
+      zone === ZONE_MZONE
+        ? sequence < 5
+          ? `怪兽区 ${sequence + 1}`
+          : `额外怪兽区 ${sequence - 4}`
+        : sequence < 5
+        ? `魔陷区 ${sequence + 1}`
+        : sequence === 5
+        ? "场地区"
+        : `灵摆区 ${sequence - 5}`;
+    return `${side}${name}`;
+  });
+  return { zones, text: `选择区域：${names.join("、")}` };
+}
+
 export interface PlainMatSnapshot {
   game: number;
   swapped: boolean;
@@ -111,12 +168,15 @@ export interface PlainMatSnapshot {
     directAttack: boolean;
   } | null;
   playerHints: Record<number, Record<number, number>>;
-  hint: HintState;
+  hint: DuelHint;
+  zoneHintActive: boolean;
+  matchKill?: number;
   players: (PlainPlayerSnapshot | undefined)[];
 }
 
 export interface PlainHistoryEntry {
   card: number;
+  rawHint?: RawHint;
   /** 以 swapped === false 为统一基准记录的是否属于对手，切换视角时直接取反。 */
   baseOpponent: boolean;
   currentLocation?: PlainCardLocation;
@@ -161,7 +221,6 @@ export interface DuelStoreAdapter {
     | "playerHints"
     | "deckReserved"
     | "waitingForPlayer"
-    | "hint"
     | "currentPlayer"
     | "phase"
     | "unimplemented"
@@ -172,6 +231,8 @@ export interface DuelStoreAdapter {
     | "isMe"
   > & {
     chainSetting?: MatState["chainSetting"];
+    hint: DuelHint;
+    matchKill?: number;
     observerSide: number;
     clearAttackPresentation?: () => void;
     clearPhaseCommands?: () => void;
@@ -195,7 +256,7 @@ export interface DuelStoreAdapter {
     snapshotNonDefaultSlots: () => SparsePlaceSlot[];
   };
   historyStore: {
-    historys: History[];
+    historys: HintHistory[];
   };
   roomStore: {
     players: (PlainPlayerSnapshot | undefined)[];
@@ -203,6 +264,7 @@ export interface DuelStoreAdapter {
   getGame: () => number;
   setGame: (game: number) => void;
   getSwapped: () => boolean;
+  hintZones: typeof import("../api/duelHints.ts").hintZones;
   fetchCard: (code: number) => CardMeta;
   wrapMeta: (meta: CardMeta) => CardMeta;
   createCard: (card: CardType) => CardType;
@@ -230,7 +292,11 @@ function makeLocation(
 export class ReplayHistoryLog {
   private readonly games = new Map<number, PlainHistoryEntry[]>();
 
-  sync(game: number, historys: readonly History[], swapped: boolean): number {
+  sync(
+    game: number,
+    historys: readonly HintHistory[],
+    swapped: boolean,
+  ): number {
     let entries = this.games.get(game);
     if (!entries) {
       entries = [];
@@ -240,6 +306,7 @@ export class ReplayHistoryLog {
       const item = historys[i];
       entries.push({
         card: item.card,
+        rawHint: item.rawHint && { ...item.rawHint },
         baseOpponent: swapped ? !item.opponent : item.opponent,
         currentLocation: item.currentLocation
           ? clonePlainLocation(item.currentLocation)
@@ -258,16 +325,18 @@ export class ReplayHistoryLog {
     game: number,
     length: number,
     targetSwapped: boolean,
+    zoneHint: (hint: RawHint) => ReturnType<typeof formatZoneHint>,
     createLocation?: (loc: PlainCardLocation) => ygopro.CardLocation,
-  ): History[] {
+  ): HintHistory[] {
     const entries = this.games.get(game);
     if (!entries || length <= 0) return [];
     const count = Math.min(length, entries.length);
-    const restored: History[] = new Array(count);
+    const restored: HintHistory[] = new Array(count);
     for (let i = 0; i < count; i++) {
       const item = entries[i];
       restored[i] = {
         card: item.card,
+        rawHint: item.rawHint && { ...item.rawHint },
         opponent: targetSwapped ? !item.baseOpponent : item.baseOpponent,
         currentLocation: item.currentLocation
           ? makeLocation(item.currentLocation, createLocation)
@@ -276,7 +345,10 @@ export class ReplayHistoryLog {
         target: item.target
           ? makeLocation(item.target, createLocation)
           : undefined,
-        text: item.text,
+        text:
+          item.rawHint?.rawHintType === HINT_ZONE
+            ? zoneHint(item.rawHint).text
+            : item.text,
         player: item.player,
         chainIndex: item.chainIndex,
       };
@@ -397,6 +469,15 @@ export function estimateCheckpointBytes(checkpoint: {
   return bytes;
 }
 
+function cloneDuelHint(hint: DuelHint): DuelHint {
+  return {
+    ...hint,
+    rawHint: hint.rawHint && { ...hint.rawHint },
+    zoneHint: hint.zoneHint && { ...hint.zoneHint },
+    zones: hint.zones?.map((zone) => ({ ...zone })),
+  };
+}
+
 /** 从当前对局 Store 采集一份无 Proxy 紧凑纯数据 Checkpoint。 */
 export function captureDuelCheckpoint(
   adapter: DuelStoreAdapter,
@@ -511,14 +592,13 @@ export function captureDuelCheckpoint(
       ? { ...matStore.attackDeclaration }
       : null,
     playerHints: clonePlayerHints(matStore.playerHints),
-    hint: {
-      code: matStore.hint.code,
-      msg: matStore.hint.msg,
-      esHint: matStore.hint.esHint,
-      esSelectHint: matStore.hint.esSelectHint,
-      zones: matStore.hint.zones?.map((z) => ({ ...z })),
-      zoneHintAt: matStore.hint.zoneHintAt,
-    },
+    hint: cloneDuelHint(matStore.hint),
+    zoneHintActive: Boolean(
+      matStore.hint.zones?.length &&
+        matStore.hint.zoneHintAt &&
+        Date.now() < matStore.hint.zoneHintAt + ZONE_HINT_DURATION_MS,
+    ),
+    matchKill: matStore.matchKill,
     players: roomStore.players.map((player) =>
       player ? { ...player } : undefined,
     ),
@@ -850,14 +930,28 @@ export function reconcileDuelCheckpoint(
       }
     : null;
   matStore.playerHints = clonePlayerHints(mat.playerHints);
-  matStore.hint = {
-    code: mat.hint.code,
-    msg: mat.hint.msg,
-    esHint: mat.hint.esHint,
-    esSelectHint: mat.hint.esSelectHint,
-    zones: mat.hint.zones?.map((z) => ({ ...z })),
-    zoneHintAt: mat.hint.zoneHintAt,
-  };
+  matStore.matchKill = mat.matchKill;
+  const zoneHint = ({ rawHintData, rawHintPlayer }: RawHint) =>
+    formatZoneHint(
+      adapter.hintZones(rawHintData, rawHintPlayer),
+      matStore.isMe,
+    );
+  const hint = cloneDuelHint(mat.hint);
+  const raw = hint.rawHint;
+  if (flipView && raw && hint.rawHintText !== undefined) {
+    const mine = matStore.isMe(raw.rawHintPlayer);
+    const previous = (mine ? "对方" : "我方") + hint.rawHintText;
+    if (hint.esHint === previous) {
+      if (raw.rawHintType === HINT_ZONE) hint.rawHintText = zoneHint(raw).text;
+      hint.esHint = (mine ? "我方" : "对方") + hint.rawHintText;
+    }
+  }
+  if (flipView && hint.zones?.length && hint.zoneHint) {
+    hint.zones = zoneHint(hint.zoneHint).zones;
+  }
+  hint.zoneHintAt =
+    mat.zoneHintActive && hint.zones?.length ? Date.now() : undefined;
+  matStore.hint = hint;
 
   // 2. 原地 UUID 稳定复用调和 cardStore.inner
   const existing = cardStore.inner;
@@ -1068,6 +1162,7 @@ export function reconcileDuelCheckpoint(
     mat.game,
     checkpoint.historyLength,
     targetSwapped,
+    zoneHint,
     adapter.createLocation,
   );
 

@@ -7,9 +7,15 @@ import { ActiveActionProcess } from "../activeActionProcess";
 import { BattlePresentation } from "../battlePresentation";
 import type { CardType } from "../cardStore";
 import { registerDuelDialogReset, runDuelCleanup } from "../duelDialogs";
+import type { DuelHint } from "../plainDuelState";
 import { type NeosStore } from "../shared";
 import { remainingTime } from "./clock";
-import { ChainSetting, InitInfo, MatState } from "./types";
+import {
+  ChainSetting,
+  InitInfo,
+  MatState,
+  type PendingAuthoritativeTimeLimit,
+} from "./types";
 
 /**
  * 根据controller判断是自己还是对方。
@@ -86,7 +92,28 @@ const initInfo: MatState["initInfo"] = proxy({
   },
 });
 
-const initialState: Omit<MatState, "reset" | "clearPhaseCommands"> = {
+interface OrderedTimeLimits
+  extends Omit<MatState["timeLimits"], "set" | "stageAuthoritative"> {
+  pendingAuthoritative:
+    | (PendingAuthoritativeTimeLimit & { packetSeq?: number })
+    | null;
+  set(controller: number, time: number, packetSeq?: number): void;
+  stageAuthoritative(
+    controller: number,
+    leftTime: number,
+    serverArrivedAt: number,
+    generation?: number,
+    packetSeq?: number,
+  ): void;
+}
+
+interface InitialMatState
+  extends Omit<MatState, "reset" | "clearPhaseCommands"> {
+  timeLimits: OrderedTimeLimits;
+  hint: DuelHint;
+}
+
+const initialState: InitialMatState = {
   chains: [],
   attackMessage: null,
   attackDeclaration: null,
@@ -105,13 +132,22 @@ const initialState: Omit<MatState, "reset" | "clearPhaseCommands"> = {
     me: -1,
     op: -1,
     of: (controller: number) => matStore.timeLimits[getWhom(controller)],
-    set: (controller: number, time: number) => {
+    set: (controller, time, packetSeq) => {
       matStore.stopClock();
-      matStore.timeLimits.pendingAuthoritative = null;
-      matStore.timeLimits[getWhom(controller)] = Math.max(0, time);
-      matStore.timeLimits.limit = Math.max(matStore.timeLimits.limit, time);
-      matStore.timeLimits.activePlayer = controller;
-      matStore.timeLimits.receivedAt = Date.now();
+      const clock = matStore.timeLimits;
+      clock[getWhom(controller)] = Math.max(0, time);
+      clock.limit = Math.max(clock.limit, time);
+      // 较早的重置只更新基准，较晚到达的读秒仍等到交互开始再激活。
+      const pendingSeq = clock.pendingAuthoritative?.packetSeq;
+      if (
+        packetSeq !== undefined &&
+        pendingSeq !== undefined &&
+        pendingSeq > packetSeq
+      )
+        return;
+      clock.pendingAuthoritative = null;
+      clock.activePlayer = controller;
+      clock.receivedAt = Date.now();
     },
     noteAuthoritativeStart: (selfType: number, tagSeats?: [number, number]) => {
       const nextGen = matStore.timeLimits.authoritativeGeneration + 1;
@@ -145,6 +181,7 @@ const initialState: Omit<MatState, "reset" | "clearPhaseCommands"> = {
       leftTime: number,
       serverArrivedAt: number,
       generation = matStore.timeLimits.authoritativeGeneration,
+      packetSeq,
     ) => {
       const clamped = Math.max(0, leftTime);
       matStore.timeLimits.pendingAuthoritative = {
@@ -152,6 +189,7 @@ const initialState: Omit<MatState, "reset" | "clearPhaseCommands"> = {
         leftTime: clamped,
         serverArrivedAt,
         generation,
+        packetSeq,
       };
       matStore.timeLimits.limit = Math.max(matStore.timeLimits.limit, clamped);
     },
@@ -254,6 +292,7 @@ export class MatStore implements MatState, NeosStore {
   selfType = initialState.selfType;
   waitingForPlayer = initialState.waitingForPlayer;
   hint = initialState.hint;
+  matchKill?: number;
   currentPlayer = initialState.currentPlayer;
   phase = initialState.phase;
   unimplemented = initialState.unimplemented;
@@ -357,6 +396,7 @@ export class MatStore implements MatState, NeosStore {
     this.selfType = ygopro.StocTypeChange.SelfType.UNKNOWN;
     this.waitingForPlayer = false;
     this.hint = { code: -1 };
+    this.matchKill = undefined;
     this.currentPlayer = -1;
     this.phase = {
       currentPhase: ygopro.StocGameMessage.MsgNewPhase.PhaseType.UNKNOWN,
@@ -389,6 +429,7 @@ registerDuelDialogReset(() => {
   matStore.playerHints = {};
   matStore.waitingForPlayer = false;
   matStore.hint.zones = [];
+  matStore.hint.detailCardCode = undefined;
 });
 
 // @ts-ignore 挂到全局，便于调试

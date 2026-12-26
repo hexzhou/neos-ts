@@ -20,7 +20,16 @@ export const DUEL_CARD_POSITION = {
   FACEDOWN_DEFENSE: 3,
   FACEUP: 4,
   FACEDOWN: 5,
+  DEFENSE: 7,
 } as const;
+
+export function isDefensePosition(position: number): boolean {
+  return (
+    position === DUEL_CARD_POSITION.DEFENSE ||
+    position === DUEL_CARD_POSITION.FACEUP_DEFENSE ||
+    position === DUEL_CARD_POSITION.FACEDOWN_DEFENSE
+  );
+}
 
 export interface ZoneCountLocation {
   readonly controller: number;
