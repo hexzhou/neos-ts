@@ -19,6 +19,7 @@ function deckCard(code: number) {
   if (!Number.isSafeInteger(code) || code <= 0 || code > 0xffffffff) return;
   const card = fetchCard(code);
   if (card.text.name && card.data.type && !isToken(card.data.type)) return card;
+  return undefined;
 }
 
 function matches(query: string | number) {

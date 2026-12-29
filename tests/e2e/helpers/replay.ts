@@ -318,7 +318,7 @@ export async function snapshotDuelDom(page: Page): Promise<DuelDomSnapshot> {
       }));
     });
 
-  const lifePoints = await page
+  const lifePoints: PlayerLifeSnapshot[] = await page
     .getByTestId("duel-player-life")
     .evaluateAll((nodes) => {
       const readStringAttr = (node: Element, name: string) => {

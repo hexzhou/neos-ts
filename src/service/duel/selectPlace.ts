@@ -8,7 +8,7 @@ import { captureRequest } from "./request";
 
 type MsgSelectPlace = ygopro.StocGameMessage.MsgSelectPlace;
 
-export default async (container: Container, selectPlace: MsgSelectPlace) => {
+export default (container: Container, selectPlace: MsgSelectPlace) => {
   const conn = container.conn;
   const context = container.context;
   resetPlacement();

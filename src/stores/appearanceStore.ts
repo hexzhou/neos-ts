@@ -2,7 +2,7 @@ import { proxy, subscribe } from "valtio";
 
 import { duelAssetUrl } from "@/api/duelAssets";
 import sleeves from "@/config/sleeves.json";
-import i18next from "@/ui/I18N/resources";
+import i18next from "@/infra/i18n";
 
 export type SleeveSlot = "meMain" | "meExtra" | "opMain" | "opExtra";
 const key = "__neos_appearance__";

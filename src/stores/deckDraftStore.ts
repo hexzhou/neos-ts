@@ -3,14 +3,9 @@ import YGOProDeck from "ygopro-deck-encode";
 
 import { mgetDeck } from "@/api/mdproDeck";
 import i18next from "@/infra/i18n";
-import { editDeckStore, hasDeckEdits } from "@/ui/BuildDeck/store";
-import {
-  type EditingDeck,
-  editingDeckToIDeck,
-  iDeckToEditingDeck,
-} from "@/ui/BuildDeck/utils";
 
 import { DeckDraft } from "./deckDraft";
+import { editDeckStore, hasDeckEdits } from "./deckEditorStore";
 import {
   cloudDeckId,
   deckLibraryStore,
@@ -18,13 +13,18 @@ import {
   upgradeReleasedCards,
 } from "./deckLibraryStore";
 import { deckStore } from "./deckStore";
+import {
+  type EditingDeck,
+  editingDeckToIDeck,
+  iDeckToEditingDeck,
+} from "./editingDeck";
 import { initStore } from "./initStore";
 import { personalCloudDeckStore } from "./personalCloudDeckStore";
 
 export const deckDraftStore: DeckDraft<EditingDeck> = new DeckDraft({
   editor: {
     read: () => editingDeckToIDeck(editDeckStore),
-    prepare: iDeckToEditingDeck,
+    prepare: async (deck) => iDeckToEditingDeck(deck),
     apply: (deck) => editDeckStore.set(deck),
     rename: (name) => {
       editDeckStore.deckName = name;
@@ -77,6 +77,7 @@ export const deckDraftStore: DeckDraft<EditingDeck> = new DeckDraft({
       // 离线或读取期间状态已变时，不能用展示缓存取得自动保存权限。
       return;
     }
+    return undefined;
   },
   select: (id) => deckLibraryStore.select(id),
   preview: async (id) => {

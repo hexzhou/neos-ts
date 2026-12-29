@@ -237,7 +237,6 @@ test("resolveGameMessageCardCodes normalizes YRP3D cards, reveal bits, hints and
           controller: 0,
           location: 4,
           sequence: 0,
-          position: 1,
         },
         desc: ((OLD_CODE << 4) | 2) >>> 0,
         chainCount: 1,

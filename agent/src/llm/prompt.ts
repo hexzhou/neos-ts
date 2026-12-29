@@ -1,5 +1,4 @@
 import { toLegalActions } from "../duel/actions.ts";
-
 import type {
   AgentConfig,
   AgentPrivateAction,

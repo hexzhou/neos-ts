@@ -40,9 +40,7 @@ test.describe("live select_option interaction", () => {
     "Set PLAYWRIGHT_LIVE=1 to run tests against the real ygopro server.",
   );
 
-  test("chooses a maintenance cost option", async ({
-    page,
-  }, testInfo) => {
+  test("chooses a maintenance cost option", async ({ page }, testInfo) => {
     testInfo.setTimeout(Number(process.env.LIVE_E2E_TIMEOUT ?? 180000));
 
     await installOnlyLiveDeck(page, await readYdkDeck(DECK, DECK_NAME));

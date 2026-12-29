@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import Module from "node:module";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { build } from "esbuild";
+
+import { loadCjsBundle } from "../../scripts/ci/cjs-bundle.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const { outputFiles } = await build({
@@ -30,11 +31,11 @@ const { outputFiles } = await build({
   ],
 });
 const filename = path.join(root, ".mdpro-api-unit.cjs");
-const module = new Module(filename);
-module.filename = filename;
-module.paths = Module._nodeModulePaths(root);
-module._compile(outputFiles![0].text, filename);
-const api = module.exports;
+const loaded = loadCjsBundle<typeof import("../../src/api/mdproDeck/index")>(
+  outputFiles![0].text,
+  filename,
+);
+const api = loaded;
 
 const upload = {
   userId: 12345,

@@ -1,5 +1,7 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import initSqlJs from "sql.js";
+
+import { test } from "./offline";
 
 let database: Buffer;
 
@@ -29,6 +31,9 @@ async function setup(page: Page) {
   await page.clock.install({ time: new Date("2026-10-24T00:00:00Z") });
   await page.clock.pauseAt(new Date("2026-10-24T00:00:01Z"));
   await page.evaluate(async () => {
+    const { makeTestTransport } = await import(
+      "/tests/e2e/helpers/transport.ts"
+    );
     // 只统计 LifeBar 发起的计时任务，避免把路由或连接检测混入结果。
     const pending = new Set<number>();
     let scheduled = 0;
@@ -38,7 +43,11 @@ async function setup(page: Page) {
     const clearTimeout = window.clearTimeout.bind(window);
     const clearInterval = window.clearInterval.bind(window);
     const wrap = (repeat: boolean) =>
-      ((callback, delay, ...args) => {
+      ((
+        callback: (...args: unknown[]) => void,
+        delay?: number,
+        ...args: unknown[]
+      ) => {
         const start = repeat ? interval : timeout;
         if (
           typeof callback !== "function" ||
@@ -47,7 +56,7 @@ async function setup(page: Page) {
           return start(callback, delay, ...args);
         scheduled++;
         const id = start(() => {
-          if (!repeat) pending.delete(id);
+          if (!repeat) if (typeof id === "number") pending.delete(id);
           callbacks++;
           callback(...args);
         }, delay);
@@ -57,11 +66,11 @@ async function setup(page: Page) {
     window.setTimeout = wrap(false);
     window.setInterval = wrap(true);
     window.clearTimeout = (id) => {
-      pending.delete(id);
+      if (typeof id === "number") pending.delete(id);
       clearTimeout(id);
     };
     window.clearInterval = (id) => {
-      pending.delete(id);
+      if (typeof id === "number") pending.delete(id);
       clearInterval(id);
     };
     window.__readClockProbe = () => ({
@@ -72,11 +81,14 @@ async function setup(page: Page) {
 
     const { initUIContainer } = await import("/src/container/compat.ts");
     const { matStore, roomStore } = await import("/src/stores/index.ts");
-    initUIContainer({
-      isClosed: () => false,
-      close: () => {},
-      ws: { readyState: WebSocket.OPEN, send: () => {} },
-    });
+    initUIContainer(
+      makeTestTransport({
+        isClosed: () => false,
+        close: () => {},
+        ws: { readyState: WebSocket.OPEN, send: () => {} },
+      }),
+      "custom",
+    );
     matStore.selfType = 1;
     matStore.currentPlayer = 0;
     roomStore.timeLimit = 120;

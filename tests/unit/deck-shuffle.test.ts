@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  deckShuffleX,
   deckShuffleProgress,
+  deckShuffleX,
 } from "../../src/ui/Duel/PlayMat/Card/springs/deckShuffle.ts";
 
 for (const side of [1, -1]) {

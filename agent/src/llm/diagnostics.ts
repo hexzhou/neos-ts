@@ -5,9 +5,6 @@
  * provider wiring, and response validation without opening Neos or a browser.
  */
 import { inspectCodexAuth } from "../auth/codexAuth.ts";
-import { createLlmClient, validateLlmRuntimeConfig } from "./client.ts";
-import { validateDecisionResponse } from "./schema.ts";
-
 import type {
   AgentConfig,
   AgentPrivateAction,
@@ -16,6 +13,8 @@ import type {
   LlmDecisionResponse,
   LlmVisibleAction,
 } from "../types.ts";
+import { createLlmClient, validateLlmRuntimeConfig } from "./client.ts";
+import { validateDecisionResponse } from "./schema.ts";
 
 export interface LlmProviderCheck {
   /** Whether the provider returned a valid decision for the synthetic request. */

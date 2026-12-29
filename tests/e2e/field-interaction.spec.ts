@@ -1,10 +1,12 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import initSqlJs from "sql.js";
 
 import { collectPrivateActions } from "../../agent/src/duel/actions";
 import { executePrivateAction } from "../../agent/src/duel/executor";
 import { observeDuel } from "../../agent/src/duel/observe";
+import type { SelectionFixture } from "./browser-fixtures";
 import { expectReadableInspector } from "./helpers/card-geometry";
+import { test } from "./offline";
 
 let database: Buffer;
 test.beforeAll(async () => {
@@ -43,6 +45,9 @@ async function setup(page: Page, { diagnostics = false } = {}) {
   await page.goto("/match");
   await expect(page.getByTestId("match-deck-select")).toBeVisible();
   await page.evaluate(async (diagnostics) => {
+    const { makeTestTransport } = await import(
+      "/tests/e2e/helpers/transport.ts"
+    );
     const { initializeApp } = await import("/src/ui/Layout/utils.ts");
     await initializeApp();
     const { initUIContainer, getUIContainer } = await import(
@@ -51,19 +56,22 @@ async function setup(page: Page, { diagnostics = false } = {}) {
     const { matStore, cardStore } = await import("/src/stores/index.ts");
     const { ygopro } = await import("/src/api/index.ts");
     window.__sent = [];
-    initUIContainer({
-      isClosed: () => false,
-      close: () => {},
-      ws: {
-        readyState: WebSocket.OPEN,
-        send: (data) => window.__sent.push([...data]),
-      },
-    });
+    initUIContainer(
+      makeTestTransport({
+        isClosed: () => false,
+        close: () => {},
+        ws: {
+          readyState: WebSocket.OPEN,
+          send: (data) => window.__sent.push([...data]),
+        },
+      }),
+      "custom",
+    );
     matStore.selfType = 1;
     matStore.currentPlayer = 0;
     const make = (
-      uuid,
-      sequence,
+      uuid: string,
+      sequence: number,
       controller = 0,
       zone = ygopro.CardZone.MZONE,
     ) => ({
@@ -115,13 +123,17 @@ async function setup(page: Page, { diagnostics = false } = {}) {
       const { resetDuelDialogs } = await import("/src/stores/duelDialogs.ts");
       resetDuelDialogs();
       window.__sent = [];
-      const infos = (ids) =>
+      const infos = (ids: string[]) =>
         ids.map((id, index) => {
           const card = cardStore.inner.find((c) => c.uuid === id);
           return {
-            code: card.code,
-            location: card.location,
+            code: card!.code,
+            location: card!.location,
             response: index,
+            release_param: 0,
+            level: 1,
+            level1: 1,
+            level2: 0,
             ...(options.values?.[index] ?? {}),
           };
         });
@@ -131,24 +143,30 @@ async function setup(page: Page, { diagnostics = false } = {}) {
         const { default: handler } = await import(
           "/src/service/duel/selectCard.ts"
         );
-        void handler(getUIContainer(), { ...base, cards });
+        void handler(getUIContainer(), { player: 0, ...base, cards });
       } else if (kind === "tribute") {
         const { default: handler } = await import(
           "/src/service/duel/selectTribute.ts"
         );
-        void handler(getUIContainer(), { ...base, selectable_cards: cards });
+        void handler(getUIContainer(), {
+          player: 0,
+          ...base,
+          selectable_cards: cards,
+        });
       } else if (kind === "sum") {
         const { default: handler } = await import(
           "/src/service/duel/selectSum.ts"
         );
         const must = (options.must ?? []).map((id, response) => ({
-          code: cardStore.inner.find((c) => c.uuid === id).code,
-          location: cardStore.inner.find((c) => c.uuid === id).location,
+          code: cardStore.inner.find((c) => c.uuid === id)!.code,
+          location: cardStore.inner.find((c) => c.uuid === id)!.location,
           level1: 1,
           level2: 1,
           response,
         }));
         void handler(getUIContainer(), {
+          player: 0,
+          level_sum: 1,
           ...base,
           overflow: 0,
           ...options,
@@ -164,6 +182,7 @@ async function setup(page: Page, { diagnostics = false } = {}) {
           response: cards.length + index,
         }));
         void handler(getUIContainer(), {
+          player: 0,
           finishable: false,
           ...base,
           selectable_cards: cards,
@@ -205,7 +224,7 @@ async function setup(page: Page, { diagnostics = false } = {}) {
 const card = (page: Page, uuid: string) =>
   page.locator(`[data-testid="duel-card"][data-card-uuid="${uuid}"]`);
 const sent = (page: Page) => page.evaluate(() => window.__sent);
-const choose = (page: Page, kind: string, options: object) =>
+const choose = (page: Page, kind: string, options: SelectionFixture) =>
   page.evaluate(({ kind, options }) => window.__choose(kind, options), {
     kind,
     options,
@@ -249,11 +268,13 @@ async function setupNamedCards(page: Page) {
     const { cardStore } = await import("/src/stores/index.ts");
     const { fetchCard } = await import("/src/api/index.ts");
     const { genCard } = await import("/src/service/utils/genCard.ts");
-    cardStore.inner = [
-      ["name-me", 0, 0, 1000001],
-      ["name-opponent", 2, 1, 1000001],
-      ["name-alternate", 1, 0, 1000003],
-    ].map(([uuid, sequence, controller, code]) => {
+    cardStore.inner = (
+      [
+        ["name-me", 0, 0, 1000001],
+        ["name-opponent", 2, 1, 1000001],
+        ["name-alternate", 1, 0, 1000003],
+      ] as const
+    ).map(([uuid, sequence, controller, code]) => {
       const meta = fetchCard(code);
       return genCard({
         ...window.__make(uuid, sequence, controller),
@@ -389,7 +410,7 @@ test("renamed cards retain names through control changes and clear names on leav
       );
       const source = cardStore.inner.find((card) => card.uuid === "name-me");
       const meta = fetchCard(1000001);
-      Object.assign(source, {
+      Object.assign(source!, {
         ...window.__make("name-me", 0),
         code: meta.id,
         meta,
@@ -398,7 +419,9 @@ test("renamed cards retain names through control changes and clear names on leav
       await window.__query(0, 4, 0, 0x4, [1000002]);
       if (transition === "set-position") {
         await posChange(getUIContainer(), {
+          pre_position: 0,
           card_info: {
+            code: 0,
             controller: 0,
             location: ygopro.CardZone.MZONE,
             sequence: 0,
@@ -409,8 +432,8 @@ test("renamed cards retain names through control changes and clear names on leav
         await window.__query(0, 4, 0, 0x2, [0x08000400]);
       } else {
         await move(getUIContainer(), {
-          code: source.code,
-          from: source.location,
+          code: source!.code,
+          from: source!.location,
           to: new ygopro.CardLocation({
             controller: transition === "control" ? 1 : 0,
             zone:
@@ -424,7 +447,7 @@ test("renamed cards retain names through control changes and clear names on leav
           reason: 0,
         });
       }
-      return source.meta.data.alias;
+      return source!.meta.data.alias;
     }, transition);
     expect(alias, transition).toBe(transition === "control" ? 1000002 : 0);
     await expect(name).toContainText(
@@ -480,7 +503,9 @@ test("field state resets on zone changes, overlay attachment and setting, but su
       const container = getUIContainer();
       if (transition === "set-position") {
         await posChange(container, {
+          pre_position: 0,
           card_info: {
+            code: 0,
             controller: 0,
             location: ygopro.CardZone.MZONE,
             sequence: 0,
@@ -493,7 +518,9 @@ test("field state resets on zone changes, overlay attachment and setting, but su
       } else {
         const to = new ygopro.CardLocation({
           controller: transition === "control" ? 1 : 0,
-          zone: ygopro.CardZone[transition] ?? ygopro.CardZone.MZONE,
+          zone:
+            ygopro.CardZone[transition as keyof typeof ygopro.CardZone] ??
+            ygopro.CardZone.MZONE,
           sequence: transition === "overlay" ? 1 : 0,
           position:
             transition === "set-move"
@@ -562,7 +589,9 @@ test("field state resets on zone changes, overlay attachment and setting, but su
     );
     const { ygopro } = await import("/src/api/index.ts");
     await posChange(getUIContainer(), {
+      pre_position: 0,
       card_info: {
+        code: 0,
         controller: 0,
         location: ygopro.CardZone.MZONE,
         sequence: 0,
@@ -600,7 +629,12 @@ test("negation is displayed only on face-up field cards even when query status i
         ].flatMap((position) =>
           [false, true].map((is_overlay) => {
             source.status = status;
-            Object.assign(source.location, { zone, position, is_overlay });
+            source.location = {
+              ...source.location,
+              zone,
+              position,
+              is_overlay,
+            };
             return {
               actual: isCardDisabled(source),
               expected:
@@ -639,7 +673,7 @@ test("incomplete summon hints appear only before detail text and update with que
       ]) {
         for (const status of [0, 8]) {
           const source = window.__make("hint", 0, 0, zone);
-          source.meta.data.type = source.originalData.type = type;
+          source.meta.data.type = source.originalData!.type = type;
           source.status = status;
           results.push({
             actual: hasIncompleteSummon(source),
@@ -648,13 +682,19 @@ test("incomplete summon hints appear only before detail text and update with que
               [ygopro.CardZone.GRAVE, ygopro.CardZone.REMOVED].includes(zone) &&
               status === 0,
           });
-          source.location.position = ygopro.CardPosition.FACEDOWN_DEFENSE;
+          source.location = {
+            ...source.location,
+            position: ygopro.CardPosition.FACEDOWN_DEFENSE,
+          };
           results.push({
             actual: hasIncompleteSummon(source),
             expected: false,
           });
-          source.location.position = ygopro.CardPosition.FACEUP_ATTACK;
-          source.location.is_overlay = true;
+          source.location = {
+            ...source.location,
+            position: ygopro.CardPosition.FACEUP_ATTACK,
+          };
+          source.location = { ...source.location, is_overlay: true };
           results.push({
             actual: hasIncompleteSummon(source),
             expected: false,
@@ -663,7 +703,7 @@ test("incomplete summon hints appear only before detail text and update with que
       }
     }
     const source = window.__make("hint", 0, 0, ygopro.CardZone.GRAVE);
-    source.meta.data.type = source.originalData.type = 0x41;
+    source.meta.data.type = source.originalData!.type = 0x41;
     source.meta.text.desc = "卡片效果文本";
     cardStore.inner = [source];
     const { displayCardListModal } = await import(
@@ -742,15 +782,20 @@ for (const width of [1280, 390, 320]) {
       targets.forEach((target, index) => {
         target.code = 1000001 + index;
         target.meta = fetchCard(target.code);
-        target.location.zone = ygopro.CardZone.SZONE;
-        target.location.position = ygopro.CardPosition.FACEDOWN_DEFENSE;
+        target.location = { ...target.location, zone: ygopro.CardZone.SZONE };
+        target.location = {
+          ...target.location,
+          position: ygopro.CardPosition.FACEDOWN_DEFENSE,
+        };
       });
       showCardModal(source);
       void selectCard(getUIContainer(), {
+        player: 0,
         cancelable: true,
         min: 1,
         max: 1,
         cards: targets.map((target, response) => ({
+          release_param: 0,
           code: target.code,
           location: target.location,
           response,
@@ -769,7 +814,7 @@ for (const width of [1280, 390, 320]) {
     await card(page, "b").click();
     await expect(detail).toHaveAttribute("data-card-code", "1000002");
     await page.getByTestId("field-selection-submit").click();
-    expect((await sent(page)).at(-1).slice(2)).toEqual([1, 1, 1]);
+    expect((await sent(page)).at(-1)!.slice(2)).toEqual([1, 1, 1]);
   });
 }
 
@@ -793,7 +838,7 @@ test("tribute, sum and incremental field selection preview mandatory and selecte
   await card(page, "b").click();
   await expect(detail).toHaveAttribute("data-card-code", "1000002");
   await page.getByTestId("field-selection-submit").click();
-  expect((await sent(page)).at(-1).slice(2)).toEqual([1, 1, 1]);
+  expect((await sent(page)).at(-1)!.slice(2)).toEqual([1, 1, 1]);
 
   await choose(page, "sum", {
     ids: ["a", "b"],
@@ -811,12 +856,12 @@ test("tribute, sum and incremental field selection preview mandatory and selecte
   await card(page, "b").click();
   await expect(detail).toHaveAttribute("data-card-code", "1000002");
   await page.getByTestId("field-selection-submit").click();
-  expect((await sent(page)).at(-1).slice(2)).toEqual([1, 2, 0, 1]);
+  expect((await sent(page)).at(-1)!.slice(2)).toEqual([1, 2, 0, 1]);
 
   await choose(page, "unselect", { ids: ["a"], selected: ["b"] });
   await card(page, "b").click();
   await expect(detail).toHaveAttribute("data-card-code", "1000002");
-  expect((await sent(page)).at(-1).slice(2)).toEqual([1, 1, 1]);
+  expect((await sent(page)).at(-1)!.slice(2)).toEqual([1, 1, 1]);
 
   await choose(page, "card", { ids: ["a", "b", "c"], min: 2, max: 2 });
   await card(page, "a").click();
@@ -829,7 +874,7 @@ test("tribute, sum and incremental field selection preview mandatory and selecte
   await expect(detail).toHaveAttribute("data-card-code", "1000003");
   await expect(card(page, "c")).toHaveAttribute("data-card-selected", "false");
   await page.getByTestId("field-selection-submit").click();
-  expect((await sent(page)).at(-1).slice(2)).toEqual([1, 2, 0, 1]);
+  expect((await sent(page)).at(-1)!.slice(2)).toEqual([1, 2, 0, 1]);
 });
 
 test("field previews use the message identity without revealing unknown cards or retaining stale details", async ({
@@ -856,16 +901,25 @@ test("field previews use the message identity without revealing unknown cards or
         const target = cardStore.inner[0];
         target.code = liveCode;
         target.meta = fetchCard(liveCode);
-        target.location.zone = ygopro.CardZone.SZONE;
-        target.location.position = ygopro.CardPosition.FACEDOWN_ATTACK;
+        target.location = { ...target.location, zone: ygopro.CardZone.SZONE };
+        target.location = {
+          ...target.location,
+          position: ygopro.CardPosition.FACEDOWN_ATTACK,
+        };
         showCardModal(cardStore.inner[1]);
         window.__sent = [];
         void selectCard(getUIContainer(), {
+          player: 0,
           cancelable: true,
           min: 1,
           max: 1,
           cards: [
-            { code: messageCode, location: target.location, response: 7 },
+            {
+              release_param: 0,
+              code: messageCode,
+              location: target.location,
+              response: 7,
+            },
           ],
         });
       },
@@ -883,7 +937,7 @@ test("field previews use the message identity without revealing unknown cards or
         card(page, "a").getByTestId("duel-set-card-preview"),
       ).toHaveCount(0);
     await page.getByTestId("field-selection-submit").click();
-    expect((await sent(page)).at(-1).slice(2)).toEqual([1, 1, 7]);
+    expect((await sent(page)).at(-1)!.slice(2)).toEqual([1, 1, 7]);
   }
 });
 
@@ -898,14 +952,16 @@ test("known set backrow cards follow the Neos animation setting regardless of sy
     const { SZONE, MZONE, EXTRA } = ygopro.CardZone;
     const { FACEDOWN_ATTACK, FACEUP_ATTACK, FACEDOWN_DEFENSE } =
       ygopro.CardPosition;
-    cardStore.inner = [
-      ["set-me", 0, SZONE, 1, 1000001, FACEDOWN_ATTACK],
-      ["set-op", 1, SZONE, 1, 1000002, FACEDOWN_ATTACK],
-      ["unknown-op", 1, SZONE, 2, 0, FACEDOWN_ATTACK],
-      ["faceup", 0, SZONE, 3, 1000001, FACEUP_ATTACK],
-      ["monster", 0, MZONE, 0, 1000001, FACEDOWN_DEFENSE],
-      ["extra", 0, EXTRA, 0, 1000001, FACEDOWN_DEFENSE],
-    ].map(([uuid, controller, zone, sequence, code, position]) =>
+    cardStore.inner = (
+      [
+        ["set-me", 0, SZONE, 1, 1000001, FACEDOWN_ATTACK],
+        ["set-op", 1, SZONE, 1, 1000002, FACEDOWN_ATTACK],
+        ["unknown-op", 1, SZONE, 2, 0, FACEDOWN_ATTACK],
+        ["faceup", 0, SZONE, 3, 1000001, FACEUP_ATTACK],
+        ["monster", 0, MZONE, 0, 1000001, FACEDOWN_DEFENSE],
+        ["extra", 0, EXTRA, 0, 1000001, FACEDOWN_DEFENSE],
+      ] as const
+    ).map(([uuid, controller, zone, sequence, code, position]) =>
       genCard({
         ...window.__make(uuid, sequence, controller, zone),
         code,
@@ -977,15 +1033,15 @@ test("known set backrow cards follow the Neos animation setting regardless of sy
     const { cardStore } = await import("/src/stores/index.ts");
     await posChange(getUIContainer(), {
       card_info: {
+        code: 1000001,
         controller: 0,
         location: ygopro.CardZone.SZONE,
         sequence: 1,
       },
-      prev_position: ygopro.CardPosition.FACEDOWN_ATTACK,
+      pre_position: ygopro.CardPosition.FACEDOWN_ATTACK,
       cur_position: ygopro.CardPosition.FACEUP_ATTACK,
-      code: 1000001,
     });
-    cardStore.inner.find((c) => c.uuid === "set-op").code = 0;
+    cardStore.inner.find((c) => c.uuid === "set-op")!.code = 0;
   });
   await expect(previews).toHaveCount(0);
 });
@@ -1004,7 +1060,7 @@ test("field card selection replaces a single choice, collects multiple choices a
   await card(page, "c").click();
   expect(await sent(page)).toEqual([]);
   await page.getByTestId("field-selection-submit").click();
-  expect((await sent(page)).at(-1).slice(2)).toEqual([1, 1, 1]);
+  expect((await sent(page)).at(-1)!.slice(2)).toEqual([1, 1, 1]);
   await expect(card(page, "b")).toHaveAttribute("data-card-selected", "false");
   await choose(page, "card", { ids: ["a", "b", "c"], min: 2, max: 2 });
   await card(page, "a").click();
@@ -1017,14 +1073,17 @@ test("field card selection replaces a single choice, collects multiple choices a
   await expect(page.getByTestId("field-selection-submit")).toBeEnabled();
   await page.screenshot({ path: info.outputPath("field-selection.png") });
   await page.getByTestId("field-selection-submit").click();
-  expect((await sent(page)).at(-1).slice(2)).toEqual([1, 2, 0, 1]);
+  expect((await sent(page)).at(-1)!.slice(2)).toEqual([1, 2, 0, 1]);
   await choose(page, "card", { ids: ["a", "b"] });
   await page.getByTestId("field-selection-cancel").click();
-  expect((await sent(page)).at(-1).slice(2)).toEqual([1, 255, 255, 255, 255]);
+  expect((await sent(page)).at(-1)!.slice(2)).toEqual([1, 255, 255, 255, 255]);
   await page.evaluate(async () => {
     const { cardStore } = await import("/src/stores/index.ts");
     const { ygopro } = await import("/src/api/index.ts");
-    cardStore.inner[1].location.zone = ygopro.CardZone.HAND;
+    cardStore.inner[1].location = {
+      ...cardStore.inner[1].location,
+      zone: ygopro.CardZone.HAND,
+    };
   });
   await choose(page, "card", { ids: ["a", "b"] });
   const field = page.getByTestId("field-selection");
@@ -1046,7 +1105,7 @@ test("field card selection replaces a single choice, collects multiple choices a
   await page.screenshot({ path: info.outputPath("mixed-hand-selection.png") });
   await expect(card(page, "a")).toHaveAttribute("data-card-selectable", "true");
   await field.getByTestId("field-selection-submit").click();
-  expect((await sent(page)).at(-1).slice(2)).toEqual([1, 1, 1]);
+  expect((await sent(page)).at(-1)!.slice(2)).toEqual([1, 1, 1]);
 });
 
 for (const touch of [false, true]) {
@@ -1353,14 +1412,25 @@ async function offerSameSlotEffects(
       const candidates = ids.map((id, i) => {
         const card = cardStore.inner.find((c) => c.uuid === id);
         return {
-          code: card.code,
-          location: card.location,
+          code: card!.code,
+          location: card!.location,
           response: responses[i] ?? i,
           forced: true,
           effect_description: description,
         };
       });
-      void chain(getUIContainer(), { chains: candidates, special_count: 0 });
+      void chain(getUIContainer(), {
+        player: 0,
+        forced: false,
+        hint0: 0,
+        hint1: 0,
+        chains: candidates.map((candidate) => ({
+          ...candidate,
+          flag: 0,
+          effect_description: candidate.effect_description ?? 0,
+        })),
+        special_count: 0,
+      });
     },
     { ids, responses, description },
   );
@@ -1574,7 +1644,7 @@ test("incremental material selection cancels and finishes from the bottom tips",
   await expect(page.getByTestId("field-selection-cancel")).toBeEnabled();
   await expect(page.getByTestId("field-selection-submit")).toHaveCount(0);
   await card(page, "a").click();
-  expect((await sent(page)).at(-1).slice(2)).toEqual([1, 1, 0]);
+  expect((await sent(page)).at(-1)!.slice(2)).toEqual([1, 1, 0]);
   await expect(page.getByTestId("field-selection")).not.toBeVisible();
 
   await choose(page, "unselect", {
@@ -1589,7 +1659,7 @@ test("incremental material selection cancels and finishes from the bottom tips",
     path: info.outputPath("incremental-selection-tips.png"),
   });
   await page.getByTestId("field-selection-cancel").click();
-  expect((await sent(page)).at(-1).slice(2)).toEqual([1, 255, 255, 255, 255]);
+  expect((await sent(page)).at(-1)!.slice(2)).toEqual([1, 255, 255, 255, 255]);
   await expect(card(page, "a")).toHaveAttribute("data-card-selected", "false");
   await expect(card(page, "b")).toHaveAttribute(
     "data-card-selectable",
@@ -1616,19 +1686,22 @@ test("incremental material selection cancels and finishes from the bottom tips",
     "完成选择",
   );
   await page.getByTestId("field-selection-submit").click();
-  expect((await sent(page)).at(-1).slice(2)).toEqual([1, 255, 255, 255, 255]);
+  expect((await sent(page)).at(-1)!.slice(2)).toEqual([1, 255, 255, 255, 255]);
   await expect(page.getByTestId("field-selection")).not.toBeVisible();
 
   await page.evaluate(async () => {
     const { cardStore } = await import("/src/stores/index.ts");
     const { ygopro } = await import("/src/api/index.ts");
-    cardStore.inner[0].location.zone = ygopro.CardZone.GRAVE;
+    cardStore.inner[0].location = {
+      ...cardStore.inner[0].location,
+      zone: ygopro.CardZone.GRAVE,
+    };
   });
   await choose(page, "unselect", { ids: ["a"] });
   await expect(modal(page)).toBeVisible();
   await expect(page.getByTestId("field-selection")).not.toBeVisible();
   await page.locator('[data-testid="duel-select-card-cancel"]:visible').click();
-  expect((await sent(page)).at(-1).slice(2)).toEqual([1, 255, 255, 255, 255]);
+  expect((await sent(page)).at(-1)!.slice(2)).toEqual([1, 255, 255, 255, 255]);
 });
 
 test("Zoroa field-first targeting preserves cancellation and then offers graveyard targets", async ({
@@ -1646,12 +1719,12 @@ test("Zoroa field-first targeting preserves cancellation and then offers graveya
       const bytes = [15, 0, Number(cancelable), 1, 1, cards.length];
       for (const card of cards) {
         const code = new Uint8Array(4);
-        new DataView(code.buffer).setUint32(0, card.code, true);
+        new DataView(code.buffer).setUint32(0, card!.code, true);
         bytes.push(
           ...code,
-          card.location.controller,
-          card.location.zone === ygopro.CardZone.GRAVE ? 0x10 : 0x04,
-          card.location.sequence,
+          card!.location.controller,
+          card!.location.zone === ygopro.CardZone.GRAVE ? 0x10 : 0x04,
+          card!.location.sequence,
           1,
         );
       }
@@ -1666,7 +1739,7 @@ test("Zoroa field-first targeting preserves cancellation and then offers graveya
   });
   expect(await sent(page)).toEqual([]);
   await page.getByTestId("field-selection-cancel").click();
-  expect((await sent(page)).at(-1).slice(2)).toEqual([1, 255, 255, 255, 255]);
+  expect((await sent(page)).at(-1)!.slice(2)).toEqual([1, 255, 255, 255, 255]);
   await page.evaluate(() =>
     window.__selectTarget(false, ["op", "grave-target"]),
   );
@@ -1676,7 +1749,7 @@ test("Zoroa field-first targeting preserves cancellation and then offers graveya
     .locator('[data-testid="duel-select-card-option"][data-card-zone="GRAVE"]')
     .click();
   await field.getByTestId("field-selection-submit").click();
-  expect((await sent(page)).at(-1).slice(2)).toEqual([1, 1, 1]);
+  expect((await sent(page)).at(-1)!.slice(2)).toEqual([1, 1, 1]);
 
   // 普通的不可取消单候选仍然可以自动提交。
   await page.evaluate(async () => {
@@ -1703,7 +1776,7 @@ test("tribute contributions, mixed sum values, mandatory cards and minimal overf
   await card(page, "a").click();
   await expect(page.getByTestId("field-selection-submit")).toBeEnabled();
   await page.getByTestId("field-selection-submit").click();
-  expect((await sent(page)).at(-1).slice(2)).toEqual([1, 1, 0]);
+  expect((await sent(page)).at(-1)!.slice(2)).toEqual([1, 1, 0]);
   await choose(page, "tribute", {
     ids: ["a", "b"],
     min: 2,
@@ -1711,7 +1784,7 @@ test("tribute contributions, mixed sum values, mandatory cards and minimal overf
     values: [{ level: 2 }, { level: 1 }],
   });
   await page.getByTestId("field-selection-cancel").click();
-  expect((await sent(page)).at(-1).slice(2)).toEqual([1, 255, 255, 255, 255]);
+  expect((await sent(page)).at(-1)!.slice(2)).toEqual([1, 255, 255, 255, 255]);
   await choose(page, "sum", {
     ids: ["a", "b", "d"],
     must: ["c"],
@@ -1735,7 +1808,7 @@ test("tribute contributions, mixed sum values, mandatory cards and minimal overf
   await card(page, "b").click();
   await expect(page.getByTestId("field-selection-submit")).toBeEnabled();
   await page.getByTestId("field-selection-submit").click();
-  expect((await sent(page)).at(-1).slice(2)).toEqual([1, 3, 0, 0, 1]);
+  expect((await sent(page)).at(-1)!.slice(2)).toEqual([1, 3, 0, 0, 1]);
   await choose(page, "sum", {
     ids: ["a", "b", "c"],
     min: 0,
@@ -1753,12 +1826,13 @@ test("tribute contributions, mixed sum values, mandatory cards and minimal overf
   );
   await card(page, "c").click();
   await page.getByTestId("field-selection-submit").click();
-  expect((await sent(page)).at(-1).slice(2)).toEqual([1, 2, 0, 1]);
+  expect((await sent(page)).at(-1)!.slice(2)).toEqual([1, 2, 0, 1]);
   // The modal must accept the same mixed-level combination.
   await page.evaluate(async () => {
     const { cardStore } = await import("/src/stores/index.ts");
     const { ygopro } = await import("/src/api/index.ts");
-    for (const c of cardStore.inner) c.location.zone = ygopro.CardZone.GRAVE;
+    for (const c of cardStore.inner)
+      c.location = { ...c.location, zone: ygopro.CardZone.GRAVE };
   });
   await choose(page, "sum", {
     ids: ["a", "b"],
@@ -1774,7 +1848,7 @@ test("tribute contributions, mixed sum values, mandatory cards and minimal overf
   await modal(page).getByTestId("duel-select-card-option").nth(0).click();
   await modal(page).getByTestId("duel-select-card-option").nth(1).click();
   await page.locator('[data-testid="duel-select-card-submit"]:visible').click();
-  expect((await sent(page)).at(-1).slice(2)).toEqual([1, 2, 0, 1]);
+  expect((await sent(page)).at(-1)!.slice(2)).toEqual([1, 2, 0, 1]);
 });
 
 test("overlay candidates keep their identity and can be unselected without binding the host", async ({
@@ -1801,6 +1875,7 @@ test("overlay candidates keep their identity and can be unselected without bindi
     cardStore.inner.push(material);
     window.__found = cardStore.find(material.location)?.uuid;
     void handler(getUIContainer(), {
+      player: 0,
       finishable: true,
       cancelable: true,
       min: 1,
@@ -1819,7 +1894,7 @@ test("overlay candidates keep their identity and can be unselected without bindi
   );
   await option.click();
   await page.locator('[data-testid="duel-select-card-submit"]:visible').click();
-  expect((await sent(page)).at(-1).slice(2)).toEqual([1, 1, 4]);
+  expect((await sent(page)).at(-1)!.slice(2)).toEqual([1, 1, 4]);
 });
 
 test("field markers use live queries and Link highlights respect both players and shared extra zones", async ({
@@ -1833,9 +1908,9 @@ test("field markers use live queries and Link highlights respect both players an
       "/src/common.ts"
     );
     const link = cardStore.inner.find((c) => c.uuid === "c");
-    link.meta.data.type = 1 | TYPE_LINK;
-    link.meta.data.linkMarkers = 64 | 256 | 8 | 32;
-    link.meta.data.link = 4;
+    link!.meta.data.type = 1 | TYPE_LINK;
+    link!.meta.data.linkMarkers = 64 | 256 | 8 | 32;
+    link!.meta.data.link = 4;
     const opponent = window.__make("op-link", 5, 1);
     opponent.meta.data.type = 1 | TYPE_LINK;
     opponent.meta.data.linkMarkers = 1 | 2 | 4;
@@ -1916,10 +1991,13 @@ test("field markers use live queries and Link highlights respect both players an
     [4 | 0x100000, "counter-trap"],
     [2 | 0x80, "ritual"],
   ]) {
-    await page.evaluate((type) => window.__query(0, 8, 1, 8, [type]), type);
+    await page.evaluate(
+      (type) => window.__query(0, 8, 1, 8, [Number(type)]),
+      type,
+    );
     await expect(
       card(page, "spell").getByTestId("field-card-spell-type"),
-    ).toHaveAttribute("data-kind", kind);
+    ).toHaveAttribute("data-kind", String(kind));
   }
   await page.screenshot({ path: info.outputPath("field-markers.png") });
   await page.emulateMedia({ forcedColors: "active" });
@@ -1957,9 +2035,15 @@ for (const layout of ["horizontal", "reverse", "opponent", "vertical"]) {
         layout === "vertical" ? ygopro.CardZone.SZONE : ygopro.CardZone.MZONE,
       );
       if (layout === "horizontal" || layout === "opponent")
-        source.location.position = ygopro.CardPosition.FACEUP_DEFENSE;
+        source.location = {
+          ...source.location,
+          position: ygopro.CardPosition.FACEUP_DEFENSE,
+        };
       if (layout === "reverse")
-        target.location.position = ygopro.CardPosition.FACEUP_DEFENSE;
+        target.location = {
+          ...target.location,
+          position: ygopro.CardPosition.FACEUP_DEFENSE,
+        };
       matStore.selfType = ygopro.StocTypeChange.SelfType.PLAYER1;
       cardStore.inner = [target, source];
       matStore.chainCards = [
@@ -2085,8 +2169,8 @@ test("equipment and persistent target events draw distinct relations and clear o
     const { ygopro } = await import("/src/api/index.ts");
     const source = cardStore.inner.find((c) => c.uuid === "a");
     await move(getUIContainer(), {
-      code: source.code,
-      from: source.location,
+      code: source!.code,
+      from: source!.location,
       to: new ygopro.CardLocation({
         controller: 1,
         zone: ygopro.CardZone.MZONE,
@@ -2113,6 +2197,7 @@ test("equipment and persistent target events draw distinct relations and clear o
     const { ygopro } = await import("/src/api/index.ts");
     const base = {
       card_info: {
+        code: 0,
         controller: 1,
         location: ygopro.CardZone.MZONE,
         sequence: 1,
@@ -2120,10 +2205,12 @@ test("equipment and persistent target events draw distinct relations and clear o
     };
     await posChange(getUIContainer(), {
       ...base,
+      pre_position: ygopro.CardPosition.FACEUP_ATTACK,
       cur_position: ygopro.CardPosition.FACEDOWN_DEFENSE,
     });
     await posChange(getUIContainer(), {
       ...base,
+      pre_position: ygopro.CardPosition.FACEUP_ATTACK,
       cur_position: ygopro.CardPosition.FACEUP_ATTACK,
     });
   });
@@ -2137,8 +2224,8 @@ test("equipment and persistent target events draw distinct relations and clear o
     const { ygopro } = await import("/src/api/index.ts");
     const source = cardStore.inner.find((c) => c.uuid === "a");
     await move(getUIContainer(), {
-      code: source.code,
-      from: source.location,
+      code: source!.code,
+      from: source!.location,
       to: new ygopro.CardLocation({
         controller: 0,
         zone: ygopro.CardZone.GRAVE,
@@ -2214,14 +2301,14 @@ test("xyz materials stay attached to their own host without temporary field flig
     ) => {
       const target = cardStore.inner.find((c) => c.uuid === id);
       const message = {
-        code: target.code,
+        code: target!.code,
         from: new ygopro.CardLocation({
-          zone: target.location.zone,
-          controller: target.location.controller,
-          sequence: target.location.sequence,
-          position: target.location.position,
-          is_overlay: target.location.is_overlay,
-          overlay_sequence: target.location.overlay_sequence,
+          zone: target!.location.zone,
+          controller: target!.location.controller,
+          sequence: target!.location.sequence,
+          position: target!.location.position,
+          is_overlay: target!.location.is_overlay,
+          overlay_sequence: target!.location.overlay_sequence,
         }),
         to: new ygopro.CardLocation({
           zone: ygopro.CardZone[zone],
@@ -2362,7 +2449,11 @@ test("overlay transfer during an xyz upgrade preserves source addresses until ea
     const { default: move } = await import("/src/service/duel/move.ts");
     const { REASON_MATERIAL } = await import("/src/common.ts");
     const { MZONE, EXTRA } = ygopro.CardZone;
-    const loc = (zone, sequence, overlayIndex = null) =>
+    const loc = (
+      zone: typeof MZONE | typeof EXTRA,
+      sequence: number,
+      overlayIndex: number | null = null,
+    ) =>
       new ygopro.CardLocation({
         controller: 0,
         zone,
@@ -2373,18 +2464,21 @@ test("overlay transfer during an xyz upgrade preserves source addresses until ea
       });
     const a = cardStore.inner.find((c) => c.uuid === "a");
     const b = cardStore.inner.find((c) => c.uuid === "b");
-    b.location = loc(MZONE, 0, 0);
-    const send = (from, to) =>
+    b!.location = loc(MZONE, 0, 0);
+    const send = (
+      from: InstanceType<typeof ygopro.CardLocation>,
+      to: InstanceType<typeof ygopro.CardLocation>,
+    ) =>
       move(getUIContainer(), {
-        code: a.code,
+        code: a!.code,
         from,
         to,
         reason: REASON_MATERIAL | 0x200000,
       });
     await send(loc(MZONE, 0), loc(EXTRA, 8, 0));
     const oldMaterialLocation = {
-      zone: b.location.zone,
-      sequence: b.location.sequence,
+      zone: b!.location.zone,
+      sequence: b!.location.sequence,
     };
     // The server still addresses the old material by the previous host's field location.
     await send(loc(MZONE, 0, 0), loc(EXTRA, 8, 1));
@@ -2393,13 +2487,13 @@ test("overlay transfer during an xyz upgrade preserves source addresses until ea
       expectedOldZone: MZONE,
       oldSequence: oldMaterialLocation.sequence,
       host: {
-        zone: a.location.zone,
-        overlay_sequence: a.location.overlay_sequence,
+        zone: a!.location.zone,
+        overlay_sequence: a!.location.overlay_sequence,
       },
       material: {
-        zone: b.location.zone,
-        sequence: b.location.sequence,
-        overlay_sequence: b.location.overlay_sequence,
+        zone: b!.location.zone,
+        sequence: b!.location.sequence,
+        overlay_sequence: b!.location.overlay_sequence,
       },
       expectedZone: EXTRA,
     };
@@ -2423,15 +2517,18 @@ test("generic FACEUP equipment and continuous targets stay visible across wire q
     const { cardStore } = await import("/src/stores/index.ts");
     const { ygopro } = await import("/src/api/index.ts");
     const equip = window.__make("faceup-equip", 0, 0, ygopro.CardZone.GRAVE);
-    equip.meta.data.type = equip.originalData.type = 2 | 0x40000;
+    equip.meta.data.type = equip.originalData!.type = 2 | 0x40000;
     const continuous = window.__make(
       "faceup-continuous",
       2,
       0,
       ygopro.CardZone.SZONE,
     );
-    continuous.meta.data.type = continuous.originalData.type = 2 | 0x20000;
-    continuous.location.position = ygopro.CardPosition.FACEUP;
+    continuous.meta.data.type = continuous.originalData!.type = 2 | 0x20000;
+    continuous.location = {
+      ...continuous.location,
+      position: ygopro.CardPosition.FACEUP,
+    };
     cardStore.inner.push(equip, continuous);
   });
   await expect(card(page, "faceup-equip")).toBeVisible();
@@ -2477,15 +2574,18 @@ test("generic FACEUP equipment and continuous targets stay visible across wire q
     const { getUIContainer } = await import("/src/container/compat.ts");
     const { ygopro } = await import("/src/api/index.ts");
     const card_info = {
+      code: 0,
       controller: 0,
       location: ygopro.CardZone.SZONE,
       sequence: 1,
     };
     await posChange(getUIContainer(), {
+      pre_position: 0,
       card_info,
       cur_position: ygopro.CardPosition.FACEUP_ATTACK,
     });
     await posChange(getUIContainer(), {
+      pre_position: 0,
       card_info,
       cur_position: ygopro.CardPosition.FACEUP,
     });
@@ -2554,7 +2654,7 @@ for (const { label, hasTouch, isMobile, width, height } of [
           '[data-testid="duel-zone"][data-zone="SZONE"][data-sequence="0"][data-place-selectable="true"]',
         )
         [interact]();
-      expect((await sent(page)).at(-1).slice(2)).toEqual([1, 0, 8, 0]);
+      expect((await sent(page)).at(-1)!.slice(2)).toEqual([1, 0, 8, 0]);
 
       await page.evaluate(() => window.__wire([2, 3, 0, 249, 1, 0, 0])); // HINTMSG_RTOHAND (505)
       await choose(page, "card", { ids: ["b", "c"], cancelable: false });
@@ -2596,7 +2696,7 @@ for (const { label, hasTouch, isMobile, width, height } of [
       }
       await submit[interact]();
       await expect(selection).toBeHidden();
-      expect((await sent(page)).at(-1).slice(2)).toEqual([1, 1, 1]);
+      expect((await sent(page)).at(-1)!.slice(2)).toEqual([1, 1, 1]);
 
       if (!isMobile) {
         // 宽视口（含 hasTouch 触屏电脑与平板横屏）下混合连锁/选卡画廊保持宽布局，4 张候选完整单排铺开无多余滚动条。
@@ -2721,10 +2821,10 @@ test.describe("landscape touch board", () => {
         await card(page, "a").tap();
         await card(page, "op").tap();
         await page.getByTestId("field-selection-submit").tap();
-        expect((await sent(page)).at(-1).slice(2)).toEqual([1, 2, 0, 2]);
+        expect((await sent(page)).at(-1)!.slice(2)).toEqual([1, 2, 0, 2]);
         await choose(page, "card", { ids: ["a", "e"] });
         await page.getByTestId("field-selection-cancel").tap();
-        expect((await sent(page)).at(-1).slice(2)).toEqual([
+        expect((await sent(page)).at(-1)!.slice(2)).toEqual([
           1, 255, 255, 255, 255,
         ]);
       }
@@ -2751,7 +2851,7 @@ test.describe("landscape touch board", () => {
       });
       await card(page, "hand0").tap();
       await page.getByTestId("duel-action-summon").tap();
-      expect((await sent(page)).at(-1).slice(3)).toEqual([0, 0, 0, 0]);
+      expect((await sent(page)).at(-1)!.slice(3)).toEqual([0, 0, 0, 0]);
       await page.evaluate(() =>
         window.__wire([11, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0]),
       );
@@ -2764,7 +2864,7 @@ test.describe("landscape touch board", () => {
       }
       await page.getByTestId("duel-phase-select").tap();
       await page.getByTestId("duel-phase-end").tap();
-      expect((await sent(page)).at(-1).slice(3)).toEqual([7, 0, 0, 0]);
+      expect((await sent(page)).at(-1)!.slice(3)).toEqual([7, 0, 0, 0]);
       expect(
         await page.evaluate(() => [window.scrollX, window.scrollY]),
       ).toEqual([0, 0]);
@@ -2870,7 +2970,7 @@ test.describe("small touch duels", () => {
       expect(await submit.boundingBox()).toEqual(button);
       await submit.tap();
       await expect(progress).toBeHidden();
-      expect((await sent(page)).at(-1).slice(3)).toEqual([2, 0, 2]);
+      expect((await sent(page)).at(-1)!.slice(3)).toEqual([2, 0, 2]);
 
       await page.evaluate(async () => {
         const { displayYesNoModal } = await import(
@@ -2887,7 +2987,7 @@ test.describe("small touch duels", () => {
       expect(await prompt.evaluate(scrollToEnd)).toBeGreaterThan(0);
       await page.getByTestId("duel-yesno-yes").tap();
       await expect(prompt).toBeHidden();
-      expect((await sent(page)).at(-1).slice(3)).toEqual([1, 0, 0, 0]);
+      expect((await sent(page)).at(-1)!.slice(3)).toEqual([1, 0, 0, 0]);
 
       await page.evaluate(() => window.__wire([18, 0, 1, 255, 252, 255, 255]));
       await expect(zone).toHaveAttribute("data-place-selectable", "true");
@@ -2895,7 +2995,7 @@ test.describe("small touch duels", () => {
         original.x + original.width / 2,
         original.y + original.height / 2,
       );
-      expect((await sent(page)).at(-1).slice(3)).toEqual([0, 8, 0]);
+      expect((await sent(page)).at(-1)!.slice(3)).toEqual([0, 8, 0]);
       const samples = await stop.evaluate((finish) => finish());
       await info.attach("field-coordinates.json", {
         body: JSON.stringify(samples),
@@ -2978,10 +3078,12 @@ test.describe("small touch duels", () => {
         "/src/service/duel/selectCard.ts"
       );
       void selectCard(getUIContainer(), {
+        player: 0,
         cancelable: true,
         min: 1,
         max: 1,
         cards: [0, 1].map((response) => ({
+          release_param: 0,
           code: 1000001 + response,
           response,
           location: new ygopro.CardLocation({
@@ -3704,9 +3806,11 @@ test.describe("small touch duels", () => {
       void displayCheckCounterModal({
         min: 2,
         counterType: 1,
-        options: [cardStore.inner[0], cardStore.inner.at(-1)].map(
-          ({ code, location }) => ({ code, location, max: 2 }),
-        ),
+        options: [cardStore.inner[0], cardStore.inner.at(-1)].map((card) => ({
+          code: card!.code,
+          location: card!.location,
+          max: 2,
+        })),
       });
     });
     const counter = page.getByTestId("field-counter");
@@ -3774,7 +3878,7 @@ for (const prompt of ["toggle", "counter"]) {
     await expect(target).toHaveAttribute("data-card-selectable", "true");
     const stale = await target.evaluate((old) => {
       window.__openField(1);
-      old.click();
+      (old as HTMLElement).click();
       return [window.__sent, window.__actions];
     });
     expect(stale).toEqual([[], []]);

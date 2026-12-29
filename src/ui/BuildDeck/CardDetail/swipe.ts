@@ -16,4 +16,5 @@ export function dismissDirection(
 ): DismissDirection | undefined {
   if (dx <= -48 && -dx > Math.abs(dy) * 1.5) return "left";
   if (canPullDown && dy >= 48 && dy > Math.abs(dx) * 1.5) return "down";
+  return undefined;
 }

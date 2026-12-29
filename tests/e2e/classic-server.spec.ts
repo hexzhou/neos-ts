@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import {
   YGOProCtosJoinGame,
   YGOProStocHsPlayerEnter,
@@ -7,6 +7,7 @@ import {
 } from "ygopro-msg-encode";
 
 import { mockLobbyResources } from "./helpers/lobbyResources";
+import { test } from "./offline";
 
 const addresses = {
   "408": "wss://koishi.momobako.com:1408/",
@@ -15,7 +16,22 @@ const addresses = {
 
 function joinConfirmation() {
   return Buffer.from(
-    new YGOProStocJoinGame().fromPartial({ info: { mode: 0 } }).toFullPayload(),
+    new YGOProStocJoinGame()
+      .fromPartial({
+        info: {
+          lflist: 0,
+          rule: 0,
+          duel_rule: 0,
+          no_check_deck: 0,
+          no_shuffle_deck: 0,
+          start_lp: 8000,
+          start_hand: 5,
+          draw_count: 1,
+          time_limit: 180,
+          mode: 0,
+        },
+      })
+      .toFullPayload(),
   );
 }
 

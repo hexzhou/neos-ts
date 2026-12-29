@@ -1,5 +1,7 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import initSqlJs from "sql.js";
+
+import { test } from "./offline";
 
 const oldCard = 100000001;
 const newCard = 101307067;

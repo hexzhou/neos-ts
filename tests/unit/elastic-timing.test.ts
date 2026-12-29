@@ -831,7 +831,6 @@ function makeLiveDuel(): import("../../src/middleware/socket.ts").LiveDuel {
     pendingChats: new Set(),
     turns: [],
     background: false,
-    interrupted: false,
   };
 }
 
@@ -1277,9 +1276,10 @@ test("Bo3 G2 首回合读秒保留：异步 start.ts -> resetDuel 清理 G1 场�
   assert.ok(cardStore.inner.length > 0);
   assert.equal(countTimeConfirms(conn.ws.sent), 1);
 
+  const readPending = () => matStore.timeLimits.pendingAuthoritative;
   // G1 结束收到 MSG_WIN：正常清除 G1 未决的 pendingAuthoritative。
   await conn.receiveFrame([game(MSG_WIN, 0, 1)]);
-  assert.equal(matStore.timeLimits.pendingAuthoritative, null);
+  assert.equal(readPending(), null);
 
   // Bo3 进入 G2：换边变为先攻（rawPlayerType=0 -> selfType=1），
   // G2 开局帧包含 MSG_START + MSG_DRAW + G2 首回合 STOC_TIME_LIMIT(player=0, left=240)。
@@ -1294,9 +1294,9 @@ test("Bo3 G2 首回合读秒保留：异步 start.ts -> resetDuel 清理 G1 场�
   assert.equal(matStore.selfType, 2);
   assert.equal(matStore.timeLimits.authoritativeSelfType, 1);
   assert.equal(countTimeConfirms(conn.ws.sent), 2);
-  assert.equal(matStore.timeLimits.pendingAuthoritative?.player, 0);
-  assert.equal(matStore.timeLimits.pendingAuthoritative?.leftTime, 240);
-  assert.equal(matStore.timeLimits.pendingAuthoritative?.generation, 2);
+  assert.equal(readPending()?.player, 0);
+  assert.equal(readPending()?.leftTime, 240);
+  assert.equal(readPending()?.generation, 2);
 
   // 异步队列稍后执行 G2 的 start.ts：因为 cardStore.inner.length > 0 会触发 resetDuel()！
   await onMsgStart(container, {
@@ -1311,13 +1311,13 @@ test("Bo3 G2 首回合读秒保留：异步 start.ts -> resetDuel 清理 G1 场�
   });
 
   // G2 首回合已提前暂存的 pendingAuthoritative 必须完好无损，绝不被 resetDuel() 抹除！
-  assert.notEqual(matStore.timeLimits.pendingAuthoritative, null);
-  assert.equal(matStore.timeLimits.pendingAuthoritative?.player, 0);
-  assert.equal(matStore.timeLimits.pendingAuthoritative?.leftTime, 240);
+  assert.notEqual(readPending(), null);
+  assert.equal(readPending()?.player, 0);
+  assert.equal(readPending()?.leftTime, 240);
   assert.equal(matStore.timeLimits.limit, 240);
 
   // 随后抵达 G2 首回合交互栅栏激活读秒，正确落在 G2 先攻己方 me 侧。
-  const arrivedAt = matStore.timeLimits.pendingAuthoritative!.serverArrivedAt;
+  const arrivedAt = readPending()!.serverArrivedAt;
   assert.equal(
     matStore.timeLimits.activatePendingAuthoritative(arrivedAt + 2100, 300_100),
     true,
@@ -1522,7 +1522,20 @@ test("双打断线重连恢复（DuelResume）在 MSG_RELOAD_FIELD 完成瞬间�
   // 推进 DuelResume 握手直至第 3 回合（side 0 轮换为搭档 seat 1 在场）的 MSG_RELOAD_FIELD，
   // 且同帧紧随一条 STOC_TIME_LIMIT(player=0, left=95)！
   const joinPayload = new wire.YGOProStocJoinGame()
-    .fromPartial({ info: { mode: 2 } })
+    .fromPartial({
+      info: {
+        lflist: 0,
+        rule: 0,
+        duel_rule: 0,
+        no_check_deck: 0,
+        no_shuffle_deck: 0,
+        start_lp: 8000,
+        start_hand: 5,
+        draw_count: 1,
+        time_limit: 180,
+        mode: 2,
+      },
+    })
     .toPayload();
   const joinPkt = new YgoProPacket(
     joinPayload.byteLength + 1,
@@ -1563,7 +1576,7 @@ test("双打断线重连恢复（DuelResume）在 MSG_RELOAD_FIELD 完成瞬间�
     deckCount: 35,
     handCount: 5,
     graveCount: 0,
-    banishCount: 0,
+    removedCount: 0,
     extraCount: 15,
     extraPCount: 0,
   };
@@ -1660,6 +1673,7 @@ test("cardStore 零脏缓存实时精确查卡，且抽卡/移位/变表示/洗�
   const oldLocRefs = topDeckBeforeDraw.map((c) => c.location);
 
   await onMsgDraw(container, {
+    count: 3,
     player: 0,
     cards: [89631139, 46986414, 74677422],
   });
@@ -1682,7 +1696,7 @@ test("cardStore 零脏缓存实时精确查卡，且抽卡/移位/变表示/洗�
     .sort((a, b) => b.location.sequence - a.location.sequence)[0];
   const prevNotify = valtioNotifyCount;
   movedUuids.length = 0;
-  await onMsgDraw(container, { player: 1, cards: [0] });
+  await onMsgDraw(container, { count: 1, player: 1, cards: [0] });
   assert.ok(valtioNotifyCount > prevNotify);
   assert.equal(cardStore.at(ygopro.CardZone.HAND, 1, 0)?.uuid, opTopCard.uuid);
   assert.equal(movedUuids.includes(opTopCard.uuid), true);
@@ -1729,7 +1743,7 @@ test("cardStore 零脏缓存实时精确查卡，且抽卡/移位/变表示/洗�
       location: ygopro.CardZone.MZONE,
       sequence: 2,
     },
-    prev_position: ygopro.CardPosition.FACEDOWN_DEFENSE,
+    pre_position: ygopro.CardPosition.FACEDOWN_DEFENSE,
     cur_position: ygopro.CardPosition.FACEUP_ATTACK,
   });
   assert.notEqual(hand0.location, locBeforePos);
@@ -1882,7 +1896,7 @@ test("cardStore 零脏缓存实时精确查卡，且抽卡/移位/变表示/洗�
   assert.equal(cardStore.at(ygopro.CardZone.DECK, 0).length, 0);
 
   // 即使测试脚本直接原地修改 card.location.sequence，零脏缓存实时扫描也立即可见
-  hand0.location.sequence = 4;
+  hand0.location = { ...hand0.location, sequence: 4 };
   assert.equal(cardStore.at(ygopro.CardZone.MZONE, 0, 4)?.uuid, hand0.uuid);
   assert.equal(cardStore.at(ygopro.CardZone.MZONE, 0, 2), undefined);
 

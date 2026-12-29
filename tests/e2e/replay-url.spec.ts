@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 import {
   finishedReplayFixture,
@@ -8,6 +8,7 @@ import {
 } from "../helpers/localReplayResources";
 import { mockLobbyResources } from "./helpers/lobbyResources";
 import { uploadReplay } from "./helpers/replay";
+import { test } from "./offline";
 
 const origin = "https://replays.example";
 const replayPath = "tests/e2e/fixtures/replays/1/replay.yrp3d";
@@ -88,9 +89,11 @@ test("Chrome blocks the same 200 replay without CORS permission", async ({
     if (requestId === replayId) corsError = corsErrorStatus?.corsError;
   });
   const body = await readFile(replayPath, "base64");
-  cdp.on("Fetch.requestPaused", ({ requestId }) =>
-    cdp.send("Fetch.fulfillRequest", { requestId, responseCode: 200, body }),
-  );
+  cdp.on("Fetch.requestPaused", ({ requestId }) => {
+    cdp
+      .send("Fetch.fulfillRequest", { requestId, responseCode: 200, body })
+      .catch((error: Error) => console.error(error));
+  });
   await page.goto(link(direct), { waitUntil: "domcontentloaded" });
   await expect(page.getByRole("alert")).toContainText("无法下载录像");
   await expect.poll(() => corsError).toBe("MissingAllowOriginHeader");

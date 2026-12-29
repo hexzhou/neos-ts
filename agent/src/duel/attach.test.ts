@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { takeGrant, type GrantHandle } from "./duelPage.ts";
-import { loadAgentConfig } from "../config.ts";
+
 import type {
   Decision,
   DuelAgent,
 } from "../../../src/service/duel/agent/session.ts";
-import { buildAttachedRequest } from "./attachedRequest.ts";
+import { loadAgentConfig } from "../config.ts";
 import { fixtureDecision, runAttached } from "./attach.ts";
+import { buildAttachedRequest } from "./attachedRequest.ts";
+import { type GrantHandle, takeGrant } from "./duelPage.ts";
 
 function settings(command: string, ...args: string[]) {
   const base = ["--cdp-port", "9222", "--base-url", "http://localhost:5173"];

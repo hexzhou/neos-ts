@@ -16,7 +16,8 @@ import styles from "./index.module.scss";
 
 /** 正在组卡的zone，包括main/extra/side
  * 该组件内部没有引用任何store，是解耦的*/
-export type Type = "main" | "extra" | "side";
+export type { DeckZone as Type } from "@/stores/editingDeck";
+import type { DeckZone as Type } from "@/stores/editingDeck";
 export const DeckZone: React.FC<{
   type: Type;
   heading?: string;

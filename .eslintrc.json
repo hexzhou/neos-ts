@@ -1,21 +1,30 @@
 {
+  "root": true,
   "parser": "@typescript-eslint/parser",
-  "extends": [
-    "plugin:prettier/recommended",
-    "plugin:valtio/recommended"
-  ],
-  "plugins": [
-    "@typescript-eslint",
-    "simple-import-sort"
-  ],
+  "parserOptions": {
+    "projectService": true
+  },
+  "extends": ["plugin:prettier/recommended", "plugin:valtio/recommended"],
+  "plugins": ["@typescript-eslint", "simple-import-sort"],
   "rules": {
-    "simple-import-sort/imports": "warn",
-    "simple-import-sort/exports": "warn",
-    "eqeqeq": "warn",
-    "@typescript-eslint/consistent-type-definitions": [
+    "simple-import-sort/imports": "error",
+    "simple-import-sort/exports": "error",
+    "eqeqeq": "error",
+    "valtio/state-snapshot-rule": "error",
+    "valtio/avoid-this-in-proxy": "error",
+    "@typescript-eslint/no-floating-promises": "error",
+    "@typescript-eslint/no-misused-promises": [
       "error",
-      "interface"
+      {
+        "checksVoidReturn": {
+          "attributes": false
+        }
+      }
     ],
+    "@typescript-eslint/await-thenable": "error",
+    "@typescript-eslint/no-for-in-array": "error",
+    "@typescript-eslint/no-implied-eval": "error",
+    "@typescript-eslint/consistent-type-definitions": ["error", "interface"],
     "no-unused-vars": "off",
     "@typescript-eslint/no-unused-vars": [
       "error",
@@ -26,10 +35,110 @@
       }
     ]
   },
-  "settings": {
-    "import/resolver": {
-      "node": true,
-      "typescript": true
+  "overrides": [
+    {
+      "files": [
+        "src/api/**/*",
+        "src/infra/**/*",
+        "src/stores/**/*",
+        "src/middleware/**/*",
+        "src/service/**/*"
+      ],
+      "rules": {
+        "@typescript-eslint/no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": [
+                  "@/ui",
+                  "@/ui/**",
+                  "/src/ui",
+                  "/src/ui/**",
+                  "../ui",
+                  "../ui/**",
+                  "../**/ui",
+                  "../**/ui/**"
+                ],
+                "allowTypeImports": true,
+                "message": "Keep shared functionality below the UI layer."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/service/duel/**/*.ts"],
+      "rules": {
+        "@typescript-eslint/no-floating-promises": [
+          "error",
+          {
+            "ignoreVoid": false
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "src/**/*.{ts,tsx}",
+        "worker/**/*.{ts,tsx}",
+        "neos-assets/**/*.{ts,tsx}"
+      ],
+      "rules": {
+        "lazy-engines": "error",
+        "ticker-sleep": "error"
+      }
+    },
+    {
+      "files": ["src/**/*.tsx"],
+      "rules": {
+        "jsx-list-key": "error"
+      }
+    },
+    {
+      "files": ["src/ui/**/*.tsx"],
+      "excludedFiles": [
+        "src/ui/**/YgoCard/**",
+        "src/ui/**/YgoCard.tsx",
+        "src/ui/Duel/PlayMat/Bg/FieldArtwork.tsx"
+      ],
+      "rules": {
+        "managed-card-images": "error"
+      }
+    },
+    {
+      "files": [
+        "tests/unit/**/*.test.ts",
+        "tests/fixtures/**/*.ts",
+        "agent/**/*.test.ts"
+      ],
+      "rules": {
+        "@typescript-eslint/no-floating-promises": [
+          "error",
+          {
+            "allowForKnownSafeCalls": [
+              {
+                "from": "package",
+                "name": ["test", "it", "describe"],
+                "package": "node:test"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["tests/e2e/**/*.ts"],
+      "excludedFiles": [
+        "tests/e2e/live/**",
+        "tests/e2e/offline.ts",
+        "tests/e2e/helpers/live.ts",
+        "tests/e2e/helpers/live1103.ts"
+      ],
+      "rules": {
+        "offline-playwright": "error"
+      }
     }
-  }
+  ]
 }

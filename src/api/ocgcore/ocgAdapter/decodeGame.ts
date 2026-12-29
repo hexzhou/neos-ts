@@ -130,10 +130,12 @@ function queryUpdate(
       // 四字节占位表示没有本次更新，八字节 flags=0 才是清除空位。
       if (card.queryLength === 4) return [];
       const action = queryAction(card);
-      action.location ??= new ygopro.CardLocation({});
-      action.location.controller = player;
-      if (zone !== undefined) action.location.zone = zone;
-      action.location.sequence = firstSequence + index;
+      action.location = new ygopro.CardLocation({
+        ...action.location,
+        controller: player,
+        zone: zone ?? action.location?.zone,
+        sequence: firstSequence + index,
+      });
       return [action];
     }),
   };

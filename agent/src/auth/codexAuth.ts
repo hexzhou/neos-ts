@@ -45,7 +45,7 @@ export async function inspectCodexAuth(
 }
 
 export async function resolveOpenAiCredential(
-  config: AgentConfig,
+  _config: AgentConfig,
 ): Promise<OpenAiCredential> {
   // Keep the OpenAI API transport env-only. Codex CLI credentials may be
   // ChatGPT/OAuth-backed and are intentionally routed through the harness path.

@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 
-import { expect, type Page, type Route, test } from "@playwright/test";
+import { expect, type Page, type Route } from "@playwright/test";
 import initSqlJs from "sql.js";
 
 import config from "../../neos.config.json";
 import { returningDeckEditor } from "./helpers/deckTour";
+import { test } from "./offline";
 
 const resourceUrl = "/download-test.bin";
 

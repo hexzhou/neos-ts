@@ -635,7 +635,7 @@ it("回放定位的移动在目标帧统一落位，重复同步不再写入样�
   writes = 0;
 
   restoring = true;
-  card.location.sequence = 2;
+  card.location = { ...card.location, sequence: 2 };
   await bus.callCardMove(card.uuid, { immediate: true });
   assert.equal(transform, before);
   assert.equal(writes, 0);
@@ -659,7 +659,7 @@ it("手牌洗切从悬停位置收拢，偏轴换面时锚点和可见纹理同�
   const start = { ...pose };
   animator.setHoveredCard(uuid);
   const before = projectCardPose(
-    animator.getVisualPose(card, pose, true),
+    animator.getVisualPose(card, pose),
     animator.getViewport(),
   );
   let covered = 0;
@@ -781,7 +781,7 @@ it("已知抽牌和未知回手途中保持平面，锚点朝向不受内部转�
     const { bus, animator, tick, draw } = setup([card]);
     const dataset = anchorFor(animator, card);
     card.code = known ? 1 : 0;
-    card.location.zone = HAND;
+    card.location = { ...card.location, zone: HAND };
     const done = bus.callCardMove(card.uuid);
     await tick(100);
     const pose = animator.getPose(card.uuid)!;
@@ -806,8 +806,11 @@ it("场上移动和落地的缓动分别由横坐标和深度继承，确认和�
   const card = testCard(DECK);
   const { bus, animator, tick } = setup([card]);
   const pose = animator.getPose(card.uuid)!;
-  card.location.zone = MZONE;
-  card.location.position = DUEL_CARD_POSITION.FACEUP_ATTACK;
+  card.location = { ...card.location, zone: MZONE };
+  card.location = {
+    ...card.location,
+    position: DUEL_CARD_POSITION.FACEUP_ATTACK,
+  };
   const enter = bus.callCardMove(card.uuid);
   await tick(200);
   await tick(80);
@@ -817,7 +820,7 @@ it("场上移动和落地的缓动分别由横坐标和深度继承，确认和�
   await tick(100);
   await tick(100);
   await confirm;
-  card.location.zone = HAND;
+  card.location = { ...card.location, zone: HAND };
   const move = bus.callCardMove(card.uuid);
   await tick(100);
   assert.ok(Math.abs(pose.x - (-260 + 260 * Math.SQRT1_2)) < 1e-6);
@@ -828,7 +831,7 @@ it("场上移动和落地的缓动分别由横坐标和深度继承，确认和�
   const shuffle = bus.callCardShuffle(card.uuid, { onCovered: () => {} });
   for (const dt of [240, 150, 190, 270]) await tick(dt);
   await shuffle;
-  card.location.zone = GRAVE;
+  card.location = { ...card.location, zone: GRAVE };
   const leave = bus.callCardMove(card.uuid);
   await tick(100);
   const x = pose.x;
@@ -859,7 +862,7 @@ it("栈顶确认时底座固定且保留次顶牌，确认结束后恢复单张�
 it("对方牌堆五张牌并发铺开供正向阅读，结束和取消后都恢复牌堆", async () => {
   const cards = Array.from({ length: 7 }, (_, i) => {
     const card = testCard(GRAVE, i, 1000001 + i);
-    card.location.controller = 1;
+    card.location = { ...card.location, controller: 1 };
     return card;
   });
   const { animator, bus, stage, tick, draw } = setup(cards);
@@ -920,7 +923,7 @@ it("对方牌堆五张牌并发铺开供正向阅读，结束和取消后都恢�
 
 it("盖卡预览随反面网格收窄，独立呼吸，关闭动画后静止", async () => {
   const card = testCard(SZONE);
-  card.location.position = DUEL_CARD_POSITION.FACEDOWN;
+  card.location = { ...card.location, position: DUEL_CARD_POSITION.FACEDOWN };
   const { animator, animation, draw, stage, tick } = setup([card]);
   await tick(300);
   const [slot] = draw();
@@ -946,11 +949,11 @@ it("盖卡预览随反面网格收窄，独立呼吸，关闭动画后静止", a
 it("超量素材吸入和宿主洗切时不重复绘制卡背，展开阶段层级平滑回落", async () => {
   const host = testCard(MZONE, 1);
   const other = testCard(MZONE, 3);
-  host.location.position = other.location.position =
-    DUEL_CARD_POSITION.FACEDOWN;
+  host.location = { ...host.location, position: DUEL_CARD_POSITION.FACEDOWN };
+  other.location = { ...other.location, position: DUEL_CARD_POSITION.FACEDOWN };
   const material = testCard(MZONE, 1);
   material.uuid = "material";
-  material.location.is_overlay = true;
+  material.location = { ...material.location, is_overlay: true };
   const { stage, bus, tick, draw, animator } = setup([host, material, other]);
   const layers = () => {
     draw();
@@ -988,7 +991,7 @@ it("表侧破坏缺图时十一块碎片用正面底板，上下文丢失后直�
   const card = testCard(MZONE, 2);
   const { animator, stage, bus, tick, pool, failed } = setup([card]);
   failed.add(String(card.code));
-  card.location.zone = GRAVE;
+  card.location = { ...card.location, zone: GRAVE };
   const done = bus.callCardMove(card.uuid, {
     destruction: { position: DUEL_CARD_POSITION.FACEUP_ATTACK },
   });
@@ -1023,7 +1026,7 @@ it("菜单上浮只计一次，确认和聚焦结束后恢复静止坐标，移�
     await done;
     assert.deepEqual([pose.y, pose.z], [y, z]);
   }
-  card.location.zone = GRAVE;
+  card.location = { ...card.location, zone: GRAVE };
   const move = bus.callCardMove(card.uuid);
   await drain();
   assert.deepEqual([pose.y, pose.z], [y - 9, z + 10]);

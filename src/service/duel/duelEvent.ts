@@ -58,9 +58,14 @@ export default async (container: Container, event: DuelEvent) => {
     if (event.stage === "built") {
       entry.building = true;
       // 短闪与发动收回并行，不另加协议等待。
-      void presentationDelay(duelAnimation.chain.built).then(() => {
-        entry.building = false;
-      });
+      presentationDelay(duelAnimation.chain.built)
+        .then(() => {
+          if (matStore.chainCards[event.index - 1] === entry)
+            entry.building = false;
+        })
+        .catch((error: unknown) =>
+          console.warn("Unable to finish chain highlight", error),
+        );
     } else {
       for (const item of matStore.chainCards) item.resolving = false;
       entry.building = false;

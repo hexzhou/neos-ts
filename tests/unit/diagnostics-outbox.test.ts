@@ -6,8 +6,8 @@ import {
   forgetFailure,
   rememberFailure,
   reportLifetime,
-  savedFailures,
   type SavedFailure,
+  savedFailures,
 } from "../../src/infra/diagnostics/outbox.ts";
 
 test("only recent allowlisted fatal events survive a redirect", (t) => {

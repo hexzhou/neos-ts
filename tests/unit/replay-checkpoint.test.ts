@@ -458,7 +458,7 @@ test("原地 UUID 稳定复用 Diff 调和保留改名、加攻、指示物、�
   assert.equal(dragon.meta.data.alias, 1000001);
   assert.deepEqual({ ...dragon.counters }, { 1: 3 });
   assert.deepEqual(dragon.hint, { type: 1, value: 4 });
-  assert.deepEqual({ ...dragon.descriptionHints }, { 16000016: 2 });
+  assert.deepEqual(dragon.descriptionHints, { 16000016: 2 });
   assert.equal(dragon.location.zone, MZONE);
   assert.equal(equip.equipTarget, dragon.uuid);
   assert.deepEqual([...(equip.effectTargets ?? [])], [enemy.uuid]);

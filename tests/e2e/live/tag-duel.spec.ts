@@ -78,7 +78,7 @@ function recordProtocol(
 ) {
   page.on("websocket", (ws) => {
     for (const direction of ["framesent", "framereceived"] as const) {
-      ws.on(direction, ({ payload }) => {
+      const record = ({ payload }: { payload: string | Buffer }) => {
         if (!Buffer.isBuffer(payload)) return;
         for (const { proto: kind, exData: data } of YgoProPacket.deserialize(
           Uint8Array.from(payload).buffer,
@@ -99,7 +99,9 @@ function recordProtocol(
                 : undefined,
           });
         }
-      });
+      };
+      if (direction === "framesent") ws.on("framesent", record);
+      else ws.on("framereceived", record);
     }
   });
 }

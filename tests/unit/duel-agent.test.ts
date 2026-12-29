@@ -22,7 +22,7 @@ const catalog = JSON.parse(
     new URL("../../src/config/aiBots.json", import.meta.url),
     "utf8",
   ),
-) as typeof import("../../src/config/aiBots.json").default;
+) as typeof import("../../src/config/aiBots.json");
 
 test("only dedicated Agent room sources can open a session", () => {
   for (const source of ["practice", "ai", "training"])
@@ -355,10 +355,15 @@ test("neosAgent synchronous facade fulfills listBots, help, draft protection, an
   let disconnectCount = 0;
   let resetUniverseCount = 0;
 
+  const empty = { deckName: "", main: [], extra: [], side: [] };
   const draftInstance = new DeckDraft({
     current: () => ({ accountId: 0, entry: undefined, deleted: false }),
     select: async () => undefined,
-    save: async () => true,
+    save: async (source) => source,
+    upgrade: async (deck) => deck,
+    confirmCloud: async () => undefined,
+    preview: async (id) => ({ id, deck: empty }),
+    copy: async (deck) => ({ id: "new", deck }),
     editor: {
       get edited() {
         return editedFlag;
@@ -366,8 +371,10 @@ test("neosAgent synchronous facade fulfills listBots, help, draft protection, an
       set edited(next: boolean) {
         editedFlag = next;
       },
-      load() {},
-      snapshot: () => ({ deckName: "", main: [], extra: [], side: [] }),
+      read: () => empty,
+      prepare: async (deck) => deck,
+      apply() {},
+      rename() {},
     },
   });
   assert.equal(draftInstance.edited, false);

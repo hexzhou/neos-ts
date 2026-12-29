@@ -13,14 +13,13 @@ import {
 import type { AddressInfo } from "node:net";
 
 import { inspectCodexAuth } from "../auth/codexAuth.ts";
-import { runCodexExecDecision } from "./codexExec.ts";
-import { parseHarnessDecisionRequest } from "./decision.ts";
-
 import type {
   AgentConfig,
   LlmDecisionRequest,
   LlmDecisionResponse,
 } from "../types.ts";
+import { runCodexExecDecision } from "./codexExec.ts";
+import { parseHarnessDecisionRequest } from "./decision.ts";
 
 export type HarnessDecisionRunner = (
   request: LlmDecisionRequest,

@@ -562,13 +562,13 @@ test("suspended context drops transient effects instead of queuing burst at curr
   allowResume = true;
   const ctx = env.createdContexts[0];
   const origResume = ctx.resume;
-  ctx.resume = async () => {
+  t.mock.method(ctx, "resume", async () => {
     if (allowResume) {
       ctx.state = "running";
       ctx.dispatchEvent(new Event("statechange"));
     }
     return origResume();
-  };
+  });
 
   env.win!.dispatchEvent(new Event("pointerdown"));
   await Promise.resolve();

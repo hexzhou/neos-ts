@@ -1,9 +1,10 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 import {
   finishedReplayFixture,
   preReleaseReplayResources,
 } from "../helpers/localReplayResources";
+import { test } from "./offline";
 
 const scriptPattern = "**/ygopro-super-pre/data/script/**";
 const versionPattern = "**/ygopro-super-pre/data/version.txt";

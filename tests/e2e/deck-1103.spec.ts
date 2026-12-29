@@ -1,8 +1,9 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import initSqlJs from "sql.js";
 
 import { pool408Table, pool408Url } from "../helpers/pool408";
 import { returningDeckEditor } from "./helpers/deckTour";
+import { continueLocalRoute, test } from "./offline";
 
 const card = (page: Page, id: number, zone = "main") =>
   page.locator(`[data-card-source="${zone}"][data-card-code="${id}"]`);
@@ -165,7 +166,7 @@ test("1103 waits for its own database, ignores stale failures and retries", asyn
     attempts++;
     if (attempts === 1) await held;
     if (attempts <= 2) await route.fulfill({ body: "invalid database" });
-    else await route.continue();
+    else await continueLocalRoute(route);
   });
   await card(page, 77565204).click();
   const detail = page.getByTestId("deck-card-detail");
@@ -225,7 +226,7 @@ for (const outcome of ["success", "failure"] as const) {
       );
       if (outcome === "failure")
         await route.fulfill({ body: "invalid database" });
-      else await route.continue();
+      else await continueLocalRoute(route);
     });
     await choose(page, "1103");
     if (outcome === "failure") {

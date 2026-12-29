@@ -34,6 +34,21 @@ export function preloadSocketRuntime(): Promise<SocketRuntime> {
   return loadSocketRuntime();
 }
 
+/** Start loading the packet dispatcher while the lazy route runs its loader. */
+export function withSocketRuntime<Args extends unknown[], Result>(
+  loader: (...args: Args) => Result,
+  { optional = false } = {},
+) {
+  return async (...args: Args) => {
+    const warmup = preloadSocketRuntime();
+    const [, result] = await Promise.all([
+      optional ? warmup.catch(() => undefined) : warmup,
+      Promise.resolve().then(() => loader(...args)),
+    ]);
+    return result;
+  };
+}
+
 export default async function handleSocketMessage(
   container: Container,
   e: MessageEvent,

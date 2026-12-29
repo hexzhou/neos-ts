@@ -1,27 +1,34 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 import { collectPrivateActions } from "../../agent/src/duel/actions.ts";
 import { observeDuel } from "../../agent/src/duel/observe.ts";
 import { mockLobbyResources } from "./helpers/lobbyResources";
+import { test } from "./offline";
 
 // Exercise the real UI and protocol adapters with a captured transport.
 async function setup(page: Page) {
   await page.goto("/match");
   await expect(page.getByTestId("match-deck-select")).toBeVisible();
   await page.evaluate(async () => {
+    const { makeTestTransport } = await import(
+      "/tests/e2e/helpers/transport.ts"
+    );
     await (await import("/src/ui/Layout/utils.ts")).initializeApp();
     const stores = await import("/src/stores/index.ts");
     const { initUIContainer } = await import("/src/container/compat.ts");
     const { ygopro } = await import("/src/api/index.ts");
     window.__packets = [];
-    initUIContainer({
-      isClosed: () => false,
-      close: () => {},
-      ws: {
-        readyState: WebSocket.OPEN,
-        send: (data: Uint8Array) => window.__packets.push([...data]),
-      },
-    });
+    initUIContainer(
+      makeTestTransport({
+        isClosed: () => false,
+        close: () => {},
+        ws: {
+          readyState: WebSocket.OPEN,
+          send: (data: Uint8Array) => window.__packets.push([...data]),
+        },
+      }),
+      "custom",
+    );
     stores.deckStore.decks = [
       { deckName: "Deck A", main: [89631139], extra: [], side: [] },
       {
@@ -170,10 +177,13 @@ test("rock, scissors and paper use the server's wire values and display each pla
           "/src/service/room/handResult.ts"
         );
         const { getUIContainer } = await import("/src/container/compat.ts");
-        const msg = adaptStoc({
-          proto: 5,
-          exData: new Uint8Array([wire, other]),
-        });
+        const { YgoProPacket } = await import(
+          "/src/api/ocgcore/ocgAdapter/packet.ts"
+        );
+        const msg = adaptStoc(
+          new YgoProPacket(3, 5, Uint8Array.of(wire, other)),
+        );
+        if (msg.msg !== "stoc_hand_result") throw Error("Expected hand result");
         handleResult(getUIContainer(), msg);
       },
       { wire, other: { scissors: 1, rock: 2, paper: 3 }[opponent] },
@@ -433,6 +443,7 @@ test("position choices show the actual card or its back with counterclockwise de
       "/src/service/duel/selectPosition.ts"
     );
     void selectPosition({
+      player: 0,
       code: 46986414,
       positions: [0, 1, 2, 3].map((position) => ({ position })),
     });
@@ -498,7 +509,12 @@ test("card-effect rock-paper-scissors uses the same protocol mapping", async ({
     const { getUIContainer } = await import("/src/container/compat.ts");
     handle(
       getUIContainer(),
-      decodeGame(new Uint8Array([133, 2 | (1 << 2)])).hand_res,
+      (() => {
+        const decoded = decodeGame(new Uint8Array([133, 2 | (1 << 2)]));
+        if (decoded.gameMsg !== "hand_res")
+          throw Error("Unexpected protocol message");
+        return decoded.hand_res;
+      })(),
     );
   });
   await expect(page.getByText(/我方出示拳头，对方出示剪刀/)).toBeVisible();
@@ -697,8 +713,8 @@ test("MDPRO3 phase picker respects server flags and sends each phase response on
   await expect(button).toBeDisabled();
   await expect(picker).not.toBeVisible();
   await button.evaluate((element) => {
-    element.click();
-    element.click();
+    (element as HTMLElement).click();
+    (element as HTMLElement).click();
   });
   expect((await packets(page)).length).toBe(1);
   await page.setViewportSize({ width: 1280, height: 720 });
@@ -1006,7 +1022,8 @@ test("waiting room preloads only the seated player's current deck and locale", a
   await roomPacket(page, 0x13, [7]);
   await expect(page.getByTestId("waitroom-ready-toggle")).toHaveCount(0);
   await page.evaluate(() => {
-    for (const image of window.__images.slice()) image.fail();
+    for (const image of window.__images.slice())
+      image.fail?.(new Event("error"));
   });
   expect(await urls()).toEqual(third);
 });

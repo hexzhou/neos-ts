@@ -1,6 +1,7 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 import { mockLobbyResources } from "./helpers/lobbyResources";
+import { continueLocalRoute, test } from "./offline";
 
 const start = (page: Page) => page.getByRole("button", { name: "组卡引导" });
 const first = (page: Page) => page.getByText("第 1 步，共 10 步");
@@ -80,7 +81,7 @@ test.describe("first visit on a phone", () => {
   }) => {
     await mockLobbyResources(page);
     // The historical database is a local Vite asset, not a lobby fixture.
-    await page.route("**/1103/zh-CN.cdb", (route) => route.continue());
+    await page.route("**/1103/zh-CN.cdb", (route) => continueLocalRoute(route));
     await page.goto("/build");
     const next = page.getByRole("button", { name: "下一步" });
     for (let i = 1; i < 6; i++) await next.tap();

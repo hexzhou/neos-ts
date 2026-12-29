@@ -10,9 +10,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { inspectCodexAuth } from "./codexAuth.ts";
-
 import type { AgentConfig } from "../types.ts";
+import { inspectCodexAuth } from "./codexAuth.ts";
 
 test("inspectCodexAuth detects a cached token without returning the secret", async () => {
   const codexHome = await mkdtemp(path.join(os.tmpdir(), "neos-codex-auth-"));

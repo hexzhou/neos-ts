@@ -106,8 +106,8 @@ function FieldRelationsInspectionBridge({
 export function FieldRelationsProvider({ children }: { children: ReactNode }) {
   const { inner } = useSnapshot(cardStore);
   const { chainCards } = useSnapshot(matStore);
+  /* eslint-disable valtio/state-snapshot-rule -- 关系两端使用同一版本的牌面快照传入纯视图组件 */
   return (
-    // eslint-disable-next-line valtio/state-snapshot-rule -- 关系两端使用同一版本的牌面。
     <FieldRelationsView
       cards={inner as readonly CardType[]}
       chains={chainCards}
@@ -115,6 +115,7 @@ export function FieldRelationsProvider({ children }: { children: ReactNode }) {
       {children}
     </FieldRelationsView>
   );
+  /* eslint-enable valtio/state-snapshot-rule */
 }
 
 export function FieldRelationsView({

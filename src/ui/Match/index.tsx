@@ -31,7 +31,7 @@ import {
 import { useConfig } from "@/config";
 import { type AIBot, getAIPassword } from "@/config/aiBots";
 import { AudioActionType, changeScene } from "@/infra/audio";
-import { preloadSocketRuntime } from "@/service/onSocketMessage";
+import { withSocketRuntime } from "@/service/onSocketMessage";
 import { classicServers, isClassicServer } from "@/service/room/roomCode";
 import { accountStore, initStore, resetUniverse, roomStore } from "@/stores";
 import { sleeveUrl } from "@/stores/appearanceStore";
@@ -67,15 +67,17 @@ const classicArtwork = {
   "1103": sleeveUrl("1070095"), // Stardust Dragon
 };
 
-export const loader: LoaderFunction = async () => {
-  // 在加载这个页面之前先重置一些store，清掉上局游戏遗留的数据
-  disconnectSession();
-  resetUniverse();
-  // 更新当前场景并提前预热协议分发运行时，确保入房确认包在懒路由加载期间零等待生效。
-  changeScene(AudioActionType.BGM_MENU);
-  await preloadSocketRuntime().catch(() => undefined);
-  return null;
-};
+export const loader: LoaderFunction = withSocketRuntime(
+  () => {
+    // 在加载这个页面之前先重置一些store，清掉上局游戏遗留的数据
+    disconnectSession();
+    resetUniverse();
+    // 更新当前场景并提前预热协议分发运行时，确保入房确认包在懒路由加载期间零等待生效。
+    changeScene(AudioActionType.BGM_MENU);
+    return null;
+  },
+  { optional: true },
+);
 
 export const Component: React.FC = () => {
   const { message } = useFeedback();

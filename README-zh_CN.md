@@ -57,7 +57,7 @@ npm ci
 npm run dev
 ```
 
-运行 `npm run typecheck` 用 tsrs 检查类型。CI 和 `npm run fmt` 使用同一个命令；需要对照结果时，运行 `npm run typecheck:tsc` 即可使用 TypeScript 5.9.3。tsrs 为 macOS、Windows 和 Linux 提供 x64 和 arm64 原生包。开发服务器和生产构建仍使用 Vite。
+提交前使用 Node.js 24 运行 `npm run check:ci`。类型检查使用 TSRS 7.1.0，兼容检查使用 TypeScript 5.9.3。锁文件固定了 macOS、Windows 和 Linux 的 x64、arm64 原生包。开发服务器和生产构建继续使用 Vite。详见 [CI 门禁与本地验证](docs/github-actions.md) 和 [历史故障样本](docs/ci-regressions.md)。
 
 更新场地图时运行 `npm run fields:update`，验证后将 `neos-filed` 的新提交指针纳入主项目提交。主项目无需安装 WebP 转换器。开发和生产环境继续使用 `/neos-assets/fields/<卡号>.webp`，无法加载时仍回退到远程场地图。
 

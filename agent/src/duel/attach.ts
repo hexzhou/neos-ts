@@ -5,9 +5,8 @@ import type {
 import { validateHarnessDecision } from "../harness/decision.ts";
 import { createLlmClient } from "../llm/client.ts";
 import type { AgentConfig, LlmDecisionResponse } from "../types.ts";
-
-import { openDuelPage, type GrantHandle } from "./duelPage.ts";
 import { buildAttachedRequest } from "./attachedRequest.ts";
+import { type GrantHandle, openDuelPage } from "./duelPage.ts";
 
 /** Explicit demonstration policy for the documented live deck. Never use as
  * recovery for an invalid or unavailable model. */

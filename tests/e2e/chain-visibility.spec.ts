@@ -1,9 +1,10 @@
 import { readFile } from "node:fs/promises";
 
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import initSqlJs from "sql.js";
 
 import { trackCardRenders } from "./helpers/card-renders";
+import { test } from "./offline";
 
 let database: Buffer;
 test.beforeAll(async () => {
@@ -57,6 +58,9 @@ async function setup(
   await expect(page.getByTestId("match-deck-select")).toBeVisible();
   await page.evaluate(
     async ({ animations, renderer }) => {
+      const { makeTestTransport } = await import(
+        "/tests/e2e/helpers/transport.ts"
+      );
       const { initializeApp } = await import("/src/ui/Layout/utils.ts");
       await initializeApp();
       const { initUIContainer, getUIContainer } = await import(
@@ -73,21 +77,26 @@ async function setup(
       );
       settingStore.saveAnimationConfig({ enabled: animations });
       window.__sent = [];
-      initUIContainer({
-        isClosed: () => false,
-        close: () => {},
-        ws: {
-          readyState: WebSocket.OPEN,
-          send: (data) => window.__sent.push([...data]),
-        },
-      });
+      initUIContainer(
+        makeTestTransport({
+          isClosed: () => false,
+          close: () => {},
+          ws: {
+            readyState: WebSocket.OPEN,
+            send: (data) => window.__sent.push([...data]),
+          },
+        }),
+        "custom",
+      );
       matStore.reset();
       matStore.selfType = ygopro.StocTypeChange.SelfType.PLAYER1;
-      cardStore.inner = [
-        ["hand", ygopro.CardZone.HAND, 0],
-        ["grave", ygopro.CardZone.GRAVE, 1000002],
-        ["removed", ygopro.CardZone.REMOVED, 1000003],
-      ].map(([uuid, zone, code]) =>
+      cardStore.inner = (
+        [
+          ["hand", ygopro.CardZone.HAND, 0],
+          ["grave", ygopro.CardZone.GRAVE, 1000002],
+          ["removed", ygopro.CardZone.REMOVED, 1000003],
+        ] as const
+      ).map(([uuid, zone, code]) =>
         genCard({
           uuid,
           code,
@@ -785,7 +794,8 @@ test("attack declaration survives the response window and damage-step start with
       .locator(
         '[data-card-controller="0"][data-card-zone="MZONE"][data-card-sequence="1"]',
       )
-      .getAttribute("data-card-uuid"),
+      .getAttribute("data-card-uuid")
+      .then((uuid) => uuid!),
   );
   await expect(attacker).toHaveAttribute("data-card-attacking", "false");
   await page.screenshot({ path: info.outputPath("attack-declaration.png") });
@@ -901,9 +911,9 @@ for (const combined of [false, true]) {
       "true",
     );
     const pose = await page.evaluate(() => window.__impactPose);
-    expect(pose.zone).toBe("MZONE");
-    expect(pose.x).toBeCloseTo(0);
-    expect(pose.y).toBeCloseTo(130);
+    expect(pose!.zone).toBe("MZONE");
+    expect(pose!.x).toBeCloseTo(0);
+    expect(pose!.y).toBeCloseTo(130);
     await expect(
       page.getByTestId("duel-player-life-value").filter({ hasText: "7000" }),
     ).toHaveCount(1);
@@ -1251,9 +1261,9 @@ test("attack animations return to the same position after direct and targeted at
     const face = element.querySelector('[class*="img-wrap"]');
     const results = [];
     for (const options of [
-      { directAttack: true },
+      { directAttack: true as const },
       {
-        directAttack: false,
+        directAttack: false as const,
         target: new ygopro.CardLocation({
           controller: 0,
           zone: ygopro.CardZone.MZONE,
@@ -1329,22 +1339,29 @@ test("attack stages use explicit durations, animation speed and replay speed", a
         replayPresentation.speed = replaySpeed;
         const initial = { x: 20, y: 100, z: 0, rz: 180, zIndex: 3 };
         let current = { ...initial };
-        const durations = [];
+        const durations: number[] = [];
         const api = {
           current: [{ get: () => current, springs: {} }],
-          start: ({ config, immediate: _immediate, ...values }) => {
+          start: ({
+            config,
+            immediate: _immediate,
+            ...values
+          }: Partial<typeof initial> & {
+            config?: { duration?: number };
+            immediate?: boolean;
+          }) => {
             if (config?.duration !== undefined) durations.push(config.duration);
             current = { ...current, ...values };
             return [Promise.resolve()];
           },
-          set: (values) => {
+          set: (values: Partial<typeof initial>) => {
             current = { ...current, ...values };
           },
           stop: () => {},
         };
         await attack({
           card: cardStore.inner[0],
-          api,
+          api: api as unknown as Parameters<typeof attack>[0]["api"],
           options: { directAttack: true, attack: 2500 },
         });
         results.push({
@@ -1638,6 +1655,7 @@ test("chain numbers follow the actual card and do not label a different card cov
     const { fetchCard, ygopro } = await import("/src/api/index.ts");
     const card = cardStore.inner.find((card) => card.uuid === "grave")!;
     await shuffle(getUIContainer(), {
+      zone: card.location.zone,
       from_locations: [card.location],
       overlay_locations: [new ygopro.CardLocation()],
     });
@@ -1666,7 +1684,7 @@ test("disconnect, field reload and duel reset clear persistent chain cards", asy
       "/src/service/duel/reloadField.ts"
     );
     const { getUIContainer } = await import("/src/container/compat.ts");
-    reload(getUIContainer(), { actions: [] });
+    reload(getUIContainer(), { duel_rule: 0, actions: [] });
   });
   await expect(page.getByTestId("duel-chain-cards")).toHaveCount(0);
   // 找不到原卡片的发动消息仍携带公开卡号，可以显示连锁记录。
@@ -2580,7 +2598,7 @@ for (const mode of ["ordinary", "disabled", "seeking", "extra", "facedown"]) {
           '[data-testid="duel-destruction"]',
         );
         if (effect)
-          window.__destructionStages.push(effect.getAttribute("data-stage"));
+          window.__destructionStages.push(effect.getAttribute("data-stage")!);
       });
       window.__destructionObserver.observe(document.body, {
         subtree: true,

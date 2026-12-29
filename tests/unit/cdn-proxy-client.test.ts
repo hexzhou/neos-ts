@@ -470,7 +470,12 @@ test(
       platform: "node",
       format: "cjs",
       write: false,
-      external: ["idb-keyval", "crypto", "./replayWorker", "@/middleware/sqlite"],
+      external: [
+        "idb-keyval",
+        "crypto",
+        "./replayWorker",
+        "@/middleware/sqlite",
+      ],
       define: {
         "import.meta.env":
           '{"DEV":false,"BASE_URL":"https://example.test/","NEOS_REPLAY_SCRIPT":"script.zip"}',
@@ -517,22 +522,27 @@ test(
     let secondSegmentAttempts = 0;
     const part1 = new Uint8Array([0x50, 0x4b, 0x03, 0x04]);
     const part2 = new Uint8Array([0x05, 0x06, 0x07, 0x08]);
-    t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
-      const range = new Headers(init.headers).get("range");
-      ranges.push(range);
-      if (range === "bytes=0-4999999") {
-        return new Response(part1, {
+    t.mock.method(
+      globalThis,
+      "fetch",
+      async (_url: string, init: RequestInit) => {
+        const range = new Headers(init.headers).get("range");
+        ranges.push(range);
+        if (range === "bytes=0-4999999") {
+          return new Response(part1, {
+            status: 206,
+            headers: { "content-range": "bytes 0-3/8" },
+          });
+        }
+        secondSegmentAttempts++;
+        if (secondSegmentAttempts === 1)
+          return new Response(null, { status: 503 });
+        return new Response(part2, {
           status: 206,
-          headers: { "content-range": "bytes 0-3/8" },
+          headers: { "content-range": "bytes 4-7/8" },
         });
-      }
-      secondSegmentAttempts++;
-      if (secondSegmentAttempts === 1) return new Response(null, { status: 503 });
-      return new Response(part2, {
-        status: 206,
-        headers: { "content-range": "bytes 4-7/8" },
-      });
-    });
+      },
+    );
     await mod.exports.renderLocalReplay(new ArrayBuffer(0));
     assert.deepEqual(ranges, ["bytes=0-4999999", "bytes=4-7", "bytes=4-7"]);
     assert.equal(receivedScripts.length, 1);

@@ -157,6 +157,7 @@ export function openRoomSession(
       case RoomStage.TP_SELECTING:
         return "chooseTurn";
     }
+    return undefined;
   }
 
   function inspect() {

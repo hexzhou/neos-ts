@@ -1,9 +1,11 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 import initSqlJs from "sql.js";
 import * as wire from "ygopro-msg-encode";
+
+import { test } from "./offline";
 
 const LOC_DECK = 0x01;
 const LOC_HAND = 0x02;
@@ -278,15 +280,18 @@ test("跨全决斗盘方位与全 8 类弹窗/面板共享唯一卡图内存池�
       matStore.currentPlayer = 0;
       matStore.chainSetting = ChainSetting.CHAIN_AVAILABLE;
 
-      initUIContainer({
-        cancelled: false,
-        isClosed: () => false,
-        close: () => {},
-        ws: {
-          readyState: WebSocket.OPEN,
-          send: () => {},
-        },
-      } as unknown as Parameters<typeof initUIContainer>[0]);
+      initUIContainer(
+        {
+          cancelled: false,
+          isClosed: () => false,
+          close: () => {},
+          ws: {
+            readyState: WebSocket.OPEN,
+            send: () => {},
+          },
+        } as unknown as Parameters<typeof initUIContainer>[0],
+        "custom",
+      );
 
       // 模拟等待室/训练启动时对整副卡组（含未抽出的 32807846 增援 与额外卡组 44508094 星尘龙）启动预热
       warmDuelDeckSession({

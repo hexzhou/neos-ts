@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { DuelChoice } from "../../src/stores/duelChoice.ts";
 import { type DuelAction, onDuelAction } from "../../src/stores/duelAction.ts";
+import { DuelChoice } from "../../src/stores/duelChoice.ts";
 import { openDuelList, toggleOption } from "../../src/stores/duelList.ts";
 
 test("a single option can be replaced or toggled off, including response zero", () => {

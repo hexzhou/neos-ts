@@ -1,13 +1,13 @@
-import { collectPrivateActions, toLegalActions } from "./actions.ts";
-import { executePrivateAction } from "./executor.ts";
-import { observeDuel } from "./observe.ts";
+import type { Page } from "@playwright/test";
+
 import { createLlmClient } from "../llm/client.ts";
 import { buildDecisionRequest } from "../llm/prompt.ts";
 import { fallbackDecision, validateDecisionResponse } from "../llm/schema.ts";
-import type { Page } from "@playwright/test";
-
 import type { RunRecorder } from "../logs/recorder.ts";
 import type { AgentConfig, LlmDecisionResponse } from "../types.ts";
+import { collectPrivateActions, toLegalActions } from "./actions.ts";
+import { executePrivateAction } from "./executor.ts";
+import { observeDuel } from "./observe.ts";
 
 export async function runDuelLoop(
   page: Page,

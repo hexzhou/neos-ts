@@ -740,17 +740,21 @@ test("release conflict recovery after proxy 503 bypasses proxy normalization and
   const { cachedBinary, stored } = setup(null);
   const raw = upstream + cardsPath;
   const calls: string[] = [];
-  t.mock.method(globalThis, "fetch", async (target: string, init: RequestInit) => {
-    calls.push(target);
-    if (target === cardsPath) return new Response(null, { status: 503 });
-    const range = new Headers(init.headers).get("Range");
-    if (range) return conflictingRanges(range);
-    const parsed = new URL(target);
-    assert.equal(parsed.origin, upstream);
-    assert.equal(parsed.pathname, cardsPath);
-    assert.ok(parsed.searchParams.get("retry"));
-    return new Response("recovered");
-  });
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (target: string, init: RequestInit) => {
+      calls.push(target);
+      if (target === cardsPath) return new Response(null, { status: 503 });
+      const range = new Headers(init.headers).get("Range");
+      if (range) return conflictingRanges(range);
+      const parsed = new URL(target);
+      assert.equal(parsed.origin, upstream);
+      assert.equal(parsed.pathname, cardsPath);
+      assert.ok(parsed.searchParams.get("retry"));
+      return new Response("recovered");
+    },
+  );
   const data = await cachedBinary(raw, {
     database: "release",
     chunkSize: 5_000_000,
@@ -791,12 +795,16 @@ test("a late download or background refresh never overwrites a newer cached vers
 test("a recovered release database deferred by missing SQL is staged and revalidated as recovery", async (t) => {
   const { cachedBinary, stored, ValidationDeferredError } = setup(null);
   let fetchCount = 0;
-  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
-    fetchCount++;
-    const range = new Headers(init.headers).get("Range");
-    if (range) return conflictingRanges(range);
-    return new Response("recovered-sql", { headers: { etag: '"r1"' } });
-  });
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (_url: string, init: RequestInit) => {
+      fetchCount++;
+      const range = new Headers(init.headers).get("Range");
+      if (range) return conflictingRanges(range);
+      return new Response("recovered-sql", { headers: { etag: '"r1"' } });
+    },
+  );
   let ready = false;
   const sources: string[] = [];
   const options = {
@@ -807,7 +815,10 @@ test("a recovered release database deferred by missing SQL is staged and revalid
       if (!ready) throw new ValidationDeferredError("SQL 未就绪");
     },
   };
-  await assert.rejects(cachedBinary(releaseUrl, options), ValidationDeferredError);
+  await assert.rejects(
+    cachedBinary(releaseUrl, options),
+    ValidationDeferredError,
+  );
   assert.equal(stored(), undefined);
   assert.equal(fetchCount, 3);
   ready = true;
@@ -827,11 +838,15 @@ test("aborting while saving to IndexedDB rejects without reporting completion", 
       await saveGate.promise;
     },
   });
-  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
-    const range = new Headers(init.headers).get("Range");
-    if (range) return conflictingRanges(range);
-    return new Response("recovered-abort");
-  });
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (_url: string, init: RequestInit) => {
+      const range = new Headers(init.headers).get("Range");
+      if (range) return conflictingRanges(range);
+      return new Response("recovered-abort");
+    },
+  );
   const controller = new AbortController();
   const progress: number[] = [];
   const loading = cachedBinary(releaseUrl, {

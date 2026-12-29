@@ -18,4 +18,5 @@ export async function readResourceVersion(
   } catch {
     // 下一次页面加载或录像演算会再次检查。
   }
+  return undefined;
 }

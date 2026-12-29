@@ -19,6 +19,7 @@ export function deckPoolIssue({
     (environment === "1103" && !pool1103)
   )
     return "DeckSelect:Loading";
+  return undefined;
 }
 
 /** Card availability is independent of the selected list's copy limits. */

@@ -207,6 +207,7 @@ export class CardSelectionProcess<T extends Candidate> {
         initiator,
         response: { kind: "single", value: -1 },
       });
+    return undefined;
   }
 
   finishSelection(initiator: DuelActionInitiator = "human") {
@@ -217,6 +218,7 @@ export class CardSelectionProcess<T extends Candidate> {
         initiator,
         response: { kind: "single", value: -1 },
       });
+    return undefined;
   }
 
   /** 请求替换或离开对局时只释放等待，不向服务器发送取消响应。 */

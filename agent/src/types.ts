@@ -1,5 +1,6 @@
-import type { Decision } from "../../src/service/duel/agent/session.ts";
 import type { Browser, BrowserContext, Page } from "@playwright/test";
+
+import type { Decision } from "../../src/service/duel/agent/session.ts";
 
 export type AgentMode = "headed" | "headless";
 export type LlmProvider = "stub" | "openai" | "codex";

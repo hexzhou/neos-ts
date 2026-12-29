@@ -1,17 +1,18 @@
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 
 import {
   collectReplayExpected,
-  expectReplayExpected,
   expectOrUpdateReplayExpected,
+  expectReplayExpected,
   pauseReplay,
   readReplayExpected,
   uploadReplay,
   writeReplayExpected,
 } from "./helpers/replay";
+import { test } from "./offline";
 
 interface ReplayFixtureCase {
   name: string;
@@ -84,7 +85,7 @@ test("uploads an external yrp3d replay and collects snapshots", async ({
   const replayPath = process.env.REAL_REPLAY_PATH;
   test.skip(!replayPath, "Set REAL_REPLAY_PATH to verify an external replay.");
 
-  await uploadReplay(page, replayPath);
+  await uploadReplay(page, replayPath!);
   await pauseReplay(page);
 
   const advanceMask = process.env.REAL_REPLAY_ADVANCE_MASK

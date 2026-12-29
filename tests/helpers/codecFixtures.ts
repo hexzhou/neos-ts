@@ -1,5 +1,5 @@
 import YGOProDeck from "ygopro-deck-encode";
-import { YGOProYrp } from "ygopro-yrp-encode";
+import { ReplayHeader, YGOProYrp } from "ygopro-yrp-encode";
 
 export function replayFixture({
   yrp2 = false,
@@ -17,13 +17,13 @@ export function replayFixture({
   client?: number[];
 } = {}) {
   return new YGOProYrp({
-    header: {
+    header: Object.assign(new ReplayHeader(), {
       id: yrp2 ? 0x32707279 : 0x31707279,
       version: 4962,
       flag: (compressed ? 1 : 0) | (tag ? 2 : 0) | (yrp2 ? 16 : 0),
       seed: 123,
       seedSequence: yrp2 ? [1, 2, 3, 4, 5, 6, 7, 8] : [],
-    },
+    }),
     hostName: "Alice",
     clientName: "Bob",
     tagHostName: tag ? "Alice tag" : null,

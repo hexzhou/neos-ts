@@ -1,9 +1,10 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import initSqlJs from "sql.js";
 
 import { expectReadableInspector } from "./helpers/card-geometry";
 import { expectDialogScroll } from "./helpers/dialog-geometry";
 import { clickCardAction } from "./helpers/live";
+import { test } from "./offline";
 
 test.use({ viewport: { width: 1280, height: 1000 } });
 
@@ -93,19 +94,25 @@ async function setup(page: Page) {
   await page.goto("/match");
   await expect(page.getByTestId("match-deck-select")).toBeVisible();
   await page.evaluate(async () => {
+    const { makeTestTransport } = await import(
+      "/tests/e2e/helpers/transport.ts"
+    );
     const { initializeApp } = await import("/src/ui/Layout/utils.ts");
     await initializeApp();
     const { initUIContainer } = await import("/src/container/compat.ts");
     const { matStore } = await import("/src/stores/index.ts");
     window.__sent = [];
-    initUIContainer({
-      isClosed: () => false,
-      close: () => {},
-      ws: {
-        readyState: WebSocket.OPEN,
-        send: (data: Uint8Array) => window.__sent.push([...data]),
-      },
-    });
+    initUIContainer(
+      makeTestTransport({
+        isClosed: () => false,
+        close: () => {},
+        ws: {
+          readyState: WebSocket.OPEN,
+          send: (data: Uint8Array) => window.__sent.push([...data]),
+        },
+      }),
+      "custom",
+    );
     matStore.selfType = 1;
     matStore.currentPlayer = 0;
     history.pushState({}, "", "/duel");
@@ -162,11 +169,16 @@ for (const command of ["idle", "battle"] as const) {
           "/src/api/ocgcore/ocgAdapter/decodeGame.ts"
         );
         const parse = (bytes: Uint8Array) =>
-          decodeGame(Uint8Array.of(11, ...bytes)).select_idle_cmd;
+          (() => {
+            const decoded = decodeGame(Uint8Array.of(11, ...bytes));
+            if (decoded.gameMsg !== "select_idle_cmd")
+              throw Error("Unexpected protocol message");
+            return decoded.select_idle_cmd;
+          })();
         const { default: handle } = await import(
           "/src/service/duel/selectIdleCmd.ts"
         );
-        await handle(
+        handle(
           getUIContainer(),
           parse(new Uint8Array([0, 0, 0, 0, 0, 0, 2, ...effects, 0, 1, 0])),
         );
@@ -175,11 +187,16 @@ for (const command of ["idle", "battle"] as const) {
           "/src/api/ocgcore/ocgAdapter/decodeGame.ts"
         );
         const parse = (bytes: Uint8Array) =>
-          decodeGame(Uint8Array.of(10, ...bytes)).select_battle_cmd;
+          (() => {
+            const decoded = decodeGame(Uint8Array.of(10, ...bytes));
+            if (decoded.gameMsg !== "select_battle_cmd")
+              throw Error("Unexpected protocol message");
+            return decoded.select_battle_cmd;
+          })();
         const { default: handle } = await import(
           "/src/service/duel/selectBattleCmd.ts"
         );
-        await handle(
+        handle(
           getUIContainer(),
           parse(new Uint8Array([0, 2, ...effects, 0, 0, 1])),
         );
@@ -219,7 +236,12 @@ test("chain choices describe granted effects while retaining the activating card
       "/src/api/ocgcore/ocgAdapter/decodeGame.ts"
     );
     const parse = (bytes: Uint8Array) =>
-      decodeGame(Uint8Array.of(16, ...bytes)).select_chain;
+      (() => {
+        const decoded = decodeGame(Uint8Array.of(16, ...bytes));
+        if (decoded.gameMsg !== "select_chain")
+          throw Error("Unexpected protocol message");
+        return decoded.select_chain;
+      })();
     const { default: handle } = await import(
       "/src/service/duel/selectChain.ts"
     );
@@ -320,6 +342,12 @@ test.describe("tablet landscape dialogs", () => {
           void dialogs.displayConfirmCardsModal(
             cards.map((card) => ({
               ...card,
+              counters: {},
+              idleInteractivities: [],
+              status: 0,
+              selectInfo: { selectable: false, selected: false },
+              isToken: false,
+              targeted: false,
               uuid: String(card.response),
               code: card.meta.id,
             })),
@@ -421,10 +449,12 @@ test.describe("tablet landscape dialogs", () => {
           );
           if (kind === "select") {
             void selectCard(getUIContainer(), {
+              player: 0,
               cancelable: true,
               min: 1,
               max: 2,
               cards: cardStore.inner.map(({ code, location }, response) => ({
+                release_param: 0,
                 code,
                 location,
                 response,
@@ -434,6 +464,7 @@ test.describe("tablet landscape dialogs", () => {
             void confirmCards(getUIContainer(), {
               player: 0,
               cards: cardStore.inner.map(({ code, location }) => ({
+                release_param: 0,
                 code,
                 controller: location.controller,
                 location: location.zone,
@@ -508,6 +539,7 @@ test("incremental selection keeps one scrollable list on tablet and short wide w
       }),
     }));
     void selectUnselectCard(getUIContainer(), {
+      player: 0,
       min: 1,
       max: 4,
       finishable: true,
@@ -537,7 +569,7 @@ test("incremental selection keeps one scrollable list on tablet and short wide w
   }
   await options.last().click();
   await page.getByTestId("duel-select-card-submit").click();
-  expect(await page.evaluate(() => window.__sent.at(-1).slice(3))).toEqual([
+  expect(await page.evaluate(() => window.__sent.at(-1)!.slice(3))).toEqual([
     1, 29,
   ]);
 });
@@ -581,7 +613,7 @@ test("a long card prompt leaves clickable candidates in a short mouse window", a
   await cards.last().click();
   await expect(cards.last()).toHaveAttribute("aria-pressed", "true");
   await page.getByTestId("duel-select-card-submit").click();
-  expect(await page.evaluate(() => window.__sent.at(-1).slice(3))).toEqual([
+  expect(await page.evaluate(() => window.__sent.at(-1)!.slice(3))).toEqual([
     1, 11,
   ]);
 });
@@ -870,7 +902,10 @@ test("single-option choices remain retryable if sending is rejected", async ({
       configurable: true,
       value: false,
     });
-    void handle(getUIContainer(), { options: [{ code: 0, response: 7 }] });
+    void handle(getUIContainer(), {
+      player: 0,
+      options: [{ code: 0, response: 7 }],
+    });
   });
   await expect(page.getByTestId("duel-option-modal")).toBeVisible();
   await page.getByTestId("duel-option-item").dblclick();
@@ -972,7 +1007,7 @@ for (const [zone, source, command] of [
               battle_cmds: [
                 {
                   battle_type: G.BattleCmd.BattleType.ACTIVATE,
-                  battle_datas: [data],
+                  battle_datas: [{ ...data, direct_attackable: false }],
                 },
               ],
             },
@@ -1047,6 +1082,7 @@ test("a single effect option displays its source and description until confirmed
     const { matStore } = await import("/src/stores/index.ts");
     matStore.hint.esHint = "卡片 92472273 发动时";
     void handle(getUIContainer(), {
+      player: 0,
       options: [{ code: 68831625 * 16 + 1, response: 7 }],
     });
   });
@@ -1085,11 +1121,14 @@ test("a single forced effect displays only the activating card image without a d
     );
     matStore.chainSetting = ChainSetting.CHAIN_IGNORE;
     void handle(getUIContainer(), {
+      player: 0,
+      forced: true,
       special_count: 0,
       hint0: 0,
       hint1: 0,
       chains: [
         {
+          flag: 0,
           code: 92472273,
           effect_description: 68831625 * 16 + 1,
           forced: true,
@@ -1153,10 +1192,12 @@ test("deck selection previews revealed cards while preserving hidden board data"
       targeted: false,
     }));
     void selectCard(getUIContainer(), {
+      player: 0,
       cancelable: true,
       min: 1,
       max: 1,
       cards: [1000001, 1000002].map((code, response) => ({
+        release_param: 0,
         code,
         location: cardStore.inner[response].location,
         response,
@@ -1293,6 +1334,7 @@ test("incremental selection retains highlighted frames across requests and sends
       };
       matStore.hint.esSelectHint = "请选择要返回卡组的卡";
       void selectUnselectCard(getUIContainer(), {
+        player: 0,
         finishable: selected.length === 3,
         cancelable: true,
         min: 3,
@@ -1346,7 +1388,7 @@ test("incremental selection retains highlighted frames across requests and sends
     await expect
       .poll(() => page.evaluate(() => window.__sent.length))
       .toBe(responses);
-    expect(await page.evaluate(() => window.__sent.at(-1).slice(3))).toEqual(
+    expect(await page.evaluate(() => window.__sent.at(-1)!.slice(3))).toEqual(
       response,
     );
     await expect(surface).toHaveCount(0);
@@ -1412,8 +1454,14 @@ test("click sorting renumbers removed cards, supports reset and preserves origin
       const { default: sortCard } = await import(
         "/src/service/duel/sortCard.ts"
       );
+      const { ygopro } = await import("/src/api/index.ts");
       void sortCard({
-        options: codes.map((code, response) => ({ code, response })),
+        player: 0,
+        options: codes.map((code, response) => ({
+          code,
+          response,
+          location: new ygopro.CardLocation(),
+        })),
       });
     }, codes);
   }
@@ -1487,8 +1535,8 @@ test("click sorting renumbers removed cards, supports reset and preserves origin
   await openSort([1000001, 1000001, 1000002]);
   await expect(quick).toBeEnabled();
   await quick.evaluate((button) => {
-    button.click();
-    button.click();
+    (button as HTMLElement).click();
+    (button as HTMLElement).click();
   });
   await expect.poll(() => page.evaluate(() => window.__sent.length)).toBe(3);
   expect(await page.evaluate(() => window.__sent[2].slice(3))).toEqual([
@@ -1518,6 +1566,7 @@ test("off-field tribute progress uses the same contribution as confirmation", as
       "/src/service/duel/selectTribute.ts"
     );
     void selectTribute(getUIContainer(), {
+      player: 0,
       min: 2,
       max: 2,
       cancelable: true,
@@ -1544,7 +1593,7 @@ test("off-field tribute progress uses the same contribution as confirmation", as
   await expect(progress).toHaveText("2 / 2");
   await expect(submit).toBeEnabled();
   await submit.click();
-  expect(await page.evaluate(() => window.__sent.at(-1).slice(3))).toEqual([
+  expect(await page.evaluate(() => window.__sent.at(-1)!.slice(3))).toEqual([
     1, 1,
   ]);
 });
@@ -1556,8 +1605,11 @@ test("mobile sorting keeps every card clickable after opening the detail panel",
   await setup(page);
   await page.evaluate(async () => {
     const { default: sortCard } = await import("/src/service/duel/sortCard.ts");
+    const { ygopro } = await import("/src/api/index.ts");
     void sortCard({
+      player: 0,
       options: Array.from({ length: 8 }, (_, response) => ({
+        location: new ygopro.CardLocation(),
         code: 1000001 + response,
         response,
       })),
@@ -1620,9 +1672,11 @@ test("sum popup displays locked mandatory cards and submits them once", async ({
         sequence,
       }),
       level1,
+      level2: 0,
       response: 0,
     });
     void selectSum(getUIContainer(), {
+      player: 0,
       overflow: 0,
       level_sum: 8,
       min: 1,
@@ -1722,7 +1776,12 @@ async function openActivePrompt(
             "/src/api/ocgcore/ocgAdapter/decodeGame.ts"
           );
           const parse = (bytes: Uint8Array) =>
-            decodeGame(Uint8Array.of(11, ...bytes)).select_idle_cmd;
+            (() => {
+              const decoded = decodeGame(Uint8Array.of(11, ...bytes));
+              if (decoded.gameMsg !== "select_idle_cmd")
+                throw Error("Unexpected protocol message");
+              return decoded.select_idle_cmd;
+            })();
           const { default: handle } = await import(
             "/src/service/duel/selectIdleCmd.ts"
           );
@@ -1742,17 +1801,22 @@ async function openActivePrompt(
                 1,
                 0,
               ];
-          await handle(getUIContainer(), parse(new Uint8Array(bytes)));
+          handle(getUIContainer(), parse(new Uint8Array(bytes)));
         } else {
           const { decodeGame } = await import(
             "/src/api/ocgcore/ocgAdapter/decodeGame.ts"
           );
           const parse = (bytes: Uint8Array) =>
-            decodeGame(Uint8Array.of(10, ...bytes)).select_battle_cmd;
+            (() => {
+              const decoded = decodeGame(Uint8Array.of(10, ...bytes));
+              if (decoded.gameMsg !== "select_battle_cmd")
+                throw Error("Unexpected protocol message");
+              return decoded.select_battle_cmd;
+            })();
           const { default: handle } = await import(
             "/src/service/duel/selectBattleCmd.ts"
           );
-          await handle(
+          handle(
             getUIContainer(),
             parse(
               new Uint8Array([
@@ -2079,13 +2143,16 @@ test.describe("landscape touch dialogs", () => {
       animations: "disabled",
     });
     await page.getByTestId("duel-option-submit").tap();
-    expect(await page.evaluate(() => window.__sent.at(-1).slice(3))).toEqual([
+    expect(await page.evaluate(() => window.__sent.at(-1)!.slice(3))).toEqual([
       39, 0, 0, 0,
     ]);
     await page.evaluate(async () => {
       const { default: sort } = await import("/src/service/duel/sortCard.ts");
+      const { ygopro } = await import("/src/api/index.ts");
       void sort({
+        player: 0,
         options: Array.from({ length: 12 }, (_, response) => ({
+          location: new ygopro.CardLocation(),
           code: 1000001 + response,
           response,
         })),
@@ -2102,7 +2169,7 @@ test.describe("landscape touch dialogs", () => {
       (await order.boundingBox())!.y + 0.5,
     );
     await page.getByTestId("duel-sort-card-quick-select").tap();
-    expect(await page.evaluate(() => window.__sent.at(-1).slice(3))).toEqual([
+    expect(await page.evaluate(() => window.__sent.at(-1)!.slice(3))).toEqual([
       1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0,
     ]);
     for (const answer of ["no", "yes"]) {
@@ -2125,12 +2192,9 @@ test.describe("landscape touch dialogs", () => {
       expect(lines).toBeCloseTo(Math.round(lines), 2);
       await page.getByTestId(`duel-yesno-${answer}`).tap();
       await expect(page.getByTestId("duel-yesno-modal")).not.toBeVisible();
-      expect(await page.evaluate(() => window.__sent.at(-1).slice(3))).toEqual([
-        Number(answer === "yes"),
-        0,
-        0,
-        0,
-      ]);
+      expect(await page.evaluate(() => window.__sent.at(-1)!.slice(3))).toEqual(
+        [Number(answer === "yes"), 0, 0, 0],
+      );
     }
     expect(await page.evaluate(() => [window.scrollX, window.scrollY])).toEqual(
       [0, 0],
@@ -2149,10 +2213,12 @@ test.describe("landscape touch dialogs", () => {
         const { getUIContainer } = await import("/src/container/compat.ts");
         const { ygopro } = await import("/src/api/index.ts");
         void selectCard(getUIContainer(), {
+          player: 0,
           cancelable: true,
           min: 2,
           max: 2,
           cards: Array.from({ length: 24 }, (_, response) => ({
+            release_param: 0,
             code: 1000001 + (response % 12),
             response,
             location: new ygopro.CardLocation({
@@ -2168,7 +2234,7 @@ test.describe("landscape touch dialogs", () => {
       await options.first().tap();
       await options.last().tap();
       await page.getByTestId(`duel-select-card-${action}`).tap();
-      expect(await page.evaluate(() => window.__sent.at(-1).slice(3))).toEqual(
+      expect(await page.evaluate(() => window.__sent.at(-1)!.slice(3))).toEqual(
         action === "submit" ? [2, 0, 23] : [255, 255, 255, 255],
       );
       await expect(
@@ -2428,7 +2494,7 @@ test.describe("touch duel decisions", () => {
       const panel = button.closest(".neos-modal-content")!;
       const root = button.closest(".duel-docked")!;
       const top = panel.getBoundingClientRect().top;
-      button.click();
+      (button as HTMLElement).click();
       for (let frame = 0; frame < 6; frame++) {
         await new Promise(requestAnimationFrame);
         const mask = root.querySelector(".neos-modal-mask");
@@ -2640,10 +2706,12 @@ test.describe("touch duel decisions", () => {
         solved: index === 5,
       }));
       void selectCard(getUIContainer(), {
+        player: 0,
         cancelable: true,
         min: 1,
         max: 1,
         cards: Array.from({ length: 24 }, (_, response) => ({
+          release_param: 0,
           code: 1000001 + (response % 12),
           response,
           location: new ygopro.CardLocation({
@@ -2805,10 +2873,12 @@ test.describe("add-to-hand dialog scrollbar", () => {
       const { matStore } = await import("/src/stores/index.ts");
       matStore.hint.esSelectHint = "请选择要加入手卡的卡";
       void selectCard(getUIContainer(), {
+        player: 0,
         cancelable: true,
         min: 1,
         max: 1,
         cards: Array.from({ length: 8 }, (_, response) => ({
+          release_param: 0,
           code: 1000001 + response,
           response,
           location: new ygopro.CardLocation({

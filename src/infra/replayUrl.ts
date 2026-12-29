@@ -9,6 +9,7 @@ export function replayUrl(search: string): URL | undefined {
   } catch {
     return;
   }
+  return undefined;
 }
 
 // Leave room for YRP headers and larger multi-game YRP3D recordings.

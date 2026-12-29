@@ -1,4 +1,4 @@
-import { chromium, type BrowserContextOptions } from "@playwright/test";
+import { type BrowserContextOptions, chromium } from "@playwright/test";
 
 import type { AgentBrowserRuntime, AgentConfig } from "./types.ts";
 

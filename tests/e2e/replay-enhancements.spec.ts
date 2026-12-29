@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 
 import { expectCardFace } from "./helpers/card-geometry";
 import {
@@ -8,11 +8,12 @@ import {
   buildReplayRecord,
   pauseReplay,
   ReplayAdvanceFlag,
+  snapshotDuelDom,
   uploadReplay,
   writeReplayFixture,
-  snapshotDuelDom,
 } from "./helpers/replay";
 import { serverReplayPayload } from "./helpers/serverReplay";
+import { test } from "./offline";
 
 const combine = (records: Uint8Array[]) =>
   Uint8Array.from(records.flatMap((record) => [...record]));
@@ -310,7 +311,7 @@ function embeddedDecks(compressed: boolean) {
 for (const compressed of [false, true])
   test(`extracts both embedded decks including duplicates (${
     compressed ? "LZMA" : "raw"
-  })`, async ({ page }, info) => {
+  })`, async ({ page }) => {
     await page.goto("/match");
     const data = combine([start(), embeddedDecks(compressed)]);
     const extracted = await page.evaluate(

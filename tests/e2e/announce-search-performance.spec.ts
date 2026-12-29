@@ -1,5 +1,7 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import initSqlJs from "sql.js";
+
+import { test } from "./offline";
 
 test.use({ viewport: { width: 1280, height: 1000 } });
 
@@ -61,19 +63,25 @@ async function setup(page: Page) {
   await page.goto("/match");
   await expect(page.getByTestId("match-deck-select")).toBeVisible();
   await page.evaluate(async () => {
+    const { makeTestTransport } = await import(
+      "/tests/e2e/helpers/transport.ts"
+    );
     const { initializeApp } = await import("/src/ui/Layout/utils.ts");
     await initializeApp();
     const { initUIContainer } = await import("/src/container/compat.ts");
     const { matStore } = await import("/src/stores/index.ts");
     window.__sent = [];
-    initUIContainer({
-      isClosed: () => false,
-      close: () => {},
-      ws: {
-        readyState: WebSocket.OPEN,
-        send: (data: Uint8Array) => window.__sent.push([...data]),
-      },
-    });
+    initUIContainer(
+      makeTestTransport({
+        isClosed: () => false,
+        close: () => {},
+        ws: {
+          readyState: WebSocket.OPEN,
+          send: (data: Uint8Array) => window.__sent.push([...data]),
+        },
+      }),
+      "custom",
+    );
     matStore.selfType = 1;
     matStore.currentPlayer = 0;
     history.pushState({}, "", "/duel");

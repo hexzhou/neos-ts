@@ -67,6 +67,7 @@ export class OnlineDecks {
     this.account = account ? { ...account } : undefined;
     // 公共请求不依赖账号；个人列表切换账号后重新读取，使旧结果失效。
     if (this.state.onlyMine) return this.load();
+    return undefined;
   }
 
   search(query: string, onlyMine = this.state.onlyMine) {

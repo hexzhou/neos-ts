@@ -101,9 +101,13 @@ export function searchCardAsync(params: FtsParams): Promise<CardMeta[]> {
   return searchCardAsyncMiddleware(params);
 }
 
-// @ts-ignore
+declare global {
+  interface Window {
+    fetchCard: typeof fetchCard;
+    searchCard: typeof searchCards;
+  }
+}
 window.fetchCard = fetchCard;
-// @ts-ignore
 window.searchCard = searchCards;
 
 export function getCardStr(meta: CardMeta, idx: number): string | undefined {

@@ -2,9 +2,6 @@ import {
   hasOpenAiEnvCredential,
   resolveOpenAiCredential,
 } from "../auth/codexAuth.ts";
-import { buildOpenAiInput } from "./prompt.ts";
-import { DECISION_JSON_SCHEMA, fallbackDecision } from "./schema.ts";
-
 import type {
   AgentConfig,
   AgentPrivateAction,
@@ -12,6 +9,8 @@ import type {
   LlmDecisionRequest,
   LlmDecisionResponse,
 } from "../types.ts";
+import { buildOpenAiInput } from "./prompt.ts";
+import { DECISION_JSON_SCHEMA, fallbackDecision } from "./schema.ts";
 
 export function createLlmClient(config: AgentConfig): LlmClient {
   validateLlmRuntimeConfig(config);

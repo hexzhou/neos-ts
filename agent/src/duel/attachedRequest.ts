@@ -9,7 +9,11 @@ function pick<T, K extends keyof T>(source: T, ...keys: K[]) {
   const result = {} as Pick<T, K>;
   for (const key of keys) {
     const value = source[key];
-    if (value == null || ["boolean", "string", "number"].includes(typeof value))
+    if (
+      value === null ||
+      value === undefined ||
+      ["boolean", "string", "number"].includes(typeof value)
+    )
       result[key] = value;
     else throw Error("Invalid decision field");
   }

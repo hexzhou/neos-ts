@@ -10,9 +10,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { checkLlmProvider } from "./diagnostics.ts";
-
 import type { AgentConfig } from "../types.ts";
+import { checkLlmProvider } from "./diagnostics.ts";
 
 test("checkLlmProvider succeeds with the stub provider without network or secrets", async () => {
   const result = await checkLlmProvider(baseConfig());

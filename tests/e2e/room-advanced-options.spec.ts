@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import {
   YGOProCtosJoinGame,
   YGOProStocHsPlayerEnter,
@@ -8,13 +8,29 @@ import {
 
 import { returningDeckEditor } from "./helpers/deckTour";
 import { mockLobbyResources } from "./helpers/lobbyResources";
+import { test } from "./offline";
 
 test.beforeEach(returningDeckEditor);
 
 const joinIdentifier = YGOProCtosJoinGame.identifier;
 const joinReply = (mode = 1, name = "Host") =>
   Buffer.concat([
-    new YGOProStocJoinGame().fromPartial({ info: { mode } }).toFullPayload(),
+    new YGOProStocJoinGame()
+      .fromPartial({
+        info: {
+          lflist: 0,
+          rule: 0,
+          duel_rule: 0,
+          no_check_deck: 0,
+          no_shuffle_deck: 0,
+          start_lp: 8000,
+          start_hand: 5,
+          draw_count: 1,
+          time_limit: 180,
+          mode,
+        },
+      })
+      .toFullPayload(),
     new YGOProStocTypeChange().fromPartial({ type: 16 }).toFullPayload(),
     new YGOProStocHsPlayerEnter().fromPartial({ name, pos: 0 }).toFullPayload(),
   ]);

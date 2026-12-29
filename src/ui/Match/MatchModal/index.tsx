@@ -266,7 +266,7 @@ export const MatchModal: React.FC<Props> = ({
   useEffect(() => {
     // 如果开启了AI模式，直接进入房间
     if (isAiMode) {
-      joinRoom();
+      void joinRoom();
     }
   }, []);
 

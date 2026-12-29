@@ -31,6 +31,7 @@ export function resolveFieldCard(
     (includeHand && location.zone === HAND)
   )
     return container.context.cardStore.find(location);
+  return undefined;
 }
 
 /** Share the board click target and release only the highlights owned by this prompt. */

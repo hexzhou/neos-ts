@@ -21,9 +21,24 @@ const register = <T extends unknown[]>(
   task: Task,
   fn: (...args: T) => Promise<boolean>,
 ) => {
-  const listener = async ({ taskId, args }: { taskId: string; args: T }) => {
-    const result = await fn(...args);
-    if (result) eventEmitter.emit(getEnd(task), taskId);
+  const listener = ({
+    taskId,
+    args,
+    fail,
+  }: {
+    taskId: string;
+    args: T;
+    fail: (error: unknown) => void;
+  }) => {
+    try {
+      fn(...args)
+        .then((result) => {
+          if (result) eventEmitter.emit(getEnd(task), taskId);
+        })
+        .catch(fail);
+    } catch (error) {
+      fail(error);
+    }
   };
   eventEmitter.on(task, listener);
   return () => {
@@ -37,16 +52,19 @@ const callWithSignal = (
   signal: AbortSignal | undefined,
   ...args: any[]
 ) =>
-  new Promise<void>((rs) => {
+  new Promise<void>((rs, reject) => {
     // 定位重建时牌面暂时卸载，跳过演出等待，协议状态才能继续重建。
     if (isRebuilding() || signal?.aborted) {
       rs();
       return;
     }
     const taskId = v4uuid();
-    const finish = () => {
+    const cleanup = () => {
       eventEmitter.removeListener(getEnd(task), cb);
       signal?.removeEventListener("abort", finish);
+    };
+    const finish = () => {
+      cleanup();
       rs();
     };
     const cb = (respTaskId: string) => {
@@ -57,7 +75,14 @@ const callWithSignal = (
     };
     eventEmitter.on(getEnd(task), cb);
     signal?.addEventListener("abort", finish, { once: true });
-    eventEmitter.emit(task, { taskId, args });
+    eventEmitter.emit(task, {
+      taskId,
+      args,
+      fail: (error: unknown) => {
+        cleanup();
+        reject(error);
+      },
+    });
   });
 
 const call = (task: Task, ...args: any[]) =>

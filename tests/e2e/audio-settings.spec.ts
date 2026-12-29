@@ -1,4 +1,4 @@
-import { expect, type Route, test } from "@playwright/test";
+import { expect, type Route } from "@playwright/test";
 
 import {
   expectOpeningDraws,
@@ -8,6 +8,7 @@ import {
 } from "./helpers/audio";
 import { duelCard } from "./helpers/live";
 import { uploadReplay } from "./helpers/replay";
+import { continueLocalRoute, test } from "./offline";
 
 test.beforeEach(async ({ page }) => {
   await observeAudio(page);
@@ -97,7 +98,7 @@ test("disabling music during loading keeps later clicks silent", async ({
   const request = await pending.promise;
   await music.uncheck();
   const completed = page.waitForResponse(request.request().url());
-  await request.continue();
+  await continueLocalRoute(request);
   await (await completed).finished();
   await page.getByRole("checkbox", { name: "开启音效" }).check();
   expect(await playback(page)).toEqual([]);
@@ -127,7 +128,7 @@ test("disabling effects after leaving a replay discards the pending draw", async
   const completed = page.waitForResponse(
     (response) => response.request() === request.request(),
   );
-  await request.continue();
+  await continueLocalRoute(request);
   await (await completed).finished();
   await page.getByRole("checkbox", { name: "开启音乐" }).check();
   await expect

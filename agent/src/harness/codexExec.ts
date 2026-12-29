@@ -11,17 +11,16 @@ import os from "node:os";
 import path from "node:path";
 
 import { DECISION_JSON_SCHEMA } from "../llm/schema.ts";
-import {
-  buildCodexDecisionPrompt,
-  parseDecisionJson,
-  validateHarnessDecision,
-} from "./decision.ts";
-
 import type {
   AgentConfig,
   LlmDecisionRequest,
   LlmDecisionResponse,
 } from "../types.ts";
+import {
+  buildCodexDecisionPrompt,
+  parseDecisionJson,
+  validateHarnessDecision,
+} from "./decision.ts";
 
 export interface CodexExecOptions {
   /** Alternate executable used by tests or custom Codex installations. */

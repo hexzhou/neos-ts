@@ -1,4 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+
+import { test } from "./offline";
 
 test("animation checkbox defaults on for old settings, ignores system motion and persists", async ({
   page,

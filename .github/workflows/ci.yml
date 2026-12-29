@@ -29,19 +29,54 @@ jobs:
       - name: Install dependencies
         run: npm ci
       - name: Type check
-        run: npm run typecheck
+        run: |
+          npm exec -- tsrs --version
+          npm run typecheck
+          npm run typecheck:tsc
       - name: Lint
         run: npm run lint
+      - name: Check repository invariants
+        run: npm run check:invariants
+      - name: Run unit and guard self-tests
+        run: npm run test:unit
+      - name: Run Duel Agent tests
+        run: npm run test:agent
+      - name: Load Playwright scenarios
+        run: |
+          if npm run test:e2e -- --list > playwright-list.log; then
+            tail -n 1 playwright-list.log
+          else
+            cat playwright-list.log
+            exit 1
+          fi
       - name: Compare synthetic YRP boards in Chrome
         run: npm run test:replay-comparison
       - name: Build production site
         run: |
           cp neos.config.prod.json neos.config.json
           npm run build:prod
+      - name: Verify production entry and assets
+        run: npm run check:build
       - name: Upload production site
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
-          path: dist/
+          path: |
+            dist/
+            !dist/.ci-build-graph.json
           include-hidden-files: true
           if-no-files-found: error
+
+  macos-static:
+    name: Static checks on macOS
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm run fields:init
+      - run: npm ci
+      - run: npm run check

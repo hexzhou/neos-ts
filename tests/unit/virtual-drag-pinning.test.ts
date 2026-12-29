@@ -71,8 +71,14 @@ describe("CardResults 虚拟网格与活跃拖拽源钉住保活", () => {
 
   it("非法或越界的拖拽行索引会被忽略，拖拽结束置空后立即释放离屏行", () => {
     const range = { startIndex: 10, endIndex: 14, overscan: 1, count: 20 };
-    assert.deepEqual(extractPinnedVirtualRange(range, -1), [9, 10, 11, 12, 13, 14, 15]);
-    assert.deepEqual(extractPinnedVirtualRange(range, 20), [9, 10, 11, 12, 13, 14, 15]);
+    assert.deepEqual(
+      extractPinnedVirtualRange(range, -1),
+      [9, 10, 11, 12, 13, 14, 15],
+    );
+    assert.deepEqual(
+      extractPinnedVirtualRange(range, 20),
+      [9, 10, 11, 12, 13, 14, 15],
+    );
 
     // 拖拽进行中钉住第 0 行，拖拽结束后（pinnedRowIndex = null）立即回收第 0 行
     const duringDrag = extractPinnedVirtualRange(range, 0);

@@ -56,7 +56,6 @@ export function setCssProperties() {
 export const matConfig = matConfigWithUnit.reduce(
   (prev, [key, value]) => ({
     ...prev,
-    // @ts-ignore
     [key]: value[0],
   }),
   {} as Record<keyof typeof _matConfigWithUnit, number>,
