@@ -12,6 +12,7 @@ export class Forbidden {
     ocg: [],
     tcg: [],
     "408": [],
+    "1103": [],
   };
   private byKey = new Map<string, YGOProLFListItem>();
   private keys = new WeakMap<YGOProLFListItem, string>();
@@ -60,7 +61,7 @@ export class Forbidden {
         new Map(item.entries.map(({ code, limit }) => [code, limit])),
       ]),
     );
-    this.groups = { ocg: [], tcg: [], "408": this.items };
+    this.groups = { ocg: [], tcg: [], "408": this.items, "1103": this.items };
     this.tablesByHash.clear();
     for (const item of this.items) {
       this.groups[/\bTCG\b/i.test(item.name) ? "tcg" : "ocg"].push(item);
@@ -98,3 +99,9 @@ export class Forbidden {
 
 export const forbidden = new Forbidden("ocg");
 export const forbidden_408 = new Forbidden("408");
+export const forbidden_1103 = new Forbidden("1103");
+
+export function forbiddenFor(environment: DeckEnvironment) {
+  if (environment === "1103") return forbidden_1103;
+  return environment === "408" ? forbidden_408 : forbidden;
+}

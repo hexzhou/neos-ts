@@ -105,6 +105,7 @@ function setup(records = new Map<string, CacheEntry>()) {
   return {
     records,
     loadedModules,
+    loadSql: module.exports.loadSql,
     init,
     getReplaySqlResources,
     getCoreColumnarBuffer,
@@ -150,6 +151,23 @@ test("a failed SQL download preserves completed downloads and existing caches ac
     requests.filter((url) => url !== wasmUrl),
     [releaseDbUrl, preReleaseDbUrl],
   );
+});
+
+test("1103 can retry the lazy engine without initializing or replacing the regular database", async (t) => {
+  const page = setup();
+  let downloads = 0;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url === wasmUrl && ++downloads === 1)
+      return new Response(null, { status: 503 });
+    return resource(url);
+  });
+  await assert.rejects(page.loadSql(), /503/);
+  const [first, second] = await Promise.all([page.loadSql(), page.loadSql()]);
+  assert.equal(first, second);
+  assert.equal(page.getCoreColumnarBuffer(), undefined);
+  await page.init();
+  assert.deepEqual(page.getReplaySqlResources().databases, databases);
+  assert.equal(downloads, 2);
 });
 
 test("a legacy database missing a required column is replaced in the foreground", async (t) => {

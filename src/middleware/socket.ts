@@ -38,6 +38,7 @@ import handleTimeLimit, {
   type HandleTimeLimitOptions,
 } from "@/service/duel/timeLimit";
 import { type DuelResume, LiveFrame } from "@/service/duelResume";
+import type { RematchHandshake } from "@/service/room/rematch";
 import { SpectatorHistory } from "@/service/spectatorHistory";
 import {
   decodeStartSelfType,
@@ -110,6 +111,7 @@ export function initSocket(initInfo: {
   duel: LiveDuel;
   spectate?: boolean;
   resume?: DuelResume;
+  handshake?: RematchHandshake;
   onRestored?: () => void;
   ip: string;
   player: string;
@@ -123,6 +125,8 @@ export function initSocket(initInfo: {
 }): WebSocketStream {
   const { ip, player, passWd, customOnConnected } = initInfo;
   const { duel, resume } = initInfo;
+  let handshake = initInfo.handshake;
+  const pending: YgoProPacket[] = [];
   const history = initInfo.spectate ? new SpectatorHistory() : undefined;
   if (!resume && !replayStore.isReplay) {
     matStore.timeLimits.resetAuthoritative();
@@ -143,7 +147,15 @@ export function initSocket(initInfo: {
     (event) => {
       const arrivedAt = defaultNow();
       const restoring = resume && !resume.restored;
-      const raw = YgoProPacket.deserialize(event.data);
+      let raw = YgoProPacket.deserialize(event.data);
+      if (handshake) {
+        for (const packet of raw) handshake.accept(adaptStoc(packet));
+        pending.push(...raw);
+        if (pending.length > 128) throw new Error("Incomplete room handshake");
+        if (!handshake.confirmed) return;
+        raw = pending.splice(0);
+        handshake = undefined;
+      }
       const packets = restoring
         ? raw.flatMap((packet) =>
             resume.restored

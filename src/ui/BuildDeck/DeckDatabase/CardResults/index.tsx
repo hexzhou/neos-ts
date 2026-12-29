@@ -11,10 +11,9 @@ import React, {
 } from "react";
 import { useDragDropManager } from "react-dnd";
 import { useTranslation } from "react-i18next";
-import { subscribe, useSnapshot } from "valtio";
+import { subscribe } from "valtio";
 
 import { CardMeta } from "@/api";
-import { banlistStore } from "@/stores/banlistStore";
 import { Pagination } from "@/ui/controls";
 import {
   DeckCard,
@@ -69,7 +68,6 @@ export const CardResults: React.FC<{
   ({ guideAdd, results, scrollToTop, getScrollElement, scrollVersion = 0 }) => {
     const { t } = useTranslation("CardDetails");
     const add = useAddCard();
-    const { environment } = useSnapshot(banlistStore);
     const dragDropManager = useDragDropManager();
     const [currentPage, setCurrentPage] = useState(1);
 
@@ -294,17 +292,19 @@ export const CardResults: React.FC<{
                         gap: `${metrics.gap}px`,
                       }}
                     >
-                      {rowCards.map((card, offset) => (
-                        <DeckCard
-                          value={card}
-                          key={card.id}
-                          index={rowStartIndex + offset}
-                          source="search"
-                          is408={environment === "408"}
-                          onClick={showSelectedCard}
-                          onMouseUp={handleMouseUp}
-                        />
-                      ))}
+                      {rowCards.map((card, offset) => {
+                        const itemIndex = rowStartIndex + offset;
+                        return (
+                          <DeckCard
+                            value={card}
+                            key={`${card.id}:${itemIndex}`}
+                            index={itemIndex}
+                            source="search"
+                            onClick={showSelectedCard}
+                            onMouseUp={handleMouseUp}
+                          />
+                        );
+                      })}
                     </div>
                   );
                 })}

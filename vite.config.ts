@@ -135,6 +135,8 @@ export default defineConfig({
             return "vendor-i18n";
           }
           if (/node_modules\/sql\.js\//.test(id)) {
+            // 冷启动时主线程只向 Worker 传递 WASM 地址，不能连带加载引擎。
+            if (id.endsWith(".wasm?url")) return;
             return "vendor-sqlite";
           }
           if (/node_modules\/(ygopro-[^/]+|@cjser\/lzma1)\//.test(id)) {

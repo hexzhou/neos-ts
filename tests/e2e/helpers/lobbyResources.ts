@@ -18,6 +18,9 @@ export async function mockLobbyResources(page: Page) {
   await page.route(/\/test-release-v2\.json(?:\?.*)?$/, (route) =>
     route.fulfill({ json: [] }),
   );
+  await page.route("**/api/v0/idChangelog.jsonp", (route) =>
+    route.fulfill({ path: "tests/e2e/fixtures/replays/idChangelog.json" }),
+  );
   await page.route("**/api/mdpro3/**", (route) =>
     route.fulfill({
       json: {

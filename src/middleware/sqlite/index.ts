@@ -67,11 +67,10 @@ export interface sqliteResult {
   ftsResult?: CardMeta[];
 }
 
-/** 仅在无 Worker 的回退环境（如 Node 单测）中使用的本地 SQLite 加载状态 */
+/** 1103 历史卡库和无 Worker 回退路径按需共用的 SQLite 引擎 */
 let sqlPromise: Promise<SqlJsStatic> | undefined;
 let sqlWasmUrlPromise: Promise<string> | undefined;
 let sqlWasm: ArrayBuffer | undefined;
-let sqlFailure: ValidationDeferredError | undefined;
 let sqlProgress = 0;
 const sqlListeners = new Set<(value: number) => void>();
 
@@ -185,9 +184,8 @@ function loadSqlWasmUrl(): Promise<string> {
   return sqlWasmUrlPromise;
 }
 
-// 多个初始化共用 WASM 加载（仅用于无 Worker 回退路径），失败时清除缓存，让重新加载资源能够再次请求。
-function loadSqlFallback(onProgress?: (progress: number) => void) {
-  if (sqlFailure) return Promise.reject(sqlFailure);
+// 仅共享进行中或成功的加载。失败后 1103 和正式卡库均可独立发起重试。
+export const loadSql = (onProgress?: (progress: number) => void) => {
   if (onProgress) {
     onProgress(sqlProgress);
     if (!sqlWasm) sqlListeners.add(onProgress);
@@ -218,16 +216,14 @@ function loadSqlFallback(onProgress?: (progress: number) => void) {
         sqlProgress = 0;
         sqlWasm = undefined;
         sqlPromise = undefined;
-        // 迟到的卡库校验仍属于本轮失败，只有新的初始化才能发起重试。
-        sqlFailure = new ValidationDeferredError(
+        throw new ValidationDeferredError(
           error instanceof Error ? error.message : String(error),
         );
-        throw sqlFailure;
       })
       .finally(() => sqlListeners.clear());
   }
   return sqlPromise;
-}
+};
 
 // 整包没有可信的分段总长度。写入缓存前确认页数、完整性和正式卡片表。
 function validateRecoveredDatabase(SQL: SqlJsStatic, bytes: ArrayBuffer) {
@@ -268,12 +264,12 @@ export default function <T extends sqliteCmd>(
 }
 
 async function validateFallback(
+  sql: Promise<SqlJsStatic>,
   bytes: ArrayBuffer,
   source: "cache" | "download" | "recovery",
 ) {
   checkSqliteHeader(bytes);
-  // 每次都取当前的加载任务，重试不能继续等待上一轮已失败的任务。
-  const SQL = await loadSqlFallback();
+  const SQL = await sql;
   if (source === "recovery") {
     validateRecoveredDatabase(SQL, bytes);
     return;
@@ -457,8 +453,9 @@ async function initializeFallback(
     if (loading && generation === initGeneration)
       info.progressCallback?.(value);
   });
-  sqlFailure = undefined;
-  const sql = loadSqlFallback((value) => progress("sql", value));
+  const sql = loadSql((value) => progress("sql", value));
+  // 迟到的校验只等待本轮引擎，不能触发重试或接入另一轮加载。
+  const validate = validateFallback.bind(null, sql);
   const releasePromise = cachedBinary(releaseDbUrl, {
     database: "release" satisfies CardDatabase,
     download: fetchCardResource,
@@ -466,7 +463,7 @@ async function initializeFallback(
     staleWhileRevalidate: true,
     signal: controller.signal,
     progress: (value) => progress("release", value),
-    validate: validateFallback,
+    validate,
   });
   const preReleasePromise = Promise.resolve(info.preReleaseDbVersion).then(
     (version) => {
@@ -478,7 +475,7 @@ async function initializeFallback(
         version,
         signal: controller.signal,
         progress: (value) => progress("preRelease", value),
-        validate: validateFallback,
+        validate,
       });
     },
   );

@@ -1,9 +1,5 @@
 @use "/src/styles/utils.scss";
 
-.drawer :global(.neos-drawer-content) {
-  border-top: 3px solid var(--gold);
-}
-
 .drawer :global(.neos-drawer-title) {
   white-space: nowrap;
 }

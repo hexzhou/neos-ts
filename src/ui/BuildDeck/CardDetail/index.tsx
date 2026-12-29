@@ -1,5 +1,5 @@
 import classNames from "classnames";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 
 import { type CardMeta, fetchCard, fetchStrings, Region } from "@/api";
@@ -30,19 +30,28 @@ const isCompactScreen = () => compactScreen.matches;
 
 export const CardDetail: React.FC<{
   code: number;
+  override?: CardMeta;
+  hideArtwork?: boolean;
+  notice?: string;
   open: boolean;
   onClose?: () => void;
   portraitAction?: React.ReactNode;
   renderFooter?: (card: CardMeta) => React.ReactNode;
-}> = ({ code, open, onClose, portraitAction, renderFooter }) => {
+}> = ({
+  code,
+  override,
+  hideArtwork,
+  notice,
+  open,
+  onClose,
+  portraitAction,
+  renderFooter,
+}) => {
   const compact = useSyncExternalStore(subscribe, isCompactScreen) && !!onClose;
   const styles = onClose ? editorStyles : matchStyles;
   const { t: i18n } = useTranslation("CardDetails");
-  const [card, setCard] = useState<CardMeta>();
-  const text = card?.text ?? {};
-  useEffect(() => {
-    setCard(fetchCard(code));
-  }, [code]);
+  const card = useMemo(() => override ?? fetchCard(code), [override, code]);
+  const text = card.text;
   const cardType = useMemo(
     () =>
       extraCardTypes(card?.data.type ?? 0)
@@ -60,6 +69,7 @@ export const CardDetail: React.FC<{
 
   const items = useMemo(() => {
     const result: DescriptionsProps["items"] = [];
+    if (notice) return result;
     if (card?.data.level) {
       result.push({
         key: "Level",
@@ -126,10 +136,10 @@ export const CardDetail: React.FC<{
       }
     }
     return result;
-  }, [card, cardType, i18n]);
+  }, [card, cardType, i18n, notice]);
 
   // Preserve the paragraph index when a Pendulum card only has a monster effect.
-  const effects = desc.flatMap((paragraph, index) =>
+  const paragraphs = desc.flatMap((paragraph, index) =>
     paragraph
       ? [
           {
@@ -146,7 +156,19 @@ export const CardDetail: React.FC<{
         ]
       : [],
   );
-  const artwork = (
+  const effects = notice
+    ? [
+        {
+          key: "notice",
+          label: null,
+          span: 3,
+          children: <span role="status">{notice}</span>,
+        },
+      ]
+    : paragraphs;
+  const artwork = hideArtwork ? (
+    <YgoCard className={styles.card} isBack />
+  ) : (
     <a
       href={`https://ygocdb.com/card/${code}`}
       target="_blank"

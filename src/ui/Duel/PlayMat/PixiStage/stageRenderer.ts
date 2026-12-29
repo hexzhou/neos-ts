@@ -1809,7 +1809,7 @@ export class PixiDuelStageRenderer {
             zone === TZONE));
 
       if (glowing || shining) {
-        const strokeColor = glowing ? 0x0099ff : 0xf4ff00;
+        const strokeColor = glowing ? 0x0099ff : 0x74f5ba;
         // 双层外扩柔和呼吸光晕（还原原版 box-shadow: 0 0 6px var(--shadow-color) 2s 呼吸柔光）
         const outerHaloPoly = scaleQuadFromCenter(quad.center, quad, 1.055);
         const midHaloPoly = scaleQuadFromCenter(quad.center, quad, 1.026);

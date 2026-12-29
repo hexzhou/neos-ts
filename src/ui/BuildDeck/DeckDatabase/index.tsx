@@ -11,17 +11,23 @@ import { OverlayScrollbarsComponentRef } from "overlayscrollbars-react";
 import React, {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { useDrop } from "react-dnd";
 import { useTranslation } from "react-i18next";
-import { useSnapshot } from "valtio";
+import { ref as storeRef, snapshot, useSnapshot } from "valtio";
 
 import { CardMeta, searchCardAsync } from "@/api";
+import { deckPoolIssue, inDeckPool } from "@/api/deckPool";
+import { parse408Pool } from "@/api/pool408";
 import { isToken } from "@/common";
+import { envConfig } from "@/config/env";
+import { fetchCardResource } from "@/infra/cardResource";
 import { emptySearchConditions, FtsConditions } from "@/middleware/sqlite/fts";
+import { banlistStore } from "@/stores/banlistStore";
 import { mdproDeckStore } from "@/stores/mdproDeckStore";
 import {
   Button,
@@ -31,7 +37,7 @@ import {
   type InputRef,
   type MenuProps,
 } from "@/ui/controls";
-import { DeckCardDragItem, ScrollableArea, Select } from "@/ui/Shared";
+import { DeckCardDragItem, Loading, ScrollableArea, Select } from "@/ui/Shared";
 import { useRequireLogin } from "@/ui/Shared/useRequireLogin";
 
 import { Filter } from "../Filter";
@@ -133,40 +139,80 @@ export const DeckDatabase: React.FC<{
     ] as const
   ).map(([label, onClick], key) => ({ key, label, onClick }));
 
-  const handleSearch = (
-    conditions: FtsConditions = searchConditions,
-    scopeNamesOnly = namesOnly,
-  ) => {
-    if (showMdproDecks) {
-      void mdproDeckStore.search(searchWord);
-    } else {
-      const seq = ++searchSeqRef.current;
-      setPendingSearch(true);
-      void searchCardAsync({
-        query: searchWord,
-        conditions,
-        namesOnly: scopeNamesOnly,
-      }).then(
-        (cards) => {
-          if (seq !== searchSeqRef.current) return;
-          const result = cards
-            .filter((card) => !isToken(card.data.type ?? 0))
-            .sort(sortRef.current); // 衍生物不显示
-          setSearchCardResult(() => result);
-          setPendingSearch(false);
-        },
-        () => {
-          if (seq !== searchSeqRef.current) return;
-          setSearchCardResult([]);
-          setPendingSearch(false);
-        },
+  const selection = useSnapshot(banlistStore);
+  const { environment, pool408, pool1103 } = selection;
+  const issue = deckPoolIssue(selection);
+  const [attempt, setAttempt] = useState(0);
+  useLayoutEffect(() => {
+    if (environment !== "408") return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    banlistStore.pool408 = undefined;
+    fetchCardResource(envConfig.env408Resource.pool, {
+      init: { cache: "no-store", signal },
+    })
+      .then((response) => response.text())
+      .then((html) => {
+        if (!signal.aborted)
+          banlistStore.pool408 = storeRef(parse408Pool(html));
+      })
+      .catch(() => {
+        if (!signal.aborted) banlistStore.pool408 = null;
+      });
+    return () => {
+      controller.abort();
+      banlistStore.pool408 = undefined;
+    };
+  }, [environment, attempt]);
+
+  const searchPool = async (conditions: FtsConditions) => {
+    const seq = ++searchSeqRef.current;
+    const pool = snapshot(banlistStore);
+    if (deckPoolIssue(pool)) {
+      setSearchCardResult([]);
+      setPendingSearch(false);
+      return;
+    }
+    const params = { query: cardQuery, conditions, namesOnly };
+    setPendingSearch(true);
+    try {
+      const cards =
+        pool.environment === "1103"
+          ? pool.pool1103?.search(params) ?? []
+          : await searchCardAsync(params);
+      if (
+        seq !== searchSeqRef.current ||
+        pool.environment !== banlistStore.environment ||
+        pool.pool408 !== banlistStore.pool408
+      )
+        return;
+      setSearchCardResult(
+        cards
+          .filter(
+            (card) => !isToken(card.data.type ?? 0) && inDeckPool(card, pool),
+          )
+          .sort(sortRef.current),
       );
+    } catch {
+      if (seq === searchSeqRef.current) setSearchCardResult([]);
+    } finally {
+      if (seq === searchSeqRef.current) setPendingSearch(false);
     }
   };
 
-  useEffect(() => {
-    handleSearch();
-  }, []);
+  const handleSearch = (conditions: FtsConditions = searchConditions) => {
+    if (showMdproDecks) void mdproDeckStore.search(deckQuery);
+    else void searchPool(conditions);
+  };
+
+  // 切换卡池先清空旧视图。即使正在浏览卡组广场，也只刷新本地检索。
+  useLayoutEffect(() => {
+    setSearchCardResult([]);
+    void searchPool(searchConditions);
+    return () => {
+      searchSeqRef.current++;
+    };
+  }, [namesOnly, environment, pool1103, pool408]);
 
   const [_, dropRef] = useDrop({
     accept: ["Card"], // 指明该区域允许接收的拖放物。可以是单个，也可以是数组
@@ -277,10 +323,7 @@ export const DeckDatabase: React.FC<{
             className={styles["search-name-only"]}
             data-testid="deck-search-name-only"
             checked={namesOnly}
-            onChange={(event) => {
-              setNamesOnly(event.target.checked);
-              handleSearch(searchConditions, event.target.checked);
-            }}
+            onChange={(event) => setNamesOnly(event.target.checked)}
           >
             {t("SearchNameOnly")}
           </Checkbox>
@@ -362,6 +405,15 @@ export const DeckDatabase: React.FC<{
       >
         {showMdproDecks ? (
           <DeckResults />
+        ) : issue === "BuildDeck:Load408Failed" ? (
+          <div role="alert" className={styles.poolError}>
+            {t(issue)}
+            <Button onClick={() => setAttempt((value) => value + 1)}>
+              {t("RetryPool")}
+            </Button>
+          </div>
+        ) : issue ? (
+          <Loading />
         ) : (
           <div
             style={{ display: "contents" }}

@@ -1,6 +1,6 @@
 // TODO: this middleware should be managed under `Container`, too.
 import { isNil } from "lodash-es";
-import { Database } from "sql.js";
+import type { Database } from "sql.js";
 
 import type { CardData, CardMeta, CardText } from "@/api/cards";
 import { constructCardMeta } from "@/api/ocgcore/cardSources";

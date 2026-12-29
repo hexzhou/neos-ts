@@ -10,9 +10,14 @@ import {
   SkinOutlined,
   TrophyOutlined,
 } from "@ant-design/icons";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { LoaderFunction, useNavigate } from "react-router-dom";
+import {
+  LoaderFunction,
+  useLocation,
+  useMatch,
+  useNavigate,
+} from "react-router-dom";
 import { useSnapshot } from "valtio";
 
 import {
@@ -26,7 +31,10 @@ import {
 import { useConfig } from "@/config";
 import { type AIBot, getAIPassword } from "@/config/aiBots";
 import { AudioActionType, changeScene } from "@/infra/audio";
+import { preloadSocketRuntime } from "@/service/onSocketMessage";
+import { classicServers, isClassicServer } from "@/service/room/roomCode";
 import { accountStore, initStore, resetUniverse, roomStore } from "@/stores";
+import { sleeveUrl } from "@/stores/appearanceStore";
 import { connectionStore } from "@/stores/connectionStore";
 import { deckLibraryStore } from "@/stores/deckLibraryStore";
 import { Button, useFeedback } from "@/ui/controls";
@@ -37,9 +45,16 @@ import { SaveReplayButton } from "@/ui/Shared/SaveReplayButton";
 import { useRequireLogin } from "@/ui/Shared/useRequireLogin";
 
 import { Appearance } from "./Appearance";
+import hourglass from "./classic/hourglass.svg";
+import classicStyles from "./classic/index.module.scss";
 import { CustomRoomContent } from "./CustomRoomContent";
 import styles from "./index.module.scss";
-import { MatchModal, matchStore } from "./MatchModal";
+import {
+  createRoomDraft,
+  MatchModal,
+  type RoomDraft,
+  useCustomRoomDraft,
+} from "./MatchModal";
 import { ReplayModal, replayOpen } from "./ReplayModal";
 import { SinglePlayerContent } from "./SinglePlayerContent";
 import { connectSrvpro, disconnectSession } from "./util";
@@ -47,12 +62,18 @@ import { WatchContent } from "./WatchContent";
 
 const { assetsPath, servers: serverList } = useConfig();
 
-export const loader: LoaderFunction = () => {
+const classicArtwork = {
+  "408": sleeveUrl("1070059"), // Dark Magician
+  "1103": sleeveUrl("1070095"), // Stardust Dragon
+};
+
+export const loader: LoaderFunction = async () => {
   // 在加载这个页面之前先重置一些store，清掉上局游戏遗留的数据
   disconnectSession();
   resetUniverse();
-  // 更新当前场景
+  // 更新当前场景并提前预热协议分发运行时，确保入房确认包在懒路由加载期间零等待生效。
   changeScene(AudioActionType.BGM_MENU);
+  await preloadSocketRuntime().catch(() => undefined);
   return null;
 };
 
@@ -78,6 +99,49 @@ export const Component: React.FC = () => {
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [athleticMatchLoading, setAthleticMatchLoading] = useState(false); // 竞技匹配的loading状态
   const [entertainMatchLoading, setEntertainMatchLoading] = useState(false); // 娱乐匹配的loading状态
+
+  // 自定义房间
+  const navigate = useNavigate();
+  const { state, pathname, search, hash } = useLocation();
+  const inLobby = useMatch("/match/*") !== null;
+  const [customDraft, setCustomDraft] = useCustomRoomDraft(state?.roomNickname);
+  // Only the dedicated picker uses a temporary draft.
+  const [roomDialog, setRoomDialog] = useState<
+    "classic" | "custom" | RoomDraft | null
+  >(state?.openCustomRoom ? "custom" : null);
+  const temporaryDraft = typeof roomDialog === "object" ? roomDialog : null;
+  // The picker and the room form share one return target. Restoring it
+  // between the dialogs would steal focus from the newly opened form.
+  const classicTrigger = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    if (roomDialog !== null) return;
+    classicTrigger.current?.focus({ preventScroll: true });
+    classicTrigger.current = null;
+  }, [roomDialog]);
+
+  // Only the first selection or dismissal counts, even during the exit animation.
+  const finishPicker = (next: RoomDraft | null) => {
+    setRoomDialog((current) => (current === "classic" ? next : current));
+  };
+  const closeRoom = () => {
+    if (
+      roomDialog === "custom" &&
+      isClassicServer(serverList[customDraft.serverId]?.name)
+    ) {
+      setCustomDraft(
+        createRoomDraft(0, customDraft.nickname, customDraft.customAddress),
+      );
+    }
+    setRoomDialog(null);
+  };
+
+  useEffect(() => {
+    if (!inLobby || !state?.openCustomRoom) return;
+    // Consume the waiting-room shortcut once, keeping the nickname.
+    const { openCustomRoom: _open, ...rest } = state;
+    navigate({ pathname, search, hash }, { replace: true, state: rest });
+  }, [inLobby, state, pathname, search, hash, navigate]);
+
   const [mcDialog, setMcDialog] = useState<"private" | "watch" | null>(null);
   const [mcBusy, setMcBusy] = useState(false);
   const [watchID, setWatchID] = useState<string>();
@@ -88,7 +152,6 @@ export const Component: React.FC = () => {
     },
     [],
   );
-  const navigate = useNavigate();
   const { t: i18n } = useTranslation("Match");
   const { t: privateI18n } = useTranslation("CustomRoomContent");
   const { t: roomI18n } = useTranslation("MatchModal");
@@ -172,6 +235,10 @@ export const Component: React.FC = () => {
         ip: server.ip + ":" + server.port,
         player: user.username,
         passWd: encode(secret),
+        rematch:
+          mode === "private"
+            ? { kind: "private", accountId: user.id, encode }
+            : undefined,
         spectate: mode === "watch",
       });
     } catch (error) {
@@ -215,19 +282,19 @@ export const Component: React.FC = () => {
     }
   };
 
-  // 自定义房间
-  const onCustomRoom = () => (matchStore.open = true);
-
   useEffect(() => {
-    if (joined) {
+    if (inLobby && joined) {
       setSingleLoading(false);
       setSingleOpen(false);
       setAthleticMatchLoading(false);
       setEntertainMatchLoading(false);
       setMcDialog(null);
+      // Retire the draft before the lazy route loads, without refocusing the lobby.
+      classicTrigger.current = null;
+      closeRoom();
       navigate(`/waitroom`);
     }
-  }, [joined]);
+  }, [inLobby, joined]);
 
   return (
     <>
@@ -301,18 +368,29 @@ export const Component: React.FC = () => {
               onClick={() => openMC("watch")}
             />
             <Mode
+              title={i18n("CustomRoomTitle")}
+              desc={i18n("CustomRoomDesc")}
+              icon={<ControlOutlined />}
+              testId="match-mode-custom-room"
+              onClick={() => setRoomDialog("custom")}
+            />
+            <Mode
+              title={i18n("ClassicServers")}
+              desc={i18n("ClassicServersDesc")}
+              classic
+              icon={<img src={hourglass} alt="" />}
+              testId="match-mode-classic"
+              onClick={(event) => {
+                classicTrigger.current = event.currentTarget;
+                setRoomDialog("classic");
+              }}
+            />
+            <Mode
               title={i18n("SinglePlayerModeTitle")}
               desc={i18n("SinglePlayerModeDesc")}
               icon={singleLoading ? <LoadingOutlined /> : <RobotOutlined />}
               testId="match-mode-single-player"
               onClick={() => setSingleOpen(true)}
-            />
-            <Mode
-              title={i18n("CustomRoomTitle")}
-              desc={i18n("CustomRoomDesc")}
-              icon={<ControlOutlined />}
-              testId="match-mode-custom-room"
-              onClick={onCustomRoom}
             />
             <Mode
               title={i18n("ReplayTitle")}
@@ -422,7 +500,61 @@ export const Component: React.FC = () => {
           onChange={setSelectedAI}
         />
       </LobbyDialog>
-      <MatchModal />
+      <LobbyDialog
+        open={inLobby && roomDialog === "classic"}
+        title={i18n("ClassicServers")}
+        width={546}
+        className={classicStyles.dialog}
+        showEmblem={false}
+        footer={null}
+        focusTriggerAfterClose={false}
+        onCancel={() => finishPicker(null)}
+      >
+        <div className={classicStyles.choices}>
+          {classicServers.map((name) => {
+            const id = serverList.findIndex((server) => server.name === name);
+            return (
+              <button
+                key={name}
+                type="button"
+                data-era={name}
+                data-testid={`classic-${name}`}
+                disabled={id === -1}
+                onClick={() => {
+                  const draft = createRoomDraft(
+                    id,
+                    state?.roomNickname,
+                    customDraft.customAddress,
+                  );
+                  finishPicker(draft);
+                }}
+              >
+                <strong>
+                  {i18n(`Classic${name}`)}
+                  <ArrowRightOutlined aria-hidden="true" />
+                </strong>
+                <span className={classicStyles.art} aria-hidden="true">
+                  <img src={classicArtwork[name]} alt="" draggable={false} />
+                </span>
+                <span className={classicStyles.rules}>
+                  {i18n(`Restrictions${name}`)}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </LobbyDialog>
+      <MatchModal
+        open={
+          inLobby &&
+          !joined &&
+          (roomDialog === "custom" || temporaryDraft !== null)
+        }
+        temporary={temporaryDraft !== null}
+        draft={temporaryDraft ?? customDraft}
+        onChange={temporaryDraft ? setRoomDialog : setCustomDraft}
+        onClose={closeRoom}
+      />
       <ReplayModal />
       <Appearance
         open={appearanceOpen}
@@ -437,9 +569,10 @@ interface ModeProps {
   title: string;
   desc: string;
   icon: React.ReactNode;
-  onClick: () => void;
+  onClick: React.MouseEventHandler<HTMLButtonElement>;
   testId?: string;
   art?: string;
+  classic?: boolean;
   disabled?: boolean;
 }
 
@@ -450,11 +583,13 @@ const Mode = ({
   onClick,
   testId,
   art,
+  classic,
   disabled,
 }: ModeProps) => (
   <button
     type="button"
     className={styles.mode}
+    data-classic={classic}
     aria-description={desc}
     title={disabled ? desc : undefined}
     disabled={disabled}

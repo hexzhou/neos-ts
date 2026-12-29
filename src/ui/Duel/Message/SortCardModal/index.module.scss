@@ -48,7 +48,7 @@
     content: "";
     z-index: 1;
     border-radius: inherit;
-    box-shadow: 0 0 0 3px var(--gold) inset;
+    box-shadow: 0 0 0 3px var(--signal) inset;
     pointer-events: none;
   }
 }
@@ -65,7 +65,7 @@
   padding: 0 4px;
   border-radius: 4px;
   color: var(--void);
-  background: var(--gold);
+  background: var(--signal);
   font-size: 14px;
   font-weight: 600;
 }

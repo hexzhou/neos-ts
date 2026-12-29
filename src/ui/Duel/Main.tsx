@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { LoaderFunction, useNavigate, useSearchParams } from "react-router-dom";
 import { useSnapshot } from "valtio";
@@ -15,7 +15,11 @@ import {
   trainingStore,
 } from "@/stores";
 import { connectionStore } from "@/stores/connectionStore";
-import { disconnectSession } from "@/ui/Match/util";
+import {
+  customRoomResult,
+  disconnectSession,
+  type RoomResult,
+} from "@/ui/Match/util";
 
 import {
   ActionHistory,
@@ -40,6 +44,7 @@ import { FieldSelection } from "./PlayMat/FieldSelection";
 import { LifeChange } from "./PlayMat/LifeChange";
 import { PhaseBanner } from "./PlayMat/PhaseBanner";
 import { resolveMatRendererMode } from "./PlayMat/PixiStage/rendererMode";
+import { RematchDialog } from "./RematchDialog";
 
 export const loader: LoaderFunction = async () => {
   // 更新场景并提前预热决斗协议分发运行时与按需 Pixi 舞台分包，消除进入对局首包的懒加载延迟。
@@ -53,6 +58,7 @@ export const loader: LoaderFunction = async () => {
 };
 
 export const Component: React.FC = () => {
+  const [room, setRoom] = useState<RoomResult>();
   const { generation } = useSnapshot(connectionStore);
   const { stage } = useSnapshot(sideStore);
   const { duelEnd } = useSnapshot(matStore);
@@ -92,11 +98,18 @@ export const Component: React.FC = () => {
         navigate("/build", { replace: true });
         return;
       }
+      const result = customRoomResult();
+      if (result) {
+        disconnectSession();
+        setRoom(result);
+        return;
+      }
       // 决斗结束，返回匹配页
       navigate("/match");
     }
   }, [duelEnd, savingReplay]);
 
+  if (room) return <RematchDialog room={room} />;
   return (
     <>
       {createPortal(
