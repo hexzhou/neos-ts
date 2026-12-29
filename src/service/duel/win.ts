@@ -32,7 +32,9 @@ export default async (container: Container, win: MsgWin) => {
     defaultValue: fetchStrings(Region.Victory, code),
   });
   if (replayStore.isReplay) {
-    void displayEndModal(isWin, label);
+    displayEndModal(isWin, label).catch((error: unknown) => {
+      console.warn("Unable to present replay result", error);
+    });
     return;
   }
   await displayEndModal(isWin, label);

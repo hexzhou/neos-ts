@@ -4,8 +4,11 @@ import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+
 import { chromium, expect, test, type TestInfo } from "@playwright/test";
+
 import { fixtureDecision } from "../../../agent/src/duel/attach.ts";
+import type { Decision } from "../../../src/service/duel/agent/session";
 import {
   clickCardAction,
   duelCard,
@@ -49,10 +52,20 @@ async function play(tp: "first" | "second", baseURL: string, info: TestInfo) {
   let scenario: "pot" | "invalid" | "delay" = "pot";
   let received: (release: () => void) => void;
   let requests = 0;
-  const harness = createServer(async (req, res) => {
+  const reply = async (
+    req: import("node:http").IncomingMessage,
+    res: import("node:http").ServerResponse,
+  ) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
-    const { request } = JSON.parse(raw);
+    const {
+      request,
+    }: {
+      request: {
+        stepId: string;
+        legalActions: { id: string; description: string }[];
+      };
+    } = JSON.parse(raw);
     requests++;
     if (scenario === "invalid") {
       res.end(JSON.stringify({ error: "untrusted body" }));
@@ -76,6 +89,9 @@ async function play(tp: "first" | "second", baseURL: string, info: TestInfo) {
         reason: "script",
       }),
     );
+  };
+  const harness = createServer((req, res) => {
+    reply(req, res).catch((error: Error) => res.destroy(error));
   });
   try {
     const other = await context.newPage();
@@ -123,7 +139,9 @@ async function play(tp: "first" | "second", baseURL: string, info: TestInfo) {
       "Agent fixture",
     );
     await page.goto("/for-agent");
-    await expect(page.getByRole("main")).toContainText("Neos CDP API reference");
+    await expect(page.getByRole("main")).toContainText(
+      "Neos CDP API reference",
+    );
     const origin = await page.evaluate(() => {
       window.__agentClicks = 0;
       document.addEventListener("click", () => window.__agentClicks++, true);
@@ -133,13 +151,18 @@ async function play(tp: "first" | "second", baseURL: string, info: TestInfo) {
     expect(await lobby("navigate", "/build")).toBe("/build");
     await expect(page.getByTestId("deck-start-training")).toBeVisible();
     expect(await evaluate("window.neosAgent.status().canEdit")).toBe(true);
-    expect(await lobby("searchCards", "15025844")).toMatchObject([{ code: 15025844 }]);
+    expect(await lobby("searchCards", "15025844")).toMatchObject([
+      { code: 15025844 },
+    ]);
     expect(await lobby("buildDeck", deck)).toEqual(deck);
     await expect(page.getByPlaceholder("请输入卡组名字")).toHaveValue(
       deck.deckName,
     );
     await screenshot("deck");
-    const id = await lobby("joinRoom", { mode: "practice", deckName: deck.deckName });
+    const id = await lobby("joinRoom", {
+      mode: "practice",
+      deckName: deck.deckName,
+    });
     expect(typeof id).toBe("string");
     const steps: string[] = [];
     const params = {
@@ -159,7 +182,9 @@ async function play(tp: "first" | "second", baseURL: string, info: TestInfo) {
         await expect(page.getByTestId("waitroom-ready-toggle")).toBeVisible();
         await screenshot("room");
       }
-      expect(await lobby(choice, step.requestId, ...params[choice])).toBe("submitted");
+      expect(await lobby(choice, step.requestId, ...params[choice])).toBe(
+        "submitted",
+      );
     }
     expect(steps.filter((s) => s !== "start")).toEqual([
       "ready",
@@ -208,7 +233,7 @@ async function play(tp: "first" | "second", baseURL: string, info: TestInfo) {
       await other.goto("about:blank");
     }
     await screenshot("ready");
-    const state =
+    const state: Decision =
       tp === "first"
         ? await evaluate("window.neosDuelAgent.observe()")
         : (await run("observe"))[0];
@@ -225,6 +250,8 @@ async function play(tp: "first" | "second", baseURL: string, info: TestInfo) {
     expect(hand).toHaveLength(tp === "first" ? 5 : 6);
     expect(new Set(hand.map((c) => c.id)).size).toEqual(hand.length);
     for (const card of hand) {
+      if (card.code === undefined)
+        throw Error("Expected a disclosed hand card");
       const ui = handCard(card.code, card.sequence);
       await expect(ui).toBeVisible();
       const offered = (await ui.getAttribute("data-card-idle-actions"))!
@@ -265,13 +292,14 @@ async function play(tp: "first" | "second", baseURL: string, info: TestInfo) {
         const start = performance.now();
         const { actionId } = fixtureDecision(decision);
         const ms = Math.round(performance.now() - start);
-        const [model, appearance] = [
+        const models = [
           ["GPT", "GPT"],
           ["Claude", "Claude"],
           ["DeepSeek", "DeepSeek"],
           ["unknown", "Robot"],
           [undefined, "Robot"],
-        ][i];
+        ] as const;
+        const [model, appearance] = models[i];
         const answer = JSON.stringify({ requestId, revision, actionId, model });
         const result = await evaluate(
           "window.neosDuelAgent.act(" + answer + ")",
@@ -289,11 +317,15 @@ async function play(tp: "first" | "second", baseURL: string, info: TestInfo) {
           result,
         });
         if (i === 4) {
-          await expect(page.getByTestId("duel-phase-select")).not.toHaveAttribute("data-current-phase","main1");
+          await expect(
+            page.getByTestId("duel-phase-select"),
+          ).not.toHaveAttribute("data-current-phase", "main1");
           await expect(stopButton).toBeVisible();
           await evaluate("window.neosDuelAgent.stop()");
         } else {
-          decision = await evaluate("window.neosDuelAgent.waitForDecision(" + requestId + ")");
+          decision = await evaluate(
+            "window.neosDuelAgent.waitForDecision(" + requestId + ")",
+          );
           expect(decision.requestId).not.toBe(requestId);
           log.push({
             feedback: decision.prompt,
@@ -307,7 +339,9 @@ async function play(tp: "first" | "second", baseURL: string, info: TestInfo) {
         ["MZONE", 15025844, 2],
         ["SZONE", 83968380, 0],
       ] as const) {
-        await expect(duelCard(page, { controller, zone, code, sequence })).toBeVisible();
+        await expect(
+          duelCard(page, { controller, zone, code, sequence }),
+        ).toBeVisible();
       }
       await expect(page.getByTestId("duel-phase-select")).not.toHaveAttribute(
         "data-current-phase",
@@ -374,8 +408,7 @@ async function play(tp: "first" | "second", baseURL: string, info: TestInfo) {
         await expect(stopButton).toBeVisible();
         await screenshot("playing");
         if (event === "stop") await stopButton.click();
-        if (event === "manual")
-          await clickCardAction(page, elf, "summon");
+        if (event === "manual") await clickCardAction(page, elf, "summon");
         await result;
         release();
         await expect(stopButton).toHaveCount(0);

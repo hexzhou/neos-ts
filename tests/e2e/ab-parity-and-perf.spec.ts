@@ -7,12 +7,12 @@ import {
   expect,
   type Locator,
   type Page,
-  test,
 } from "@playwright/test";
 import initSqlJs from "sql.js";
 import * as wire from "ygopro-msg-encode";
 
 import { snapshotDuelDom } from "./helpers/replay";
+import { continueLocalRoute, newOfflineContext, test } from "./offline";
 
 type RendererMode = "dom" | "webgl";
 
@@ -520,7 +520,7 @@ async function createDuelHarnessPage(
   browser: Browser,
   renderer: RendererMode,
 ): Promise<{ context: BrowserContext; page: Page }> {
-  const context = await browser.newContext({ viewport: VIEWPORT });
+  const context = await newOfflineContext(browser, { viewport: VIEWPORT });
   await installPerfProbeInitScript(context, renderer);
   const page = await context.newPage();
 
@@ -578,7 +578,7 @@ async function createDuelHarnessPage(
       /[?&]import(?:&|$|=)/.test(reqUrl) ||
       /\/(?:src|neos-assets|neos-filed)\//.test(reqUrl)
     ) {
-      return route.continue();
+      return continueLocalRoute(route);
     }
     return route.fulfill({
       contentType: "image/svg+xml",
@@ -635,7 +635,10 @@ async function createDuelHarnessPage(
     };
     detachLookahead();
     const lookahead = attachLookahead(conn);
-    initUIContainer(conn as unknown as Parameters<typeof initUIContainer>[0]);
+    initUIContainer(
+      conn as unknown as Parameters<typeof initUIContainer>[0],
+      "custom",
+    );
 
     // 真实复刻联机单网络帧多包合并到达：先压入 PacketLookaheadQueue 再交由串行队列消费
     w.__abSendBatch = async (payloads: number[][]) => {

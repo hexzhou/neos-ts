@@ -1,5 +1,7 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import initSqlJs from "sql.js";
+
+import { test } from "./offline";
 
 let database: Buffer;
 test.beforeAll(async () => {
@@ -33,6 +35,9 @@ async function setup(page: Page, selfType = 1) {
   await page.goto("/match");
   await expect(page.getByTestId("match-deck-select")).toBeVisible();
   await page.evaluate(async (selfType) => {
+    const { makeTestTransport } = await import(
+      "/tests/e2e/helpers/transport.ts"
+    );
     const { initializeApp } = await import("/src/ui/Layout/utils.ts");
     await initializeApp();
     const { initUIContainer, getUIContainer } = await import(
@@ -40,11 +45,14 @@ async function setup(page: Page, selfType = 1) {
     );
     const { matStore, roomStore } = await import("/src/stores/index.ts");
     const { default: handle } = await import("/src/service/onSocketMessage.ts");
-    initUIContainer({
-      isClosed: () => false,
-      close: () => {},
-      ws: { readyState: WebSocket.OPEN, send: () => {} },
-    });
+    initUIContainer(
+      makeTestTransport({
+        isClosed: () => false,
+        close: () => {},
+        ws: { readyState: WebSocket.OPEN, send: () => {} },
+      }),
+      "custom",
+    );
     matStore.selfType = selfType;
     matStore.initInfo.set(0, { life: 8000 });
     matStore.initInfo.set(1, { life: 8000 });

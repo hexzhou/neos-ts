@@ -39,11 +39,17 @@ function address(loc) {
     }
   );
 }
-// Inspect the face selected by the mat's CSS transform. Art URLs identify
-// the selected surface even when the offline test suppresses image downloads.
+// Inspect the face selected by the mat's CSS transform or PixiStage projection.
+// Art URLs and projected anchor attributes identify the rendered surface even
+// when the offline test suppresses image downloads.
 function visibleIdentity(el) {
-  if (getComputedStyle(el).visibility !== "visible") return "not-displayed";
-  const preview = el.querySelector('[data-testid="duel-set-card-preview"] img');
+  const style = getComputedStyle(el);
+  if (style.visibility !== "visible" || style.display === "none")
+    return "not-displayed";
+  const previewMarker = el.querySelector(
+    '[data-testid="duel-set-card-preview"]',
+  );
+  const preview = previewMarker?.querySelector("img");
   const stack = el.querySelector('[data-testid="duel-stack-surface"]');
   const face = el.querySelector('[style*="rotateY("]');
   const image =
@@ -52,11 +58,21 @@ function visibleIdentity(el) {
     (face && new DOMMatrixReadOnly(getComputedStyle(face).transform).m33 > 0
       ? face.querySelector("img")
       : null);
-  if (!image) return "unknown";
-  const match = new URL(image.src, location.href).pathname.match(
-    /\/(\d+)\.(?:webp|jpg)$/i,
-  );
-  return match ? Number(match[1]) : "unknown";
+  if (image) {
+    const match = new URL(image.src, location.href).pathname.match(
+      /\/(\d+)\.(?:webp|jpg)$/i,
+    );
+    return match ? Number(match[1]) : "unknown";
+  }
+  if (previewMarker?.dataset.cardCode) {
+    const code = Number(previewMarker.dataset.cardCode);
+    return code > 0 ? code : "unknown";
+  }
+  if (el.dataset.cardFacing !== undefined) {
+    const code = Number(el.dataset.cardCode);
+    return el.dataset.cardFacing === "front" && code > 0 ? code : "unknown";
+  }
+  return "unknown";
 }
 export function snapshot() {
   const byId = new Map(cardStore.inner.map((c) => [c.uuid, c]));

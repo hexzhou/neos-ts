@@ -42,3 +42,5 @@ yarn-error.log*
 /docs/duel-animation-comparison.md
 /docs/duel-interaction-comparison.md
 /docs/duel-replay-and-appearance.md
+
+/.vite-cache

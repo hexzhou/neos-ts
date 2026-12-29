@@ -88,6 +88,11 @@ const previousPrompt = new WeakMap<
   Extract<ygopro.YgoStocMsg, { msg: "stoc_game_msg" }>
 >();
 
+// A newer packet must be able to retire a prompt while the player is deciding.
+function reportPromptError(error: unknown) {
+  console.error("Unable to complete the duel prompt", error);
+}
+
 export default async function handleGameMsg(
   container: Container,
   message: Extract<ygopro.YgoStocMsg, { msg: "stoc_game_msg" }>,
@@ -275,12 +280,12 @@ export default async function handleGameMsg(
       break;
     }
     case "select_card": {
-      onMsgSelectCard(container, msg.select_card);
+      onMsgSelectCard(container, msg.select_card).catch(reportPromptError);
 
       break;
     }
     case "select_chain": {
-      onMsgSelectChain(container, msg.select_chain);
+      onMsgSelectChain(container, msg.select_chain).catch(reportPromptError);
 
       break;
     }
@@ -373,12 +378,14 @@ export default async function handleGameMsg(
       break;
     }
     case "select_sum": {
-      onMsgSelectSum(container, msg.select_sum);
+      onMsgSelectSum(container, msg.select_sum).catch(reportPromptError);
 
       break;
     }
     case "select_tribute": {
-      onMsgSelectTribute(container, msg.select_tribute);
+      onMsgSelectTribute(container, msg.select_tribute).catch(
+        reportPromptError,
+      );
 
       break;
     }
@@ -425,7 +432,7 @@ export default async function handleGameMsg(
       break;
     }
     case "chain_solved": {
-      await onMsgChainSolved(container, msg.chain_solved);
+      onMsgChainSolved(container, msg.chain_solved);
 
       break;
     }

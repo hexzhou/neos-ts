@@ -4,7 +4,7 @@ import type { Container } from "@/container";
 import { openActiveActions } from "./activeActions";
 import { publishAgentPrompt } from "./agent/bridge";
 
-export default async (
+export default (
   container: Container,
   message: ygopro.StocGameMessage.MsgSelectIdleCmd,
 ) => {

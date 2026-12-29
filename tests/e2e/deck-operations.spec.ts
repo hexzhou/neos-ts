@@ -1,7 +1,8 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import initSqlJs from "sql.js";
 
-import { expectCardFace, expectCardDepth } from "./helpers/card-geometry";
+import { expectCardDepth, expectCardFace } from "./helpers/card-geometry";
+import { test } from "./offline";
 
 let database: Buffer;
 test.beforeAll(async () => {
@@ -42,6 +43,9 @@ async function setup(page: Page) {
   await page.goto("/match");
   await expect(page.getByTestId("match-deck-select")).toBeVisible();
   await page.evaluate(async () => {
+    const { makeTestTransport } = await import(
+      "/tests/e2e/helpers/transport.ts"
+    );
     const { initializeApp } = await import("/src/ui/Layout/utils.ts");
     await initializeApp();
     const { initUIContainer, getUIContainer } = await import(
@@ -51,16 +55,19 @@ async function setup(page: Page) {
     const { ygopro, fetchCard } = await import("/src/api/index.ts");
     window.__sent = [];
     window.__closed = false;
-    initUIContainer({
-      isClosed: () => window.__closed,
-      close: () => {
-        window.__closed = true;
-      },
-      ws: {
-        readyState: WebSocket.OPEN,
-        send: (data: Uint8Array) => window.__sent.push([...data]),
-      },
-    });
+    initUIContainer(
+      makeTestTransport({
+        isClosed: () => window.__closed,
+        close: () => {
+          window.__closed = true;
+        },
+        ws: {
+          readyState: WebSocket.OPEN,
+          send: (data: Uint8Array) => window.__sent.push([...data]),
+        },
+      }),
+      "custom",
+    );
     matStore.selfType = 1;
     window.__makeCard = (
       uuid: string,
@@ -546,7 +553,7 @@ test("DECK_TOP uses an offset from the top, masks the faceup bit and reveals the
       const { historyStore } = await import("/src/stores/index.ts");
       return historyStore.historys.map((h) => [
         h.card,
-        h.currentLocation.sequence,
+        h.currentLocation!.sequence,
       ]);
     }),
   ).toEqual([
@@ -594,7 +601,7 @@ test("grave/deck exchange returns extra monsters to EXTRA with continuous sequen
       ),
     );
     // 离场恢复原始类型后再判断归属，不能按当前被效果修改的类型判断。
-    cardStore.at(4, 0, 1).meta.data.type = 1;
+    cardStore.at(4, 0, 1)!.meta.data.type = 1;
   });
   await expect(card(page, "grave-6")).toBeVisible();
   await wire(page, [35, 0]);

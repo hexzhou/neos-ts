@@ -70,7 +70,9 @@ test.describe("live select_card synchro summon interaction", () => {
     });
     await expect(
       page
-        .locator('[data-testid="duel-select-card-option"][data-card-zone="MZONE"]')
+        .locator(
+          '[data-testid="duel-select-card-option"][data-card-zone="MZONE"]',
+        )
         .first(),
     ).toBeVisible({ timeout: 60000 });
     await selectCardsFromModal(page, [PHOTON_THRASHER]);

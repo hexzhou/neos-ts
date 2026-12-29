@@ -403,7 +403,7 @@ export class SharedAudioEngine {
     if (!ctx || !isPausedState(ctx.state)) return undefined;
     try {
       const result = ctx.resume();
-      if (result && typeof result.then === "function") {
+      if (typeof result?.then === "function") {
         return result
           .then(() => {
             if (this.ctx === ctx && ctx.state === "running") {

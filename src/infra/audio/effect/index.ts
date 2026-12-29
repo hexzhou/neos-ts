@@ -24,5 +24,7 @@ subscribe(
 
 export function playEffect(effect: AudioActionType) {
   if (isRebuilding() || !settingStore.audio.enableSoundEffects) return;
-  return audioManager.playEffect(effect, effectVolume());
+  audioManager.playEffect(effect, effectVolume()).catch((error: unknown) => {
+    console.warn("Unable to play audio", error);
+  });
 }

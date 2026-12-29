@@ -119,14 +119,17 @@ type PageProps = PropsWithChildren<{
 export class PageDiagnostics extends Component<PageProps, { failed: boolean }> {
   private record = createCase();
   private failedCase?: ReturnType<typeof createCase>;
-  state = { failed: false };
+  override state = { failed: false };
   static getDerivedStateFromError() {
     return { failed: true };
   }
-  componentDidMount() {
+  override componentDidMount() {
     showPage(this.record, this.props.route);
   }
-  componentDidUpdate(previous: PageProps, previousState: { failed: boolean }) {
+  override componentDidUpdate(
+    previous: PageProps,
+    previousState: { failed: boolean },
+  ) {
     if (
       previousState.failed &&
       this.state.failed &&
@@ -138,14 +141,14 @@ export class PageDiagnostics extends Component<PageProps, { failed: boolean }> {
       this.setState({ failed: false });
     }
   }
-  componentWillUnmount() {
+  override componentWillUnmount() {
     hidePage(this.record);
   }
-  componentDidCatch(error: Error) {
+  override componentDidCatch(error: Error) {
     const { route } = this.props;
     pageError(this.failedCase ?? this.record, route, "render_error", error);
   }
-  render() {
+  override render() {
     const { route } = this.props;
     if (!this.state.failed) return this.props.children;
     this.failedCase ??= caseFor(route, this.record);

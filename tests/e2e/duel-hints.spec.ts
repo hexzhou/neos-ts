@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import initSqlJs from "sql.js";
 
 import {
@@ -7,6 +7,7 @@ import {
   uploadReplay,
   writeReplayFixture,
 } from "./helpers/replay";
+import { test } from "./offline";
 
 let database: Buffer;
 test.beforeAll(async () => {
@@ -55,6 +56,9 @@ async function setup(page: Page) {
   await page.goto("/match");
   await expect(page.getByTestId("match-deck-select")).toBeVisible();
   await page.evaluate(async () => {
+    const { makeTestTransport } = await import(
+      "/tests/e2e/helpers/transport.ts"
+    );
     const { initializeApp } = await import("/src/ui/Layout/utils.ts");
     await initializeApp();
     const { initUIContainer, getUIContainer } = await import(
@@ -67,20 +71,25 @@ async function setup(page: Page) {
     const { fetchCard, ygopro } = await import("/src/api/index.ts");
     const { genCard } = await import("/src/service/utils/genCard.ts");
     const { default: handle } = await import("/src/service/onSocketMessage.ts");
-    initUIContainer({
-      isClosed: () => false,
-      close: () => {},
-      ws: { readyState: WebSocket.OPEN, send: () => {} },
-    });
+    initUIContainer(
+      makeTestTransport({
+        isClosed: () => false,
+        close: () => {},
+        ws: { readyState: WebSocket.OPEN, send: () => {} },
+      }),
+      "custom",
+    );
     matStore.reset();
     historyStore.reset();
     matStore.selfType = 1;
     settingStore.saveAnimationConfig({ enabled: false });
-    cardStore.inner = [
-      ["source", 1000001, 0, ygopro.CardZone.MZONE, 0],
-      ["target", 1000002, 1, ygopro.CardZone.MZONE, 1],
-      ["grave", 1000003, 0, ygopro.CardZone.GRAVE, 0],
-    ].map(([uuid, code, controller, zone, sequence]) =>
+    cardStore.inner = (
+      [
+        ["source", 1000001, 0, ygopro.CardZone.MZONE, 0],
+        ["target", 1000002, 1, ygopro.CardZone.MZONE, 1],
+        ["grave", 1000003, 0, ygopro.CardZone.GRAVE, 0],
+      ] as const
+    ).map(([uuid, code, controller, zone, sequence]) =>
       genCard({
         uuid,
         code,
@@ -376,9 +385,12 @@ test("off-field activations identify facedown targets without revealing their id
     const { cardStore } = await import("/src/stores/index.ts");
     const { ygopro } = await import("/src/api/index.ts");
     const card = cardStore.inner.find((card) => card.uuid === "target");
-    card.location.position = ygopro.CardPosition.FACEDOWN_DEFENSE;
-    card.code = 0;
-    card.meta = { id: 0, data: {}, text: {} };
+    card!.location = {
+      ...card!.location,
+      position: ygopro.CardPosition.FACEDOWN_DEFENSE,
+    };
+    card!.code = 0;
+    card!.meta = { id: 0, data: {}, text: {} };
   });
   await send(page, chainMessage(1000001, 0, 16, 1));
   await send(page, [83, 1, 1, 4, 1, 0]);
@@ -432,14 +444,20 @@ test("chain identity follows movement and control changes, and hand, extra and d
       const { cardStore } = await import("/src/stores/index.ts");
       const { ygopro } = await import("/src/api/index.ts");
       const card = cardStore.inner.find((card) => card.uuid === "source");
-      card.location.zone =
-        zone === 2
-          ? ygopro.CardZone.HAND
-          : zone === 64
-          ? ygopro.CardZone.EXTRA
-          : ygopro.CardZone.DECK;
-      card.location.sequence = 0;
-      card.location.position = ygopro.CardPosition.FACEDOWN_ATTACK;
+      card!.location = {
+        ...card!.location,
+        zone:
+          zone === 2
+            ? ygopro.CardZone.HAND
+            : zone === 64
+            ? ygopro.CardZone.EXTRA
+            : ygopro.CardZone.DECK,
+      };
+      card!.location = { ...card!.location, sequence: 0 };
+      card!.location = {
+        ...card!.location,
+        position: ygopro.CardPosition.FACEDOWN_ATTACK,
+      };
     }, zone);
     await send(page, [160, 0, zone, 0, 0, 1, ...u32(3)]);
     await send(page, [160, 0, zone, 0, 0, 6, ...u32(1000001 * 16)]);
@@ -455,8 +473,8 @@ test("chain identity follows movement and control changes, and hand, extra and d
           const { cardStore, matStore } = await import("/src/stores/index.ts");
           const card = cardStore.inner.find((card) => card.uuid === "source");
           return {
-            hint: card.hint ?? null,
-            descriptions: card.descriptionHints,
+            hint: card!.hint ?? null,
+            descriptions: card!.descriptionHints,
             source: matStore.chainCards[0].cardUuid ?? null,
             targets: matStore.chainCards[0].targets,
           };
@@ -546,7 +564,7 @@ test("rebuilding or leaving a duel clears auxiliary state", async ({
     const { default: reload } = await import(
       "/src/service/duel/reloadField.ts"
     );
-    reload(getUIContainer(), { actions: [] });
+    reload(getUIContainer(), { duel_rule: 0, actions: [] });
   });
   await expect(page.getByTestId("field-card-turn-counter")).toHaveCount(0);
   await expect(page.getByTestId("duel-player-hint")).toHaveCount(0);

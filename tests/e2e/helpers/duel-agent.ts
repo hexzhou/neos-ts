@@ -22,7 +22,10 @@ export async function prepareMainPhase() {
   window.__game = (gameMsg, data) =>
     dispatch(c, {
       msg: "stoc_game_msg",
-      stoc_game_msg: { gameMsg, [gameMsg]: data },
+      stoc_game_msg: {
+        gameMsg,
+        [gameMsg]: data,
+      } as import("../../../src/api/ocgcore/protocol").ygopro.StocGameMessage,
     });
   window.__duel = c;
   window.__perspective = (player) => {
@@ -50,7 +53,7 @@ export async function prepareMainPhase() {
   window.__place = async (zone, count) => {
     const places = Array.from({ length: count + 1 }, (_, sequence) => ({
       controller: 0,
-      zone: ygopro.CardZone[zone],
+      zone: typeof zone === "string" ? ygopro.CardZone[zone] : zone,
       sequence,
     }));
     await window.__game("select_place", { player: 0, places, count });

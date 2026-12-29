@@ -7,17 +7,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-  buildDecisionRequest,
-  buildOpenAiInput,
-  SYSTEM_PROMPT,
-} from "./prompt.ts";
-
 import type {
   AgentConfig,
   AgentPrivateAction,
   DuelObservation,
 } from "../types.ts";
+import {
+  buildDecisionRequest,
+  buildOpenAiInput,
+  SYSTEM_PROMPT,
+} from "./prompt.ts";
 
 test("buildDecisionRequest exposes only semantic legal actions to the model", () => {
   const request = buildDecisionRequest({

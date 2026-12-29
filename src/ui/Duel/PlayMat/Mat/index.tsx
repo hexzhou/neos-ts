@@ -49,18 +49,18 @@ class PixiErrorBoundary extends Component<
   PixiErrorBoundaryProps,
   PixiErrorBoundaryState
 > {
-  state: PixiErrorBoundaryState = { failed: false };
+  override state: PixiErrorBoundaryState = { failed: false };
 
   static getDerivedStateFromError(): PixiErrorBoundaryState {
     return { failed: true };
   }
 
-  componentDidCatch(error: unknown): void {
+  override componentDidCatch(error: unknown): void {
     console.warn("PixiJS 决斗舞台运行异常，自动降级为 DOM 模式", error);
     this.props.onError();
   }
 
-  render(): ReactNode {
+  override render(): ReactNode {
     if (this.state.failed) return null;
     return this.props.children;
   }
@@ -156,11 +156,7 @@ const Cards: React.FC = () => {
     if (!rebuilding && !catchingUp) placedRevision.current = layoutRevision;
   }, [rebuilding, catchingUp, layoutRevision]);
   // 单遍预计算各堆叠区大小与额外卡组显示索引，消除渲染循环内的 O(N²) 扫描。
-  const { stackSizes, extraStackIndices } = useMemo(
-    // eslint-disable-next-line valtio/state-snapshot-rule -- 派生堆叠索引必须与当前渲染快照保持一致。
-    () => computeBoardStackMetrics(inner),
-    [inner],
-  );
+  const { stackSizes, extraStackIndices } = useBoardStackMetrics(inner);
   if (rebuilding || catchingUp) return null;
   const { DECK, EXTRA, GRAVE, REMOVED, TZONE } = ygopro.CardZone;
   return (
@@ -192,3 +188,9 @@ const Cards: React.FC = () => {
     </>
   );
 };
+
+function useBoardStackMetrics(
+  cards: Parameters<typeof computeBoardStackMetrics>[0],
+) {
+  return useMemo(() => computeBoardStackMetrics(cards), [cards]);
+}

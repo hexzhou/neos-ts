@@ -7,9 +7,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { parseDecisionJson, validateHarnessDecision } from "./decision.ts";
-
 import type { LlmDecisionRequest } from "../types.ts";
+import { parseDecisionJson, validateHarnessDecision } from "./decision.ts";
 
 test("parseDecisionJson accepts fenced JSON output", () => {
   const decision = parseDecisionJson(`\`\`\`json

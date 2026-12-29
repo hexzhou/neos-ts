@@ -5,7 +5,6 @@
  * validates that Codex selects only an action already offered by the Agent.
  */
 import { DECISION_JSON_SCHEMA } from "../llm/schema.ts";
-
 import type {
   CodexHarnessDecisionRequest,
   LlmDecisionRequest,

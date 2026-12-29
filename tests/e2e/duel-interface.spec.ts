@@ -1,9 +1,10 @@
 import path from "node:path";
 
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 
 import { returningDeckEditor } from "./helpers/deckTour";
 import { pauseReplay, uploadReplay } from "./helpers/replay";
+import { test } from "./offline";
 
 for (const viewport of [
   { width: 1440, height: 900 },

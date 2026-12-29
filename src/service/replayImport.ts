@@ -23,13 +23,13 @@ import {
 import { fetchStrings, Region } from "@/api/strings";
 import i18next from "@/infra/i18n";
 import { hasReleasedCard, isCardDatabaseReady } from "@/middleware/sqlite";
+import { initializeApp } from "@/service/initializeApp";
+import { connectSrvpro } from "@/service/room/session";
 import {
   type ReplayImportAdapter,
   ReplayImportSession,
 } from "@/stores/replayImportSession";
 import { replayStore } from "@/stores/replayStore";
-import { initializeApp } from "@/ui/Layout/utils";
-import { connectSrvpro } from "@/ui/Match/util";
 
 const adapter: ReplayImportAdapter<ReplayDeck, ReplayPlaybackInput> = {
   async prepare(data, mode, options) {

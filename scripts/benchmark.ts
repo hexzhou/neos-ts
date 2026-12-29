@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import Module from "node:module";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 
@@ -9,7 +8,36 @@ import { build } from "esbuild";
 import initSqlJs from "sql.js";
 import { readYrp3dPackets } from "ygopro-yrp3d-encode";
 
+import { loadCjsBundle } from "./ci/cjs-bundle.ts";
+
 const ROOT = process.cwd();
+
+type ProjectBundle = Pick<
+  typeof import("../src/api/ocgcore/cardSources"),
+  "CardSources"
+> &
+  Pick<
+    typeof import("../src/middleware/sqlite/fts"),
+    "invokeFts" | "emptySearchConditions"
+  > &
+  Pick<
+    typeof import("../src/api/strings"),
+    "initStrings" | "fetchStrings" | "Region"
+  > &
+  Pick<typeof import("../src/api/forbiddens"), "Forbidden"> &
+  Pick<typeof import("../src/stores/banlistStore"), "banlistStore"> &
+  Pick<typeof import("../src/api/ocgcore/ocgAdapter/adapter"), "adaptStoc"> &
+  Pick<typeof import("../src/api/ocgcore/ocgAdapter/packet"), "YgoProPacket"> &
+  Pick<typeof import("../src/api/ocgcore/protocol"), "ygopro"> &
+  Pick<
+    typeof import("../src/stores/cardStore"),
+    "CardStore" | "isCardDisabled"
+  > &
+  Pick<
+    typeof import("../src/stores/selectionRules"),
+    "validSelection" | "canCompleteSelection"
+  > &
+  Pick<typeof import("../src/common"), "STATUS_DISABLED">;
 
 async function loadProjectBundle() {
   const { outputFiles } = await build({
@@ -86,11 +114,8 @@ async function loadProjectBundle() {
   });
 
   const filename = path.join(ROOT, ".bench-bundle.cjs");
-  const mod = new Module(filename);
-  mod.filename = filename;
-  mod.paths = Module._nodeModulePaths(ROOT);
-  mod._compile(outputFiles[0].text, filename);
-  return mod.exports;
+  const loaded = loadCjsBundle<ProjectBundle>(outputFiles[0].text, filename);
+  return loaded;
 }
 
 function setupMockGlobals() {
@@ -132,7 +157,7 @@ function measure(
   maxMs: number;
   opsInfo?: number;
 } {
-  let lastInfo: number | void;
+  let lastInfo: number | void = undefined;
   for (let i = 0; i < warmup; i++) lastInfo = fn();
   const times: number[] = [];
   for (let i = 0; i < runs; i++) {
@@ -435,10 +460,12 @@ async function main() {
       let count = 0;
       for (const bufs of replayBuffers) {
         for (const buf of bufs) {
-          const pkts = lib.YgoProPacket.deserialize(buf.buffer);
+          const pkts = lib.YgoProPacket.deserialize(
+            Uint8Array.from(buf).buffer,
+          );
           for (const pkt of pkts) {
             const msg = lib.adaptStoc(pkt);
-            if (msg.stoc_game_msg?.gameMsg) count++;
+            if (msg.msg === "stoc_game_msg") count++;
           }
         }
       }

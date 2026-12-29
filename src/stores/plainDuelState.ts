@@ -284,16 +284,15 @@ function makeLocation(
   factory?: (loc: PlainCardLocation) => ygopro.CardLocation,
 ): ygopro.CardLocation {
   if (factory) return factory(loc);
-  const plain: ygopro.CardLocation = {
+  return {
     controller: loc.controller,
     zone: loc.zone,
     sequence: loc.sequence,
     position: loc.position,
     is_overlay: loc.is_overlay,
     overlay_sequence: loc.overlay_sequence,
+    ...(loc.revealed && { revealed: true }),
   };
-  if (loc.revealed) plain.revealed = true;
-  return plain;
 }
 
 /** 共享的纯数据历史池（按 game 隔离），各 Checkpoint 仅存储整数游标 historyLength。 */

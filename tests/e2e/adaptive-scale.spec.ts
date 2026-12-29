@@ -1,8 +1,9 @@
 import path from "node:path";
 
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 
 import { uploadReplay } from "./helpers/replay";
+import { test } from "./offline";
 
 test("scales the app root to fit a small viewport", async ({ page }) => {
   await page.setViewportSize({ width: 1000, height: 620 });

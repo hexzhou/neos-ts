@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 
-import { runAttached } from "./duel/attach.ts";
+import { inspectCodexAuth } from "./auth/codexAuth.ts";
+import { runMyCardAuth } from "./auth/mycard.ts";
+import { inspectStorageState } from "./auth/storageState.ts";
 import { createAgentBrowser } from "./browser.ts";
 import { commandUsage, loadAgentConfig, parseCli } from "./config.ts";
-import { inspectCodexAuth } from "./auth/codexAuth.ts";
-import { inspectStorageState } from "./auth/storageState.ts";
-import { runMyCardAuth } from "./auth/mycard.ts";
 import { collectPrivateActions, toLegalActions } from "./duel/actions.ts";
+import { runAttached } from "./duel/attach.ts";
 import { enterDuelPage } from "./duel/enterRoom.ts";
 import { runDuelLoop } from "./duel/loop.ts";
 import { observeDuel } from "./duel/observe.ts";

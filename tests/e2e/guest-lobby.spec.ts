@@ -1,7 +1,8 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 import { returningDeckEditor } from "./helpers/deckTour";
 import { mockLobbyResources, mockLobbySignIn } from "./helpers/lobbyResources";
+import { test } from "./offline";
 
 test.beforeEach(returningDeckEditor);
 
@@ -43,8 +44,8 @@ test("guests can enter from home and reload either route", async ({ page }) => {
   const start = page.getByRole("button", { name: "开始游戏" });
   await expect(start).toBeVisible();
   expect(
-    await start.evaluate((button) =>
-      getComputedStyle(button.parentElement!, "::before").content,
+    await start.evaluate(
+      (button) => getComputedStyle(button.parentElement!, "::before").content,
     ),
   ).toBe("none");
   await start.click();

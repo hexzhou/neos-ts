@@ -7,6 +7,8 @@
     "esModuleInterop": true,
     "allowSyntheticDefaultImports": true,
     "strict": true,
+    "noImplicitOverride": true,
+    "noImplicitReturns": true,
     "forceConsistentCasingInFileNames": true,
     "noFallthroughCasesInSwitch": true,
     "module": "esnext",
@@ -19,9 +21,21 @@
     "types": ["vite/client", "node"],
     "paths": {
       "@/*": ["./src/*"],
+      "/src/*": ["./src/*"],
+      "/tests/*": ["./tests/*"],
+      "/scripts/*": ["./scripts/*"],
       "neos-filed/*": ["./neos-filed/*"],
       "neos-assets/*": ["./neos-assets/*"]
     }
   },
-  "include": ["src", "neos-assets", "agent", "worker"]
+  "include": [
+    "src",
+    "neos-assets",
+    "agent",
+    "worker",
+    "tests",
+    "scripts",
+    "vite.config.ts",
+    "playwright.config.ts"
+  ]
 }

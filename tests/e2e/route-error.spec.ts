@@ -1,4 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+
+import { test } from "./offline";
 
 for (const path of ["/duel", "/side"]) {
   test(`opening ${path} without a session returns home`, async ({ page }) => {

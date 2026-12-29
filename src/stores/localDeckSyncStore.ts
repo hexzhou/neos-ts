@@ -47,6 +47,7 @@ export const localDeckSync = new LocalDeckSync({
     } catch {
       // Without a readable login cookie we cannot confirm the current account.
     }
+    return undefined;
   },
   pending: pendingLocalDecks,
   changeLink: changeCloudLink,

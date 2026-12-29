@@ -25,6 +25,7 @@ for (const yrp2 of [false, true]) {
     header.setUint32(16, 0, true);
 
     const actual = parseYrp(bytes);
+    assert.ok(actual.header && expected.header);
     assert.equal(actual.header.dataSize, expected.header.dataSize);
     assert.deepEqual(actual.responses, expected.responses);
     assert.deepEqual(yrpDecks(parseYrp(bytes, true), 1), yrpDecks(expected, 1));

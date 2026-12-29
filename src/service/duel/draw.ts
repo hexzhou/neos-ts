@@ -28,8 +28,7 @@ export default async (
     .sort((a, b) => b.location.sequence - a.location.sequence)
     .slice(0, drawLength);
 
-  for (const idx in newHands) {
-    const card = newHands[Number(idx)];
+  for (const [idx, card] of newHands.entries()) {
     const code = draw.cards[idx];
     if (!context.matStore.deckReserved || code) {
       card.code = code & 0x7fffffff;
@@ -39,7 +38,7 @@ export default async (
     card.location = new ygopro.CardLocation({
       ...card.location,
       zone: ygopro.CardZone.HAND,
-      sequence: Number(idx) + handsLength,
+      sequence: idx + handsLength,
     });
   }
 

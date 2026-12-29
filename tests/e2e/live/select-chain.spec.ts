@@ -3,10 +3,10 @@ import path from "node:path";
 import { expect, test } from "@playwright/test";
 
 import {
+  duelCard,
   endCurrentTurn,
   expectChainMarker,
   expectMyTurn,
-  duelCard,
   getControllerOfHandCard,
   installOnlyLiveDeck,
   LIVE_E2E_ENABLED,

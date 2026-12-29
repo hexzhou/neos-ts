@@ -50,7 +50,7 @@ export function argmax<T>(arr: T[], getValue: (item: T) => number): number {
   return maxIndex;
 }
 
-export const fetchEsHintMeta = async ({
+export const fetchEsHintMeta = ({
   context,
   originMsg,
   location,

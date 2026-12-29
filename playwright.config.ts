@@ -30,7 +30,9 @@ export default defineConfig({
   webServer: skipWebServer
     ? undefined
     : {
-        command: `npm run dev -- --host ${base.hostname} --port ${base.port || "5173"}`,
+        command: `npm run dev -- --host ${base.hostname} --port ${
+          base.port || "5173"
+        }`,
         url: baseURL,
         reuseExistingServer: true,
         timeout: 120_000,

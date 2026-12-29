@@ -400,11 +400,15 @@ test("移动端原生滚动条适配器保持 overflow 映射与 OverlayScrollba
   assert.equal(instance.state().hasOverflow.y, true);
   assert.equal(instance.state().hasOverflow.x, false);
 
-  instance.elements().viewport.scrollTop = instance.elements().viewport.scrollHeight;
+  instance.elements().viewport.scrollTop =
+    instance.elements().viewport.scrollHeight;
   assert.equal(viewport.scrollTop, 600);
 });
 
-function readWebpDimensions(filePath: string): { width: number; height: number } {
+function readWebpDimensions(filePath: string): {
+  width: number;
+  height: number;
+} {
   const data = readFileSync(filePath);
   assert.equal(data.subarray(0, 4).toString("ascii"), "RIFF");
   assert.equal(data.subarray(8, 12).toString("ascii"), "WEBP");
@@ -473,7 +477,7 @@ test("controls.scss 保持 baked 与 lite 分离且 Scrollbar 区分主指针 fi
   const liteBlockMatch = controlsScss.match(
     /html\[data-neos-glass="lite"\]\s*\{[\s\S]*$/,
   );
-  assert.ok(liteBlockMatch, "应定义独立的 html[data-neos-glass=\"lite\"] 样式块");
+  assert.ok(liteBlockMatch, '应定义独立的 html[data-neos-glass="lite"] 样式块');
   assert.match(liteBlockMatch[0], /--neos-pane-backdrop:\s*blur\(8px\)/);
   assert.doesNotMatch(liteBlockMatch[0], /saturate\(/);
 

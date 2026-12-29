@@ -1,4 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
+
+import { test } from "./offline";
 
 test("a local deck update cannot overwrite another tab's edit or restore its deletion", async ({
   page,

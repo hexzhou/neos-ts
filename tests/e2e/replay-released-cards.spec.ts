@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import JSZip from "jszip";
 import initSqlJs from "sql.js";
 import * as wire from "ygopro-msg-encode";
@@ -13,6 +13,7 @@ import {
   preReleaseReplayResources,
 } from "../helpers/localReplayResources";
 import { pauseReplay, writeReplayFixture } from "./helpers/replay";
+import { test } from "./offline";
 
 const OLD_RELEASED_CODE = 101305001;
 const OFFICIAL_CODE = 89631139;

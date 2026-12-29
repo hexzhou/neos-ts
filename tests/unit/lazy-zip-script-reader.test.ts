@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { compileFunction } from "node:vm";
+
 import { build } from "esbuild";
 import { deflateSync, zipSync } from "fflate";
 
@@ -16,7 +17,7 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 function decodeText(result: string | Uint8Array | null | undefined) {
-  if (result == null) return null;
+  if (result === null || result === undefined) return null;
   return typeof result === "string" ? result : decoder.decode(result);
 }
 
@@ -301,7 +302,10 @@ test("reads ZIP entries with Data Descriptors and ZIP64 headers accurately", () 
     },
   ]);
   const readDd = LazyZipScriptReader(ddZip);
-  assert.equal(decodeText(readDd("./script/store_dd.lua")), "-- stored with dd");
+  assert.equal(
+    decodeText(readDd("./script/store_dd.lua")),
+    "-- stored with dd",
+  );
   assert.equal(
     decodeText(readDd("./script/deflate_dd.lua")),
     "-- deflated with data descriptor\n".repeat(12),
@@ -311,7 +315,7 @@ test("reads ZIP entries with Data Descriptors and ZIP64 headers accurately", () 
     "script/c99999999.lua",
     "-- zip64 lua payload\n".repeat(16),
   );
-  const readZ64 = LazyZipScriptReader(z64.buffer);
+  const readZ64 = LazyZipScriptReader(z64);
   assert.equal(
     decodeText(readZ64("./script/c99999999.lua")),
     "-- zip64 lua payload\n".repeat(16),

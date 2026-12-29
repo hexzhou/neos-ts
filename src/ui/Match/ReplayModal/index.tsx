@@ -50,6 +50,7 @@ export const ReplayModal: React.FC = () => {
     )
       .then((res) => {
         if (!cancelled) return launchReplay(res.default);
+        return undefined;
       })
       .catch(() => console.error(`Local record '${recordName}' not found`));
     return () => {

@@ -75,6 +75,7 @@ function httpsOrigin(value: string) {
   } catch {
     // 错误的映射不影响其他来源。
   }
+  return undefined;
 }
 
 export function createCardResourceFetcher(

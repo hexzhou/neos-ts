@@ -90,7 +90,7 @@ test("switching accounts discards the previous account's pending personal list",
           : { code: 0, message: "", data: [deck("account-2")] },
     }),
   );
-  list.setAccount(account);
+  await list.setAccount(account);
   const first = list.search("", true);
   await list.setAccount({ ...account, id: 2 });
   older.resolve({ code: 0, message: "", data: [deck("account-1")] });
@@ -102,7 +102,7 @@ test("confirmed deletion stays hidden despite cached records and switching scope
   const list = new OnlineDecks(
     transport({ publicList: async () => publicResponse("mine") }),
   );
-  list.setAccount(account);
+  await list.setAccount(account);
   await list.search("", true);
   assert.equal((await list.delete("mine")).ok, true);
   assert.equal(list.state.decks.length, 0);
@@ -121,7 +121,7 @@ test("concurrent deletion shares one request and failures preserve the record", 
       },
     }),
   );
-  list.setAccount(account);
+  await list.setAccount(account);
   await list.search("", true);
   const first = list.delete("mine");
   const second = list.delete("mine");
@@ -140,7 +140,7 @@ test("a rejected personal list ends loading without falling back to public cards
       },
     }),
   );
-  list.setAccount(account);
+  await list.setAccount(account);
   await list.load();
   await list.search("", true);
   assert.equal(list.state.loaded, true);
@@ -157,7 +157,7 @@ test("logging in during a public request does not leave it stuck loading", async
     transport({ publicList: () => pending.promise }),
   );
   const loading = list.load();
-  list.setAccount(account);
+  await list.setAccount(account);
   pending.resolve(publicResponse("public"));
   await loading;
   assert.equal(list.state.loaded, true);
@@ -169,7 +169,7 @@ test("personal pagination adjusts after deleting the final card on a page", asyn
   const list = new OnlineDecks(
     transport({ personalList: async () => ({ code: 0, message: "", data }) }),
   );
-  list.setAccount(account);
+  await list.setAccount(account);
   await list.search("", true);
   await list.setPage(2);
   assert.equal(list.state.decks.length, 1);
@@ -201,7 +201,7 @@ test("simultaneous loads of the same list share the pending request", async () =
 
 test("a changed query or scope returns to the first page", async () => {
   const list = new OnlineDecks(transport());
-  list.setAccount(account);
+  await list.setAccount(account);
   await list.setPage(2);
   await list.search("public");
   assert.equal(list.state.page, 1);
@@ -221,7 +221,7 @@ test("shared personal records update search and pagination without another reque
       },
     }),
   );
-  list.setAccount(account);
+  await list.setAccount(account);
   await list.search("mine", true);
   list.reconcileRecords(1, [deck("renamed")]);
   assert.equal(list.state.total, 0);
@@ -237,7 +237,7 @@ test("shared personal records update search and pagination without another reque
 test("deletion completing after an account switch does not remove its current results", async () => {
   const deletion = deferred<void>();
   const list = new OnlineDecks(transport({ delete: () => deletion.promise }));
-  list.setAccount(account);
+  await list.setAccount(account);
   await list.search("", true);
   const pending = list.delete("mine");
   await list.setAccount({ ...account, id: 2 });

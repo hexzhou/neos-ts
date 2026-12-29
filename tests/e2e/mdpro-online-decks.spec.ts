@@ -1,7 +1,8 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import initSqlJs from "sql.js";
 
 import { returningDeckEditor } from "./helpers/deckTour";
+import { test } from "./offline";
 
 test.beforeEach(returningDeckEditor);
 

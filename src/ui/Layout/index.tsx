@@ -55,8 +55,9 @@ const DUEL_VIEWPORT_SCALE = {
 export const loader: LoaderFunction = async () => {
   getLoginStatus();
   void initializeApp().catch(() => undefined);
-  mdproDeckStore.setAccount(accountStore.user);
-  void mdproDeckStore.load();
+  (mdproDeckStore.setAccount(accountStore.user) ?? mdproDeckStore.load()).catch(
+    (error: unknown) => console.warn("Unable to load decks", error),
+  );
 
   // set some styles
   setCssProperties();

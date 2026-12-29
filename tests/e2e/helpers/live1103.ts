@@ -31,10 +31,14 @@ export async function prepare1103(
     });
     upstream.on("unexpected-response", (_request, response) => {
       response.resume();
-      route.close();
+      void route.close();
     });
-    upstream.on("close", () => route.close());
-    upstream.on("error", () => route.close());
+    upstream.on("close", () => {
+      void route.close();
+    });
+    upstream.on("error", () => {
+      void route.close();
+    });
     route.onClose(() => upstream.close());
   });
 }

@@ -1,5 +1,4 @@
 import { expect, test } from "@playwright/test";
-
 import { YGOProStocJoinGame } from "ygopro-msg-encode";
 
 import { YgoProPacket } from "../../../src/api/ocgcore/ocgAdapter/packet";

@@ -63,13 +63,13 @@ export namespace ygopro {
   }
 
   export class CardLocation {
-    controller: number;
-    zone: CardZone;
-    sequence: number;
-    position: CardPosition;
-    is_overlay: boolean;
-    overlay_sequence: number;
-    revealed?: boolean;
+    readonly controller: number;
+    readonly zone: CardZone;
+    readonly sequence: number;
+    readonly position: CardPosition;
+    readonly is_overlay: boolean;
+    readonly overlay_sequence: number;
+    readonly revealed?: boolean;
     constructor({
       controller = 0,
       zone = CardZone.DECK,

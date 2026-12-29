@@ -1,6 +1,7 @@
-import { devices, expect, type Page, test } from "@playwright/test";
+import { devices, expect, type Page } from "@playwright/test";
 
 import { mockLobbyResources } from "./helpers/lobbyResources";
+import { test } from "./offline";
 
 const portrait = { width: 390, height: 664 };
 const landscape = { width: 734, height: 320 };

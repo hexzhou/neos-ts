@@ -29,24 +29,17 @@ const { FACEDOWN, FACEDOWN_ATTACK, FACEDOWN_DEFENSE } = ygopro.CardPosition;
 export default async (container: Container, move: MsgMove) => {
   const context = container.context;
   const code = move.code;
-  const from = new ygopro.CardLocation(move.from);
-  const to = new ygopro.CardLocation(move.to);
   const reason = move.reason;
+  const meta = fetchCard(code);
+  const isToken = ((meta.data.type ?? 0) & TYPE_TOKEN) > 0;
+  const normalize = (location: ygopro.CardLocation) =>
+    isToken && location.zone === DECK
+      ? new ygopro.CardLocation({ ...location, zone: TZONE })
+      : location;
+  const from = normalize(move.from);
+  let to = normalize(move.to);
   const fromEmpty = from.zone === EMPTY;
   const toEmpty = to.zone === EMPTY;
-
-  const meta = fetchCard(code);
-  if (meta.data.type !== undefined && (meta.data.type & TYPE_TOKEN) > 0) {
-    // 衍生物
-    if (from.zone === DECK) {
-      // 衍生物出场的场景，设置`from.zone`为`TZONE`
-      from.zone = TZONE;
-    }
-    if (to.zone === DECK) {
-      // 衍生物离开场上的场合，设置`to.zone`为`TZONE`
-      to.zone = TZONE;
-    }
-  }
 
   // log出来看看
   console.color("green")(
@@ -67,8 +60,7 @@ export default async (container: Container, move: MsgMove) => {
       counters: {},
       idleInteractivities: [],
       meta,
-      isToken:
-        meta.data.type !== undefined && (meta.data.type & TYPE_TOKEN) > 0,
+      isToken,
       targeted: false,
       selectInfo: {
         selectable: false,
@@ -198,7 +190,8 @@ export default async (container: Container, move: MsgMove) => {
     target.descriptionHints = {};
   if (to.is_overlay && [MZONE, SZONE].includes(to.zone)) {
     const host = context.cardStore.at(to.zone, to.controller, to.sequence);
-    if (host) to.position = host.location.position;
+    if (host)
+      to = new ygopro.CardLocation({ ...to, position: host.location.position });
   }
   target.handCode = to.zone === HAND ? code : undefined;
   // 确认卡组顶前可能先把已知卡原地移回。它没有重新盖放，保留查询属性。

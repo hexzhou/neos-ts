@@ -6,7 +6,7 @@ import { useSnapshot } from "valtio";
 import { ygopro } from "@/api";
 import { useEnv } from "@/hook";
 import { AudioActionType, changeScene } from "@/infra/audio";
-import { preloadSocketRuntime } from "@/service/onSocketMessage";
+import { withSocketRuntime } from "@/service/onSocketMessage";
 import {
   matStore,
   resetUniverse,
@@ -46,16 +46,14 @@ import { PhaseBanner } from "./PlayMat/PhaseBanner";
 import { resolveMatRendererMode } from "./PlayMat/PixiStage/rendererMode";
 import { RematchDialog } from "./RematchDialog";
 
-export const loader: LoaderFunction = async () => {
+export const loader: LoaderFunction = withSocketRuntime(async () => {
   // 更新场景并提前预热决斗协议分发运行时与按需 Pixi 舞台分包，消除进入对局首包的懒加载延迟。
   changeScene(AudioActionType.BGM_DUEL);
-  const tasks: Promise<unknown>[] = [preloadSocketRuntime()];
   if (resolveMatRendererMode() === "webgl") {
-    tasks.push(import("./PlayMat/PixiStage").catch(() => undefined));
+    await import("./PlayMat/PixiStage").catch(() => undefined);
   }
-  await Promise.all(tasks);
   return null;
-};
+});
 
 export const Component: React.FC = () => {
   const [room, setRoom] = useState<RoomResult>();

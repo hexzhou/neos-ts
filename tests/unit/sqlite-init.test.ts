@@ -222,7 +222,7 @@ test("only a newer valid INIT supersedes a pending database initialization", asy
   t.mock.method(globalThis, "fetch", async (url: string) => resource(url));
   t.mock.method(console, "warn", () => {});
   const first = init();
-  emptyInit();
+  await emptyInit();
   await first;
   const version = Promise.withResolvers<undefined>();
   const superseded = init(version.promise);

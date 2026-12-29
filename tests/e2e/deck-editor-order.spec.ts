@@ -3,11 +3,11 @@ import {
   expect,
   type Locator,
   type Page,
-  test as base,
 } from "@playwright/test";
 import initSqlJs from "sql.js";
 
 import { returningDeckEditor } from "./helpers/deckTour";
+import { test as base } from "./offline";
 
 // 同名副本和多行主卡组共同覆盖按位置拖动，避免只按卡片密码操作。
 const initialDeck = {
@@ -100,7 +100,7 @@ test.beforeEach(async ({ page, paginated }) => {
     await deckStore.add(deck);
     const { deckDraftStore } = await import("/src/stores/deckDraftStore.ts");
     await deckDraftStore.open(
-      deckStore.get(deck.deckName),
+      deckStore.get(deck.deckName)!,
       `local:${deck.deckName}`,
     );
     history.pushState({}, "", "/build");
@@ -639,7 +639,8 @@ test.describe("phone card details", () => {
         });
       }
       await expect(detail).toBeHidden();
-      if (index === 0) await pause.evaluate((node) => node.remove());
+      if (index === 0)
+        await pause.evaluate((node) => node.parentNode?.removeChild(node));
     }
     await session.detach();
   });

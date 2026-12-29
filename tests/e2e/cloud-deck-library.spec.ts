@@ -1,8 +1,9 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import initSqlJs from "sql.js";
 
 import { CTOS_HS_NOT_READY } from "../../src/api/ocgcore/ocgAdapter/protoDecl";
 import { returningDeckEditor } from "./helpers/deckTour";
+import { continueLocalRoute, test } from "./offline";
 
 test.beforeEach(returningDeckEditor);
 
@@ -246,7 +247,7 @@ test("auto-sync uploads saved decks privately, follows renames and catches up af
         token: user.token,
       }).toString(),
     );
-    await handleSSOLogin("?" + new URLSearchParams({ sso }));
+    handleSSOLogin("?" + new URLSearchParams({ sso }));
   }, user);
   await expect(cloudRows).toHaveCount(4);
   await refresh.click();
@@ -1332,20 +1333,26 @@ test("a cloud deck is directly selectable in match and room and sends its exact 
   await page.getByTitle("云端备用卡组", { exact: true }).click();
   await expect(matchSelect).toContainText("云端备用卡组");
   await page.evaluate(async () => {
+    const { makeTestTransport } = await import(
+      "/tests/e2e/helpers/transport.ts"
+    );
     const { initUIContainer } = await import("/src/container/compat.ts");
     const { roomStore, ygopro } = {
       ...(await import("/src/stores/index.ts")),
       ...(await import("/src/api/index.ts")),
     };
     window.__cloudDeckPackets = [];
-    initUIContainer({
-      isClosed: () => false,
-      close: () => {},
-      ws: {
-        readyState: WebSocket.OPEN,
-        send: (data: Uint8Array) => window.__cloudDeckPackets.push([...data]),
-      },
-    });
+    initUIContainer(
+      makeTestTransport({
+        isClosed: () => false,
+        close: () => {},
+        ws: {
+          readyState: WebSocket.OPEN,
+          send: (data: Uint8Array) => window.__cloudDeckPackets.push([...data]),
+        },
+      }),
+      "custom",
+    );
     roomStore.selfType = ygopro.StocTypeChange.SelfType.PLAYER1;
     roomStore.players = [
       {
@@ -1365,7 +1372,7 @@ test("a cloud deck is directly selectable in match and room and sends its exact 
   const bytes = await page.evaluate(() =>
     window.__cloudDeckPackets.find((packet: number[]) => packet[2] === 2),
   );
-  const data = Buffer.from(bytes);
+  const data = Buffer.from(bytes!);
   expect(
     Array.from({ length: (data.length - 3) / 4 }, (_, i) =>
       data.readUInt32LE(3 + i * 4),
@@ -1388,7 +1395,7 @@ test("a cloud deck is directly selectable in match and room and sends its exact 
   await page.evaluate(async () => {
     const { roomStore } = await import("/src/stores/index.ts");
     const { ygopro } = await import("/src/api/index.ts");
-    roomStore.getMePlayer().state = ygopro.StocHsPlayerChange.State.READY;
+    roomStore.getMePlayer()!.state = ygopro.StocHsPlayerChange.State.READY;
     window.__cloudDeckPackets = [];
   });
   state.decks[1].deckYdk = "#main\n1000002\n1000002\n1000001\n#extra\n!side\n";
@@ -1400,7 +1407,7 @@ test("a cloud deck is directly selectable in match and room and sends its exact 
       page.evaluate(
         async () =>
           (await import("/src/stores/deckLibraryStore.ts")).deckLibraryStore
-            .selectedDeck.main.length,
+            .selectedDeck!.main.length,
       ),
     )
     .toBe(3);
@@ -1416,7 +1423,7 @@ test("a cloud deck is directly selectable in match and room and sends its exact 
   await page.evaluate(async () => {
     const { roomStore } = await import("/src/stores/index.ts");
     const { ygopro } = await import("/src/api/index.ts");
-    roomStore.getMePlayer().state = ygopro.StocHsPlayerChange.State.NO_READY;
+    roomStore.getMePlayer()!.state = ygopro.StocHsPlayerChange.State.NO_READY;
   });
   await expect
     .poll(() =>
@@ -1443,7 +1450,7 @@ test("Save changes is enabled only while the selected cloud deck differs from it
   ).toBeEnabled();
 
   // Loading historical metadata changes the view without editing the saved deck.
-  await page.route("**/1103/zh-CN.cdb", (route) => route.continue());
+  await page.route("**/1103/zh-CN.cdb", (route) => continueLocalRoute(route));
   const environment = page.getByTestId("deck-environment-select");
   await environment.click();
   await page.getByTitle("1103", { exact: true }).click();
@@ -1697,12 +1704,18 @@ test("saving a local copy avoids same-name overwrite and unsaved switches requir
       JSON.stringify((await import("/src/stores/index.ts")).deckStore.decks),
     ),
   );
-  expect(decks.find((deck) => deck.deckName === "同名卡组").main).toEqual([
-    1000002,
-  ]);
-  expect(decks.find((deck) => deck.deckName === "同名卡组 (2)").main).toEqual([
-    1000001, 1000002,
-  ]);
+  expect(
+    decks.find(
+      (deck: import("../../src/stores/deckStore").IDeck) =>
+        deck.deckName === "同名卡组",
+    ).main,
+  ).toEqual([1000002]);
+  expect(
+    decks.find(
+      (deck: import("../../src/stores/deckStore").IDeck) =>
+        deck.deckName === "同名卡组 (2)",
+    ).main,
+  ).toEqual([1000001, 1000002]);
   await nameInput(page).fill("未保存草稿");
   await entry(page, "cloud:12345:beta")
     .getByRole("button", { name: "云端备用卡组", exact: true })

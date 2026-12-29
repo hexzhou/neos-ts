@@ -35,7 +35,7 @@ export default async (container: Container, hint: MsgHint) => {
   };
   switch (hint.hint_type) {
     case MsgHint.HintType.HINT_EVENT: {
-      await fetchEsHintMeta({
+      fetchEsHintMeta({
         context: container.context,
         originMsg: getStrings(hint.hint_data),
       });

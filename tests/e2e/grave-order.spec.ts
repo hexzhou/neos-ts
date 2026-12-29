@@ -1,7 +1,8 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import initSqlJs from "sql.js";
 
 import { expectCardHeight } from "./helpers/card-geometry";
+import { test } from "./offline";
 
 let database: Buffer;
 test.beforeAll(async () => {
@@ -45,6 +46,9 @@ async function setup(page: Page, zone: "GRAVE" | "REMOVED" = "GRAVE") {
   await page.goto("/match");
   await expect(page.getByTestId("match-deck-select")).toBeVisible();
   await page.evaluate(async (zone) => {
+    const { makeTestTransport } = await import(
+      "/tests/e2e/helpers/transport.ts"
+    );
     const { initializeApp } = await import("/src/ui/Layout/utils.ts");
     await initializeApp();
     const { initUIContainer, getUIContainer } = await import(
@@ -57,11 +61,14 @@ async function setup(page: Page, zone: "GRAVE" | "REMOVED" = "GRAVE") {
     const { cardZoneToNumber } = await import(
       "/src/api/ocgcore/ocgAdapter/util.ts"
     );
-    initUIContainer({
-      isClosed: () => false,
-      close: () => {},
-      ws: { readyState: WebSocket.OPEN, send: () => {} },
-    });
+    initUIContainer(
+      makeTestTransport({
+        isClosed: () => false,
+        close: () => {},
+        ws: { readyState: WebSocket.OPEN, send: () => {} },
+      }),
+      "custom",
+    );
     matStore.selfType = ygopro.StocTypeChange.SelfType.PLAYER1;
     // 创建顺序故意不同于墓地序号，双方交错存放。
     cardStore.inner = [0, 2, 1].flatMap((sequence) =>
@@ -315,7 +322,7 @@ for (const zone of ["GRAVE", "REMOVED"] as const) {
           displayed.every((frame) => frame.visible && frame.zIndex === 1000),
         ).toBe(true);
         expect(
-          displayed.at(-1).elapsed - displayed[0].elapsed,
+          displayed.at(-1)!.elapsed - displayed[0].elapsed,
         ).toBeGreaterThanOrEqual(speed === 0 ? 300 : 120);
         await expect(target).toHaveAttribute("data-card-sequence", "0");
         await expect(card(page, top)).toHaveAttribute(

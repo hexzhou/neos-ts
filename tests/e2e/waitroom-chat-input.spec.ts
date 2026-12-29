@@ -2,7 +2,6 @@ import {
   expect,
   type Locator,
   type Page,
-  test,
   type WebSocketRoute,
 } from "@playwright/test";
 import {
@@ -14,9 +13,25 @@ import {
 } from "ygopro-msg-encode";
 
 import { mockLobbyResources } from "./helpers/lobbyResources";
+import { test } from "./offline";
 
 const join = (mode: number) =>
-  new YGOProStocJoinGame().fromPartial({ info: { mode } }).toFullPayload();
+  new YGOProStocJoinGame()
+    .fromPartial({
+      info: {
+        lflist: 0,
+        rule: 0,
+        duel_rule: 0,
+        no_check_deck: 0,
+        no_shuffle_deck: 0,
+        start_lp: 8000,
+        start_hand: 5,
+        draw_count: 1,
+        time_limit: 180,
+        mode,
+      },
+    })
+    .toFullPayload();
 const role = (type: number) =>
   new YGOProStocTypeChange().fromPartial({ type }).toFullPayload();
 const seat = (name: string, pos: number) =>

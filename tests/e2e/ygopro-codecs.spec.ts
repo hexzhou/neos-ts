@@ -1,4 +1,4 @@
-import { expect, type Page, type Route, test } from "@playwright/test";
+import { expect, type Page, type Route } from "@playwright/test";
 import { YGOProYrp } from "ygopro-yrp-encode";
 
 import { replayFixture } from "../helpers/codecFixtures";
@@ -8,6 +8,7 @@ import {
 } from "../helpers/localReplayResources";
 import { pool408Table, pool408Url } from "../helpers/pool408";
 import { pauseReplay, writeReplayFixture } from "./helpers/replay";
+import { continueLocalRoute, test } from "./offline";
 
 let resources: Awaited<ReturnType<typeof localReplayResources>>;
 let completed: Promise<ArrayBuffer> | undefined;
@@ -172,7 +173,7 @@ test("compares the opening board when the duel route mounts late", async ({
       )
       .toEqual({ opening: true, paused: true, waiting: true });
   } finally {
-    await route.continue();
+    await continueLocalRoute(route);
   }
 
   await page.getByTestId("replay-toggle").waitFor();

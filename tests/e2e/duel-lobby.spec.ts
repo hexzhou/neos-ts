@@ -5,7 +5,6 @@ import {
   type Download,
   expect,
   type Page,
-  test,
   type WebSocketRoute,
 } from "@playwright/test";
 import {
@@ -30,6 +29,7 @@ import { expectDialogScroll } from "./helpers/dialog-geometry";
 import { readYdkDeck } from "./helpers/live";
 import { mockLobbyResources, mockLobbySignIn } from "./helpers/lobbyResources";
 import { serverReplayPayload } from "./helpers/serverReplay";
+import { continueLocalRoute, test } from "./offline";
 
 test.beforeEach(returningDeckEditor);
 
@@ -714,7 +714,9 @@ test("replay deck extraction takes focus and keeps the field sharp", async ({
     .setInputFiles(path.resolve("tests/e2e/fixtures/replays/1/replay.yrp3d"));
   const shutter = await page.locator("main").evaluateHandle((main) => {
     const activity: boolean[] = [];
-    const observer = new MutationObserver(() => activity.push(main.inert));
+    const observer = new MutationObserver(() =>
+      activity.push(main.hasAttribute("inert")),
+    );
     observer.observe(main, { attributes: true, attributeFilter: ["inert"] });
     return { activity, observer };
   });
@@ -1248,7 +1250,7 @@ for (const scenario of [
     if (delayed)
       await page.route("**/Duel/Main.tsx*", async (route) => {
         await promise;
-        await route.continue();
+        await continueLocalRoute(route);
       });
     const start = new YGOProMsgStart().fromPartial({
       playerType: 0x10,
@@ -1282,7 +1284,20 @@ for (const scenario of [
         socket.send(
           Buffer.concat([
             new YGOProStocJoinGame()
-              .fromPartial({ info: { mode: 1 } })
+              .fromPartial({
+                info: {
+                  lflist: 0,
+                  rule: 0,
+                  duel_rule: 0,
+                  no_check_deck: 0,
+                  no_shuffle_deck: 0,
+                  start_lp: 8000,
+                  start_hand: 5,
+                  draw_count: 1,
+                  time_limit: 180,
+                  mode: 1,
+                },
+              })
               .toFullPayload(),
             new YGOProStocTypeChange().fromPartial({ type: 7 }).toFullPayload(),
             new YGOProStocDuelStart().toFullPayload(),
@@ -1310,6 +1325,7 @@ for (const scenario of [
       await page.evaluate(async () => {
         const { connectSrvpro } = await import("/src/ui/Match/util.ts");
         await connectSrvpro({
+          source: "custom",
           ip: "tiramisu.invalid:8912",
           player: "Observer",
           passWd: "",

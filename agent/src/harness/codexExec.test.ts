@@ -10,9 +10,8 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { runCodexExecDecision } from "./codexExec.ts";
-
 import type { AgentConfig, LlmDecisionRequest } from "../types.ts";
+import { runCodexExecDecision } from "./codexExec.ts";
 
 test("runCodexExecDecision executes codex-compatible command and reads final JSON", async () => {
   const tempDir = await mkdtemp(path.join(os.tmpdir(), "neos-fake-codex-"));

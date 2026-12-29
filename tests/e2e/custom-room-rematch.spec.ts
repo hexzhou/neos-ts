@@ -1,4 +1,4 @@
-import { expect, type Page, test, type WebSocketRoute } from "@playwright/test";
+import { expect, type Page, type WebSocketRoute } from "@playwright/test";
 import * as wire from "ygopro-msg-encode";
 
 import { defaultOptions } from "../../src/api/mycard/options";
@@ -8,6 +8,7 @@ import {
   getPrivateRoomID,
 } from "../../src/api/mycard/room";
 import { mockLobbyResources } from "./helpers/lobbyResources";
+import { test } from "./offline";
 
 const game = (msg: wire.YGOProMsgBase) =>
   new wire.YGOProStocGameMsg().fromPartial({ msg }).toFullPayload();
@@ -29,7 +30,20 @@ const end = new wire.YGOProStocDuelEnd().toFullPayload();
 function seats(mode: number, type: number) {
   return Buffer.concat([
     new wire.YGOProStocJoinGame()
-      .fromPartial({ info: { mode, start_lp: 6000 } })
+      .fromPartial({
+        info: {
+          lflist: 0,
+          rule: 0,
+          duel_rule: 0,
+          no_check_deck: 0,
+          no_shuffle_deck: 0,
+          start_hand: 5,
+          draw_count: 1,
+          time_limit: 180,
+          mode,
+          start_lp: 6000,
+        },
+      })
       .toFullPayload(),
     new wire.YGOProStocTypeChange().fromPartial({ type }).toFullPayload(),
     ...(mode === 2

@@ -432,5 +432,9 @@ registerDuelDialogReset(() => {
   matStore.hint.detailCardCode = undefined;
 });
 
-// @ts-ignore 挂到全局，便于调试
+declare global {
+  interface Window {
+    matStore: typeof matStore;
+  }
+}
 window.matStore = matStore;

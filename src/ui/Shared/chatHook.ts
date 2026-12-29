@@ -59,6 +59,7 @@ export const useChat = (isDuel: boolean = false) => {
       } else if (sender <= 8 || (sender >= 11 && sender <= 19)) {
         return i18next.t("Chat:System");
       }
+      return undefined;
     };
 
     // Each dispatched chat can arrive in the same render batch as the next.

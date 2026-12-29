@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 import { expectCardDepth, expectCardFace } from "./helpers/card-geometry";
 import {
@@ -9,6 +9,7 @@ import {
   uploadReplay,
   writeReplayFixture,
 } from "./helpers/replay";
+import { test } from "./offline";
 
 const MSG_START = 4;
 const MSG_WIN = 5;

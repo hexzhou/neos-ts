@@ -1,5 +1,7 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import initSqlJs from "sql.js";
+
+import { test } from "./offline";
 
 const records = [
   { id: 1000001, name: "训练龙", desc: "原始效果文本", type: 0x21 },

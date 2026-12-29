@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 
 import {
   buildReplayRecord,
@@ -6,6 +6,7 @@ import {
   uploadReplay,
   writeReplayFixture,
 } from "./helpers/replay";
+import { test } from "./offline";
 
 const replay = () => {
   const start = new Uint8Array(17);
@@ -98,11 +99,14 @@ test("field artwork follows face-up field spells and the setting applies at duel
     const { ygopro, fetchCard } = await import("/src/api/index.ts");
     for (const player of [0, 1]) {
       const card = cardStore.at(ygopro.CardZone.DECK, player, 0);
-      card.code = player === 0 ? 56725612 : 47355498;
-      card.meta = fetchCard(card.code);
-      card.location.zone = ygopro.CardZone.SZONE;
-      card.location.sequence = 5;
-      card.location.position = ygopro.CardPosition.FACEUP_ATTACK;
+      card!.code = player === 0 ? 56725612 : 47355498;
+      card!.meta = fetchCard(card!.code);
+      card!.location = { ...card!.location, zone: ygopro.CardZone.SZONE };
+      card!.location = { ...card!.location, sequence: 5 };
+      card!.location = {
+        ...card!.location,
+        position: ygopro.CardPosition.FACEUP_ATTACK,
+      };
     }
   });
   await expect(page.getByTestId("duel-field-artwork")).toHaveCount(2);
@@ -134,15 +138,19 @@ test("field artwork follows face-up field spells and the setting applies at duel
   await page.evaluate(async () => {
     const { cardStore } = await import("/src/stores/index.ts");
     const { ygopro } = await import("/src/api/index.ts");
-    cardStore.at(ygopro.CardZone.SZONE, 0, 5).location.position =
-      ygopro.CardPosition.FACEDOWN_DEFENSE;
+    cardStore.at(ygopro.CardZone.SZONE, 0, 5)!.location = {
+      ...cardStore.at(ygopro.CardZone.SZONE, 0, 5)!.location,
+      position: ygopro.CardPosition.FACEDOWN_DEFENSE,
+    };
   });
   await expect(page.getByTestId("duel-field-artwork")).toHaveCount(1);
   await page.evaluate(async () => {
     const { cardStore } = await import("/src/stores/index.ts");
     const { ygopro } = await import("/src/api/index.ts");
-    cardStore.at(ygopro.CardZone.SZONE, 1, 5).location.zone =
-      ygopro.CardZone.GRAVE;
+    cardStore.at(ygopro.CardZone.SZONE, 1, 5)!.location = {
+      ...cardStore.at(ygopro.CardZone.SZONE, 1, 5)!.location,
+      zone: ygopro.CardZone.GRAVE,
+    };
   });
   await expect(page.getByTestId("duel-field-artwork")).toHaveCount(0);
   await page.getByTestId("duel-chain-setting").click();
@@ -173,10 +181,13 @@ test("downloads dedicated artwork for newly added fields and leaves missing art 
     const { cardStore } = await import("/src/stores/index.ts");
     const { ygopro } = await import("/src/api/index.ts");
     const card = cardStore.at(ygopro.CardZone.DECK, 0, 0);
-    card.code = 99999999;
-    card.location.zone = ygopro.CardZone.SZONE;
-    card.location.sequence = 5;
-    card.location.position = ygopro.CardPosition.FACEUP_ATTACK;
+    card!.code = 99999999;
+    card!.location = { ...card!.location, zone: ygopro.CardZone.SZONE };
+    card!.location = { ...card!.location, sequence: 5 };
+    card!.location = {
+      ...card!.location,
+      position: ygopro.CardPosition.FACEUP_ATTACK,
+    };
   });
   const artwork = page.getByTestId("duel-field-artwork");
   await expect(artwork).toHaveAttribute("src", /\/field\/99999999\.jpg$/);
@@ -193,7 +204,7 @@ test("downloads dedicated artwork for newly added fields and leaves missing art 
   await page.evaluate(async () => {
     const { cardStore } = await import("/src/stores/index.ts");
     const { ygopro } = await import("/src/api/index.ts");
-    cardStore.at(ygopro.CardZone.SZONE, 0, 5).code = 99999998;
+    cardStore.at(ygopro.CardZone.SZONE, 0, 5)!.code = 99999998;
   });
   await missing;
   await expect(artwork).toHaveCount(0);

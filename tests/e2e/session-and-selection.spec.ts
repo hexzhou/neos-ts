@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import initSqlJs from "sql.js";
 import {
   YGOProCtosChat,
@@ -15,10 +15,13 @@ import {
 } from "ygopro-msg-encode";
 
 import { buildAttachedRequest } from "../../agent/src/duel/attachedRequest";
+import type { SessionSource } from "../../src/container/sessionSource";
 import type { Decision } from "../../src/service/duel/agent/session";
+import type { CardType } from "../../src/stores/cardStore";
 import { expectCardFace } from "./helpers/card-geometry";
 import { prepareMainPhase } from "./helpers/duel-agent";
 import { serverReplayPayload } from "./helpers/serverReplay";
+import { continueLocalRoute, test } from "./offline";
 
 let database: Buffer;
 test.beforeAll(async () => {
@@ -50,25 +53,28 @@ async function resources(page: Page) {
     route.fulfill({ json: [] }),
   );
 }
-async function setup(page: Page, source = "custom") {
+async function setup(page: Page, source: SessionSource = "custom") {
   await resources(page);
   await page.goto("/match");
   await expect(page.getByTestId("match-deck-select")).toBeVisible();
   await page.evaluate(async (source) => {
+    const { makeTestTransport } = await import(
+      "/tests/e2e/helpers/transport.ts"
+    );
     const { initializeApp } = await import("/src/ui/Layout/utils.ts");
     await initializeApp();
     const { initUIContainer } = await import("/src/container/compat.ts");
     const { matStore } = await import("/src/stores/index.ts");
     window.__sent = [];
     initUIContainer(
-      {
+      makeTestTransport({
         isClosed: () => false,
         close: () => {},
         ws: {
           readyState: WebSocket.OPEN,
           send: (data: Uint8Array) => window.__sent.push([...data]),
         },
-      },
+      }),
       source,
     );
     matStore.selfType = 1;
@@ -358,7 +364,7 @@ for (const viewport of [
       path: info.outputPath("mixed-zone-selection.png"),
     });
     await submit.click();
-    expect(await page.evaluate(() => window.__sent.at(-1).slice(3))).toEqual([
+    expect(await page.evaluate(() => window.__sent.at(-1)!.slice(3))).toEqual([
       3, 5, 10, 18,
     ]);
   });
@@ -510,7 +516,7 @@ for (const width of [1440, 390, 320]) {
         });
         set(getUIContainer(), { code, location });
         // 卡片后续移位，不应改变盖放记录中的位置。
-        location.sequence = 4;
+        Object.assign(location, { sequence: 4 });
       }
       displayActionHistory();
     });
@@ -557,7 +563,7 @@ for (const width of [1440, 390, 320]) {
         const { historyStore } = await import("/src/stores/index.ts");
         return historyStore.historys.map((entry) => [
           entry.card,
-          entry.target.sequence,
+          entry.target!.sequence,
         ]);
       }),
     ).toEqual([
@@ -716,7 +722,7 @@ test("initialization failure is shown and retry shares one load then succeeds", 
   await page.route("**/sql-wasm.wasm", async (route) => {
     attempts += 1;
     if (fail) await route.fulfill({ status: 503, body: "unavailable" });
-    else await route.continue();
+    else await continueLocalRoute(route);
   });
   await page.goto("/match");
   await expect(page.getByTestId("connection-status")).toContainText(
@@ -750,10 +756,10 @@ test("connection timeout and retry, background return and server disconnect have
       static CLOSING = 2;
       readyState = 0;
       binaryType = "arraybuffer";
-      onopen: Function;
-      onclose: Function;
-      onerror: Function;
-      onmessage: Function;
+      onopen?: (event: Event) => void;
+      onclose?: (event: Event) => void;
+      onerror?: (event: Event) => void;
+      onmessage?: (event: MessageEvent) => void;
       constructor(public url: string) {
         super();
         window.__socket = this;
@@ -765,9 +771,14 @@ test("connection timeout and retry, background return and server disconnect have
         queueMicrotask(() => this.onclose?.(new Event("close")));
       }
     }
-    window.WebSocket = FakeSocket;
+    Object.defineProperty(window, "WebSocket", {
+      configurable: true,
+      writable: true,
+      value: FakeSocket,
+    });
     window.__connect = () =>
       connectSrvpro({
+        source: "custom",
         ip: "test.invalid:1234",
         player: "Test",
         passWd: "",
@@ -795,14 +806,14 @@ test("connection timeout and retry, background return and server disconnect have
   );
   await page.evaluate(() => {
     window.__socket.readyState = 1;
-    window.__socket.onopen(new Event("open"));
+    window.__socket.onopen!(new Event("open"));
   });
   await expect(page.getByTestId("connection-status")).toHaveAttribute(
     "data-phase",
     "joining",
   );
   await page.evaluate(() => {
-    window.__socket.onmessage(
+    window.__socket.onmessage!(
       new MessageEvent("message", { data: new Uint8Array([1, 0, 18]).buffer }),
     );
   });
@@ -868,7 +879,7 @@ test("connection timeout and retry, background return and server disconnect have
   await expect(page.getByText("断线前的选择", { exact: true })).toBeVisible();
   await page.evaluate(() => {
     window.__socket.readyState = 3;
-    window.__socket.onclose(new Event("close"));
+    window.__socket.onclose!(new Event("close"));
   });
   await expect(page.getByTestId("connection-status")).toHaveAttribute(
     "data-phase",
@@ -962,7 +973,7 @@ test("multi-card prompts still keep multiple selections", async ({ page }) => {
   await options.nth(1).click();
   await expect(options.locator(".neos-choice-checked")).toHaveCount(2);
   await page.locator('[data-testid="duel-select-card-submit"]:visible').click();
-  expect(await page.evaluate(() => window.__sent.at(-1).slice(3))).toEqual([
+  expect(await page.evaluate(() => window.__sent.at(-1)!.slice(3))).toEqual([
     2, 0, 1,
   ]);
 });
@@ -1072,8 +1083,8 @@ test("time bars appear per player as readings arrive and keep the inactive balan
     const { getUIContainer } = await import("/src/container/compat.ts");
     const { matStore, roomStore } = await import("/src/stores/index.ts");
     roomStore.players = [
-      { name: "我方", isMe: true },
-      { name: "对方", isMe: false },
+      { name: "我方", isMe: true, state: 1 },
+      { name: "对方", isMe: false, state: 1 },
     ];
     matStore.initInfo.set(0, { life: 8000 });
     matStore.initInfo.set(1, { life: 8000 });
@@ -1171,10 +1182,10 @@ async function connectFakeSession(page: Page) {
       static CLOSED = 3;
       static CLOSING = 2;
       readyState = 0;
-      onopen: Function;
-      onclose: Function;
-      onmessage: Function;
-      onerror: Function;
+      onopen?: (event: Event) => void;
+      onclose?: (event: Event) => void;
+      onmessage?: (event: MessageEvent) => void;
+      onerror?: (event: Event) => void;
       constructor() {
         window.__socket = this;
         queueMicrotask(() => {
@@ -1196,8 +1207,13 @@ async function connectFakeSession(page: Page) {
         queueMicrotask(() => this.onclose?.(new Event("close")));
       }
     }
-    window.WebSocket = FakeSocket;
+    Object.defineProperty(window, "WebSocket", {
+      configurable: true,
+      writable: true,
+      value: FakeSocket,
+    });
     await connectSrvpro({
+      source: "custom",
       ip: "test.invalid:1234",
       player: "Test",
       passWd: "",
@@ -1254,7 +1270,7 @@ for (const mode of ["disconnect", "disabled"] as const) {
         );
         settingStore.animation.enabled = mode !== "disabled";
         const send = (data: number[]) =>
-          window.__socket.onmessage(
+          window.__socket.onmessage!(
             new MessageEvent("message", { data: Uint8Array.from(data).buffer }),
           );
         send(bytes);
@@ -1276,7 +1292,7 @@ for (const mode of ["disconnect", "disabled"] as const) {
         )
           return false;
         window.__socket.readyState = 3;
-        window.__socket.onclose(new Event("close"));
+        window.__socket.onclose!(new Event("close"));
         return true;
       }, hand);
     }
@@ -1303,7 +1319,7 @@ test("server close preserves the result and a downloadable replay after returnin
   await connectFakeSession(page);
   await page.evaluate(async () => {
     // 原始协议的 WIN 帧，断线时仍应保留已接收的录像。
-    window.__socket.onmessage(
+    window.__socket.onmessage!(
       new MessageEvent("message", {
         data: new Uint8Array([4, 0, 1, 5, 0, 0]).buffer,
       }),
@@ -1312,7 +1328,7 @@ test("server close preserves the result and a downloadable replay after returnin
   await expect(page.getByTestId("duel-end-modal")).toBeVisible();
   await page.evaluate(() => {
     window.__socket.readyState = 3;
-    window.__socket.onclose(new Event("close"));
+    window.__socket.onclose!(new Event("close"));
   });
   await expect(page.getByTestId("duel-end-modal")).toBeVisible();
   await expect(page.getByTestId("session-unavailable")).toHaveCount(0);
@@ -1358,7 +1374,7 @@ test("saving at the result waits for server decks and keeps them after disconnec
     const packets = new Uint8Array(27);
     packets.set(start);
     packets.set([4, 0, 1, 5, 0, 0], 21);
-    window.__socket.onmessage(
+    window.__socket.onmessage!(
       new MessageEvent("message", { data: packets.buffer }),
     );
   });
@@ -1385,11 +1401,11 @@ test("saving at the result waits for server decks and keeps them after disconnec
       new DataView(wire.buffer).setUint16(0, bytes.length + 1, true);
       wire[2] = 23;
       wire.set(bytes, 3);
-      window.__socket.onmessage(
+      window.__socket.onmessage!(
         new MessageEvent("message", { data: wire.buffer }),
       );
       window.__socket.readyState = 3;
-      window.__socket.onclose(new Event("close"));
+      window.__socket.onclose!(new Event("close"));
     },
     [...serverReplayPayload(true, decks)],
   );
@@ -1468,7 +1484,10 @@ test("field cards show live stats, levels and counters with MDPro3 change colors
       make("opponent", 1, TYPE_MONSTER, 1),
       make("hidden", 3, TYPE_MONSTER, 1),
     ];
-    cardStore.inner[4].location.position = ygopro.CardPosition.FACEDOWN_DEFENSE;
+    cardStore.inner[4].location = {
+      ...cardStore.inner[4].location,
+      position: ygopro.CardPosition.FACEDOWN_DEFENSE,
+    };
     const { default: handle } = await import("/src/service/onSocketMessage.ts");
     const { getUIContainer } = await import("/src/container/compat.ts");
     window.__updateStats = async (
@@ -1552,7 +1571,10 @@ test("field cards show live stats, levels and counters with MDPro3 change colors
     const { callCardMove } = await import(
       "/src/ui/Duel/PlayMat/Card/index.tsx"
     );
-    cardStore.inner[0].location.position = ygopro.CardPosition.FACEUP_DEFENSE;
+    cardStore.inner[0].location = {
+      ...cardStore.inner[0].location,
+      position: ygopro.CardPosition.FACEUP_DEFENSE,
+    };
     await callCardMove("normal");
     await window.__updateStats(
       0,
@@ -1584,14 +1606,14 @@ test("late close after a handled WIN keeps the ended session quiet", async ({
     trainingStore.savingReplay = true;
     const socket = window.__socket;
     socket.readyState = 3;
-    socket.onmessage(
+    socket.onmessage!(
       new MessageEvent("message", {
         data: new Uint8Array([4, 0, 1, 5, 0, 0]).buffer,
       }),
     );
-    socket.onerror(new Event("error"));
+    socket.onerror!(new Event("error"));
     await new Promise(requestAnimationFrame);
-    socket.onclose(new Event("close"));
+    socket.onclose!(new Event("close"));
     trainingStore.savingReplay = false;
     return connectionStore.phase;
   });
@@ -1605,13 +1627,13 @@ test("a buffered clock update followed by WIN still reaches replay and result wh
   await setup(page);
   await connectFakeSession(page);
   await page.evaluate(() => {
-    window.__socket.onmessage(
+    window.__socket.onmessage!(
       new MessageEvent("message", {
         data: new Uint8Array([5, 0, 24, 0, 0, 120, 0, 4, 0, 1, 5, 0, 0]).buffer,
       }),
     );
     window.__socket.readyState = 3;
-    window.__socket.onclose(new Event("close"));
+    window.__socket.onclose!(new Event("close"));
   });
   await expect(page.getByTestId("duel-end-modal")).toBeVisible();
   await expect(page.getByTestId("session-unavailable")).toHaveCount(0);
@@ -1650,10 +1672,14 @@ test("available chain mode asks at non-hint timings and preserves forced effects
         window.__sent = [];
         matStore.chainSetting = mode;
         void selectChain(getUIContainer(), {
+          player: 0,
+          forced: false,
           special_count: special,
           hint0: 0,
           hint1: 0,
           chains: Array.from({ length: count }, (_, i) => ({
+            flag: 0,
+            effect_description: 0,
             code: 46986414,
             response: 7 + i,
             forced,
@@ -1680,7 +1706,7 @@ test("available chain mode asks at non-hint timings and preserves forced effects
     page.locator('[data-testid="duel-select-card-submit"]:visible'),
   ).toBeEnabled();
   await page.locator('[data-testid="duel-select-card-submit"]:visible').click();
-  expect((await sent()).at(-1).slice(2)).toEqual([1, 7, 0, 0, 0]);
+  expect((await sent()).at(-1)!.slice(2)).toEqual([1, 7, 0, 0, 0]);
   for (const mode of [1, 2, 3]) {
     await sendChain(mode, 0);
     await expect.poll(sent).toEqual([[5, 0, 1, 255, 255, 255, 255]]);
@@ -1790,15 +1816,16 @@ test("phase banners show DP and SP in order, send no response and clear on disco
     const phases = ygopro.StocGameMessage.MsgNewPhase.PhaseType;
     window.__phaseDone = false;
     window.__phases = [];
-    window.__showPhase = (name: string) =>
+    window.__showPhase = (name) =>
       handle(getUIContainer(), {
+        msg: "stoc_game_msg",
         stoc_game_msg: {
           gameMsg: "new_phase",
           new_phase: { phase_type: phases[name] },
         },
       });
     void (async () => {
-      for (const phase of ["DRAW", "STANDBY", "MAIN1"]) {
+      for (const phase of ["DRAW", "STANDBY", "MAIN1"] as const) {
         await window.__showPhase(phase);
         window.__phases.push(phase);
       }
@@ -1902,8 +1929,8 @@ test("xyz material badges track attached cards, detachments and controller chang
     const { getUIContainer } = await import("/src/container/compat.ts");
     const material = cardStore.inner.find((c) => c.uuid === "material0");
     await move(getUIContainer(), {
-      code: material.code,
-      from: material.location,
+      code: material!.code,
+      from: material!.location,
       to: new ygopro.CardLocation({
         controller: 0,
         zone: ygopro.CardZone.GRAVE,
@@ -1916,15 +1943,20 @@ test("xyz material badges track attached cards, detachments and controller chang
   await expect(host.getByTestId("field-card-materials")).toHaveText("1");
   await page.evaluate(async () => {
     const { cardStore } = await import("/src/stores/index.ts");
-    cardStore.inner.find((c) => c.uuid === "material1").location.controller = 1;
+    cardStore.inner.find((c) => c.uuid === "material1")!.location = {
+      ...cardStore.inner.find((c) => c.uuid === "material1")!.location,
+      controller: 1,
+    };
   });
   await expect(host.getByTestId("field-card-materials")).toHaveText("0");
   await expect(opponent.getByTestId("field-card-materials")).toHaveText("2");
   await page.evaluate(async () => {
     const { cardStore } = await import("/src/stores/index.ts");
     const { ygopro } = await import("/src/api/index.ts");
-    cardStore.inner.find((c) => c.uuid === "xyz").location.position =
-      ygopro.CardPosition.FACEDOWN_DEFENSE;
+    cardStore.inner.find((c) => c.uuid === "xyz")!.location = {
+      ...cardStore.inner.find((c) => c.uuid === "xyz")!.location,
+      position: ygopro.CardPosition.FACEDOWN_DEFENSE,
+    };
   });
   await expect(host.getByTestId("field-card-materials")).toHaveCount(0);
 });
@@ -2227,7 +2259,7 @@ test("effect confirmation is translucent and movable with quoted card names", as
     });
     expect(closingTitles).toEqual(closingTitles.map(() => titleBeforeClose));
     const sent = await page.evaluate(() => window.__sent.at(-1));
-    expect(sent.slice(-4)).toEqual([description === 221 ? 0 : 1, 0, 0, 0]);
+    expect(sent!.slice(-4)).toEqual([description === 221 ? 0 : 1, 0, 0, 0]);
   }
 });
 
@@ -2373,7 +2405,7 @@ test("card-name formatting covers effect descriptions and hints without nesting 
         str2: `选择『${name}』作为对象`,
       },
     };
-    await fetchEsHintMeta({
+    fetchEsHintMeta({
       context: getUIContainer().context,
       originMsg: "[?]的效果处理",
       cardID: 1000001,
@@ -2538,12 +2570,13 @@ async function standaloneDuel(page: Page) {
       roomStore.selfType = 1;
       roomStore.players = ["Test", "Other"].map((name) => ({ name, state: 0 }));
       sendUpdateDeck(getUIContainer().conn, {
+        deckName: "Fixture",
         main: [1000001],
         side: [],
         extra: [],
       });
       window.__sent = [];
-      window.__socket.onmessage(
+      window.__socket.onmessage!(
         new MessageEvent("message", { data: Uint8Array.from(bytes).buffer }),
       );
       window.__hidden = (value: boolean) => {
@@ -2575,7 +2608,7 @@ for (const failure of ["timeout", "wrong seat"]) {
     await context.setOffline(true);
     await page.evaluate(() => {
       window.__old = window.__socket;
-      window.__socket.onerror(new Event("error"));
+      window.__socket.onerror!(new Event("error"));
     });
     await expect(page.getByTestId("session-unavailable")).toBeVisible();
     await expect(resume).toBeHidden();
@@ -2586,7 +2619,7 @@ for (const failure of ["timeout", "wrong seat"]) {
     await resume.click();
     await expect(banner).toHaveAttribute("data-phase", "resuming");
     await page.evaluate(() => {
-      window.__old.onerror(new Event("error"));
+      window.__old.onerror!(new Event("error"));
       window.dispatchEvent(new Event("online"));
     });
     await expect(banner).toHaveAttribute("data-phase", "resuming");
@@ -2594,7 +2627,7 @@ for (const failure of ["timeout", "wrong seat"]) {
     else {
       await page.evaluate(
         (bytes) => {
-          window.__socket.onmessage(
+          window.__socket.onmessage!(
             new MessageEvent("message", {
               data: Uint8Array.from(bytes).buffer,
             }),
@@ -2628,15 +2661,15 @@ for (const event of ["close", "error"]) {
       const { sendChat } = await import("/src/api/index.ts");
       const { getUIContainer } = await import("/src/container/compat.ts");
       window.__hidden(true);
-      window.__socket.onmessage(
+      window.__socket.onmessage!(
         new MessageEvent("message", {
           data: new Uint8Array([5, 0, 24, 0, 0, 120, 0, 4, 0, 1, 5, 0, 0])
             .buffer,
         }),
       );
       window.__socket.readyState = 3;
-      if (event === "error") window.__socket.onerror(new Event("error"));
-      window.__socket.onclose(new Event("close"));
+      if (event === "error") window.__socket.onerror!(new Event("error"));
+      window.__socket.onclose!(new Event("close"));
       // A failed send on the closed transport must still let WIN reach the UI.
       sendChat(getUIContainer().conn, "gg");
       window.__hidden(false);
@@ -2664,7 +2697,7 @@ test("standalone suspension waits for the network and cancellation invalidates b
     const { sendSurrender } = await import("/src/api/index.ts");
     const { getUIContainer } = await import("/src/container/compat.ts");
     sendSurrender(getUIContainer().conn);
-    window.__socket.onmessage(
+    window.__socket.onmessage!(
       new MessageEvent("message", {
         data: new Uint8Array([3, 0, 1, 40, 1]).buffer,
       }),
@@ -2675,7 +2708,7 @@ test("standalone suspension waits for the network and cancellation invalidates b
   await context.setOffline(true);
   await page.evaluate(() => {
     window.__old = window.__socket;
-    window.__socket.onerror(new Event("error"));
+    window.__socket.onerror!(new Event("error"));
     window.__hidden(false);
   });
   await expect(page.getByTestId("session-unavailable")).toBeVisible();
@@ -2683,7 +2716,7 @@ test("standalone suspension waits for the network and cancellation invalidates b
   await context.setOffline(false);
   await expect(banner).toHaveAttribute("data-phase", "resuming");
   await page.evaluate(() => {
-    window.__old.onerror(new Event("error"));
+    window.__old.onerror!(new Event("error"));
     window.dispatchEvent(new Event("focus"));
     window.dispatchEvent(
       new PageTransitionEvent("pageshow", { persisted: true }),
@@ -2696,10 +2729,10 @@ test("standalone suspension waits for the network and cancellation invalidates b
   await banner.getByRole("button").click();
   await expect(page).toHaveURL(/\/match/);
   await page.evaluate(() => {
-    window.__socket.onmessage(
+    window.__socket.onmessage!(
       new MessageEvent("message", { data: new Uint8Array([1, 0, 21]).buffer }),
     );
-    window.__socket.onerror(new Event("error"));
+    window.__socket.onerror!(new Event("error"));
     window.dispatchEvent(new Event("online"));
   });
   await expect(banner).toBeHidden();
@@ -2718,7 +2751,7 @@ test("standalone suspension keeps recovery armed when the socket stays open duri
   await page.clock.fastForward(30_000);
   expect(await page.evaluate(() => window.__sent)).toEqual([]);
   await context.setOffline(false);
-  await page.evaluate(() => window.__socket.onerror(new Event("error")));
+  await page.evaluate(() => window.__socket.onerror!(new Event("error")));
   await expect(page.getByTestId("connection-status")).toHaveAttribute(
     "data-phase",
     "resuming",
@@ -2749,7 +2782,7 @@ for (const restoredTurn of [2, 3]) {
         .toFullPayload();
     await page.evaluate(
       (turn) => {
-        window.__socket.onmessage(
+        window.__socket.onmessage!(
           new MessageEvent("message", { data: Uint8Array.from(turn).buffer }),
         );
       },
@@ -2760,10 +2793,10 @@ for (const restoredTurn of [2, 3]) {
       (turn) => {
         // Close in the same task, after recording but before the dispatch queue runs.
         window.__hidden(true);
-        window.__socket.onmessage(
+        window.__socket.onmessage!(
           new MessageEvent("message", { data: Uint8Array.from(turn).buffer }),
         );
-        window.__socket.onerror(new Event("error"));
+        window.__socket.onerror!(new Event("error"));
         window.__hidden(false);
       },
       [
@@ -2791,6 +2824,10 @@ for (const restoredTurn of [2, 3]) {
       szone: Array(8).fill({ occupied: 0 }),
       deckCount: 5,
       handCount: 5,
+      graveCount: 0,
+      removedCount: 0,
+      extraCount: 0,
+      extraPCount: 0,
     };
     const field = new YGOProMsgReloadField().fromPartial({
       duelRule: 5,
@@ -2804,7 +2841,7 @@ for (const restoredTurn of [2, 3]) {
     ]);
     await page.evaluate(
       (bytes) => {
-        window.__socket.onmessage(
+        window.__socket.onmessage!(
           new MessageEvent("message", { data: Uint8Array.from(bytes).buffer }),
         );
       },
@@ -2850,7 +2887,7 @@ for (const restoredTurn of [2, 3]) {
         .filter({ hasText: "before disconnect" }),
     ).toHaveCount(0);
     await chat.press("Enter");
-    expect(await page.evaluate(() => window.__sent.at(-1)[2])).toBe(22);
+    expect(await page.evaluate(() => window.__sent.at(-1)![2])).toBe(22);
   });
 }
 
@@ -2863,10 +2900,10 @@ test("standalone suspension in the previous game cannot arm an ordinary disconne
       window.__hidden(true);
       window.__hidden(false);
       // In match mode a real MSG_START arrives on the same socket after siding.
-      window.__socket.onmessage(
+      window.__socket.onmessage!(
         new MessageEvent("message", { data: Uint8Array.from(bytes).buffer }),
       );
-      window.__socket.onerror(new Event("error"));
+      window.__socket.onerror!(new Event("error"));
     },
     [...start],
   );
@@ -2896,11 +2933,11 @@ for (const kind of ["time limit", "reset time"]) {
       async (bytes) => {
         const { sendChat } = await import("/src/api/index.ts");
         const { getUIContainer } = await import("/src/container/compat.ts");
-        window.__socket.onmessage(
+        window.__socket.onmessage!(
           new MessageEvent("message", { data: Uint8Array.from(bytes).buffer }),
         );
         window.__socket.readyState = 3;
-        window.__socket.onclose(new Event("close"));
+        window.__socket.onclose!(new Event("close"));
         sendChat(getUIContainer().conn, "too late");
       },
       [...clock.toFullPayload(), ...chat.toFullPayload()],
@@ -2924,7 +2961,11 @@ const stopped = (page: Page) =>
   expect(stopButton(page)).toHaveCount(0, { timeout: 6000 });
 const exposed = (page: Page) => page.evaluate(() => !!window.neosDuelAgent);
 const observe = (page: Page) =>
-  page.evaluate(() => window.neosDuelAgent.observe());
+  page.evaluate(() => {
+    const current = window.neosDuelAgent?.observe();
+    if (!current) throw Error("Expected an active duel decision");
+    return current;
+  });
 const idle = (page: Page) => page.evaluate(() => window.__idle());
 
 async function setupBridge(page: Page) {
@@ -2943,8 +2984,8 @@ function bridgeTest(name: string, run: (page: Page) => Promise<void>) {
 
 async function attach(page: Page) {
   await page.evaluate(async () => {
-    const api = window.neosDuelAgent.attach("play");
-    const { requestId, revision, actions } = await api.waitForDecision();
+    const api = window.neosDuelAgent!.attach("play")!;
+    const { requestId, revision, actions } = (await api.waitForDecision())!;
     window.__late = () =>
       api.act({ requestId, revision, actionId: actions[0].id });
   });
@@ -2956,18 +2997,18 @@ bridgeTest("direct calls across evaluations", async (page) => {
   const first = await observe(page);
   await active(page);
   expect(
-    await page.evaluate(() => window.neosDuelAgent.attach("play")),
+    await page.evaluate(() => window.neosDuelAgent!.attach("play")),
   ).toBeNull();
-  expect(await page.evaluate(submit, first)).toBe("submitted");
+  expect(await page.evaluate(submit, first!)).toBe("submitted");
   await page.evaluate((id) => {
-    window.__decision = window.neosDuelAgent.waitForDecision(id);
-  }, first.requestId);
+    window.__decision = window.neosDuelAgent!.waitForDecision(id);
+  }, first!.requestId);
   await idle(page);
   const next = await page.evaluate(() => window.__decision);
-  expect(next.requestId).not.toBe(first.requestId);
+  expect(next!.requestId).not.toBe(first!.requestId);
   await page.evaluate(() => {
-    window.__oldBridge = window.neosDuelAgent;
-    window.neosDuelAgent.stop();
+    window.__oldBridge = window.neosDuelAgent!;
+    window.neosDuelAgent!.stop();
   });
   await stopped(page);
   expect(
@@ -2975,14 +3016,14 @@ bridgeTest("direct calls across evaluations", async (page) => {
       async (a) => [
         window.__oldBridge.observe(),
         window.__oldBridge.attach("play"),
-        await window.neosDuelAgent.waitForDecision(a.requestId),
-        window.neosDuelAgent.act(a),
+        await window.neosDuelAgent!.waitForDecision(a.requestId),
+        window.neosDuelAgent!.act(a),
         window.__sent.length,
       ],
       {
-        requestId: first.requestId,
-        revision: first.revision,
-        actionId: first.actions[0].id,
+        requestId: first!.requestId,
+        revision: first!.revision,
+        actionId: first!.actions[0].id,
       },
     ),
   ).toEqual([null, null, null, "rejected", 1]);
@@ -3010,31 +3051,46 @@ bridgeTest("live names, stats and Link cards", async (page) => {
           },
         }),
       );
-      const prompt = (type) => window.__command(type, MZONE);
+      const prompt = (type: Parameters<typeof window.__command>[0]) =>
+        window.__command(type, MZONE);
       await prompt(IdleType.ACTIVATE);
-      const api = window.neosDuelAgent;
+      const api = window.neosDuelAgent!;
       const original = api.observe();
-      const apply = (values) =>
+      const apply = (values: {
+        attack?: number;
+        defense?: number;
+        alias?: number;
+      }) =>
         update(window.__duel, {
           player: 0,
           zone: MZONE,
-          actions: [{ location: { sequence: 0 }, ...values }],
+          actions: [
+            new window.__protocol.StocGameMessage.MsgUpdateData.Action({
+              location: new window.__protocol.CardLocation({ sequence: 0 }),
+              ...values,
+            }),
+          ],
         });
       await apply({ attack: 2400, defense: 1900 });
       const changed = api.observe();
       await apply({ alias: 1000001 });
       const renamed = api.observe();
       await prompt(IdleType.SPSUMMON);
-      return [original, changed, renamed, api.observe().actions[0].description];
+      return [
+        original,
+        changed,
+        renamed,
+        api.observe()!.actions[0].description,
+      ];
     },
   );
-  expect(original.cards[1].attack).toBe(1000);
-  expect(original.cards[1]).not.toHaveProperty("defense");
-  expect(changed.cards[0]).toMatchObject({ attack: 2400, defense: 1900 });
-  expect(changed.revision).toBeGreaterThan(original.revision);
-  expect(renamed.cards[0].name).toBe("圣月之魔导士 恩底弥翁");
-  expect(renamed.actions[0].description).toContain(renamed.cards[0].name);
-  expect(renamed.revision).toBeGreaterThan(changed.revision);
+  expect(original!.cards[1].attack).toBe(1000);
+  expect(original!.cards[1]).not.toHaveProperty("defense");
+  expect(changed!.cards[0]).toMatchObject({ attack: 2400, defense: 1900 });
+  expect(changed!.revision).toBeGreaterThan(original!.revision);
+  expect(renamed!.cards[0].name).toBe("圣月之魔导士 恩底弥翁");
+  expect(renamed!.actions[0].description).toContain(renamed!.cards[0].name);
+  expect(renamed!.revision).toBeGreaterThan(changed!.revision);
   expect(special).toMatch(/^SP_SUMMON /);
 });
 
@@ -3047,7 +3103,7 @@ bridgeTest("shuffle retires identical cards", async (page) => {
     cardStore.inner = [1000001, 1000002, 1000001].map((code, i) =>
       window.__card(HAND, i, code),
     );
-    const read = () => window.neosDuelAgent.observe().cards;
+    const read = () => window.neosDuelAgent!.observe()!.cards;
     const before = read();
     await window.__game("shuffle_hand_extra", {
       player: 0,
@@ -3055,56 +3111,57 @@ bridgeTest("shuffle retires identical cards", async (page) => {
       cards: [1000002, 1000001, 1000001],
     });
     const after = read();
-    Object.assign(cardStore.inner[2].location, {
+    cardStore.inner[2].location = {
+      ...cardStore.inner[2].location,
       zone: MZONE,
       position: window.__protocol.CardPosition.FACEUP_ATTACK,
-    });
+    };
     return { before, after, moved: read() };
   });
   expect(after.map((card) => card.code)).toEqual([1000002, 1000001, 1000001]);
   const ids = before.map((card) => card.id);
   for (const card of after) expect(ids).not.toContain(card.id);
-  expect(moved.find((card) => card.zone === "MZONE").id).toBe(after[2].id);
+  expect(moved.find((card) => card.zone === "MZONE")!.id).toBe(after[2].id);
 });
 
 const submit = ({ requestId, revision, actions }: Decision) =>
-  window.neosDuelAgent.act({ requestId, revision, actionId: actions[0].id });
+  window.neosDuelAgent!.act({ requestId, revision, actionId: actions[0].id });
 
 bridgeTest("old waits cannot follow a new session", async (page) => {
   const first = await observe(page);
-  expect(await page.evaluate(submit, first)).toBe("submitted");
+  expect(await page.evaluate(submit, first!)).toBe("submitted");
   await page.keyboard.press("Escape");
   await stopped(page);
   await idle(page);
   const second = await observe(page);
-  expect(second.requestId).not.toBe(first.requestId);
-  const after = (id: number) => window.neosDuelAgent.waitForDecision(id);
-  expect(await page.evaluate(after, first.requestId)).toBeNull();
-  expect(await page.evaluate(submit, first)).toBe("rejected");
+  expect(second!.requestId).not.toBe(first!.requestId);
+  const after = (id: number) => window.neosDuelAgent!.waitForDecision(id);
+  expect(await page.evaluate(after, first!.requestId)).toBeNull();
+  expect(await page.evaluate(submit, first!)).toBe("rejected");
   expect(await page.evaluate(() => window.__sent.length)).toBe(1);
   await active(page);
   expect(await page.evaluate(submit, second)).toBe("submitted");
   await idle(page);
-  const next = await page.evaluate(after, second.requestId);
-  expect(next.requestId).not.toBe(second.requestId);
-  await page.evaluate(() => window.neosDuelAgent.stop());
+  const next = await page.evaluate(after, second!.requestId);
+  expect(next!.requestId).not.toBe(second!.requestId);
+  await page.evaluate(() => window.neosDuelAgent!.stop());
 });
 
 bridgeTest("exclusive access and stale prompts", async (page) => {
   const first = await page.evaluate(() =>
-    window.neosDuelAgent.waitForDecision(),
+    window.neosDuelAgent!.waitForDecision(),
   );
   await idle(page);
   const current = await observe(page);
-  expect(first.requestId).not.toBe(current.requestId);
-  expect(await page.evaluate(submit, first)).toBe("rejected");
+  expect(first!.requestId).not.toBe(current!.requestId);
+  expect(await page.evaluate(submit, first!)).toBe("rejected");
   expect(await observe(page)).toEqual(current);
-  await page.evaluate(() => window.neosDuelAgent.stop());
+  await page.evaluate(() => window.neosDuelAgent!.stop());
   await attach(page);
   expect(
     await page.evaluate(async () => [
-      window.neosDuelAgent.observe(),
-      await window.neosDuelAgent.waitForDecision(),
+      window.neosDuelAgent!.observe(),
+      await window.neosDuelAgent!.waitForDecision(),
       window.__sent.length,
     ]),
   ).toEqual([null, null, 0]);
@@ -3148,7 +3205,7 @@ bridgeTest("reject ineligible or busy players", async (page) => {
   expect(duplicate).toBe(false);
   await attach(page);
   expect(
-    await page.evaluate(() => window.neosDuelAgent.attach("play")),
+    await page.evaluate(() => window.neosDuelAgent!.attach("play")),
   ).toBeNull();
 });
 
@@ -3157,7 +3214,10 @@ bridgeTest("freeze identity before attachment", async (page) => {
     await page.evaluate(async (change) => {
       const { roomStore, matStore } = window.__stores;
       if (change === "player")
-        roomStore.players[0] = { ...roomStore.players[0], name: "replacement" };
+        roomStore.players[0] = {
+          ...roomStore.players[0]!,
+          name: "replacement",
+        };
       else {
         const store = change === "seat" ? roomStore : matStore;
         store.selfType = 2;
@@ -3174,12 +3234,12 @@ bridgeTest("freeze identity before attachment", async (page) => {
 
 bridgeTest("Stop and Escape cancel queued access", async (page) => {
   await page.evaluate(() => {
-    for (const name of ["neosAgent", "neosDuelAgent"]) {
-      const captured = window.neosDuelAgent;
-      window[name].stop();
+    for (const name of ["neosAgent", "neosDuelAgent"] as const) {
+      const captured = window.neosDuelAgent!;
+      window[name]!.stop();
       if (captured.attach("play")) throw Error("stale bridge");
     }
-    window.__oldBridge = window.neosDuelAgent;
+    window.__oldBridge = window.neosDuelAgent!;
   });
   await page.keyboard.press("Escape");
   expect(
@@ -3276,10 +3336,10 @@ bridgeTest("read once with no running clock", async (page) => {
   for (const limit of [0, 180]) {
     await setClock(page, limit);
     const result = await page.evaluate(async () => {
-      const api = window.neosDuelAgent.attach("observe");
+      const api = window.neosDuelAgent!.attach("observe")!;
       const decision = await api.waitForDecision();
       return [
-        decision.seconds,
+        decision!.seconds,
         api.observe(),
         await api.waitForDecision(),
         !!window.neosDuelAgent,
@@ -3313,7 +3373,14 @@ bridgeTest("dialog ownership and clock updates", async (page) => {
       "/src/service/duel/agent/bridge.ts"
     );
     const current = window.__duel;
-    beforeAgentMessage({ ...current }, "win", 0);
+    beforeAgentMessage(
+      Object.assign(
+        Object.create(Object.getPrototypeOf(current)) as typeof current,
+        current,
+      ),
+      "win",
+      0,
+    );
     current.context.roomStore.timeLimit = 120;
     const clock = current.context.matStore.timeLimits;
     clock.set(0, 30);
@@ -3355,7 +3422,7 @@ bridgeTest("roll back only the failed placement", async (page) => {
         container,
         placeStore.of(container.context, places[i])?.interactivity,
       );
-    const pick = (i) => [
+    const pick = (i: number) => [
       choose(i),
       window.__sent.length,
       placeStore.selectPlaceResponses.map((p) => p.sequence),
@@ -3403,32 +3470,39 @@ for (const player of [0, 1]) {
       );
       matStore.deckReserved = true;
       replayPresentation.seeking = true;
-      await draw(window.__duel, { player: controller, cards: [0] });
+      await draw(window.__duel, { count: 1, player: controller, cards: [0] });
       replayPresentation.seeking = false;
       await window.__idle(player);
-      const api = window.neosDuelAgent;
+      const api = window.neosDuelAgent!;
       const reveal = () =>
         confirm(window.__duel, {
+          player: 0,
           cards: [{ controller, location: HAND, sequence: 0, code: 1000001 }],
         });
       await reveal();
       const card = cardStore.inner[0];
       matStore.chainCards = [
-        { controller, cardUuid: card.uuid, solved: false },
+        { code: 0, controller, cardUuid: card.uuid, solved: false },
       ];
-      const clear = (clear) =>
+      const clear = (clear: boolean) =>
         update(window.__duel, {
           player: controller,
           zone: HAND,
-          actions: [{ clear, code: 0, location: { sequence: 0 } }],
+          actions: [
+            new window.__protocol.StocGameMessage.MsgUpdateData.Action({
+              clear,
+              code: 0,
+              location: new window.__protocol.CardLocation({ sequence: 0 }),
+            }),
+          ],
         });
       await clear(true);
       const shown = api.observe();
-      card.location.zone = DECK;
-      card.location.zone = HAND;
+      card.location = { ...card.location, zone: DECK };
+      card.location = { ...card.location, zone: HAND };
       const returned = api.observe();
       await clear(false);
-      if (api.observe().cards.length) throw Error("explicit hide ignored");
+      if (api.observe()!.cards.length) throw Error("explicit hide ignored");
       await reveal();
       await window.__game("shuffle_hand_extra", {
         player: controller,
@@ -3437,13 +3511,13 @@ for (const player of [0, 1]) {
       });
       return { shown, hidden: api.observe(), returned };
     }, player);
-    expect(shown.counts.opponent.hand).toBe(2);
-    expect(shown.cards).toHaveLength(1);
-    expect(shown.cards[0].code).toBe(1000001);
-    expect(shown.chains[0].cardId).toBe(shown.cards[0].id);
-    expect(returned.cards[0].id).not.toBe(shown.cards[0].id);
-    expect(hidden.cards).toEqual([]);
-    expect(JSON.stringify(buildAttachedRequest(hidden))).not.toMatch(
+    expect(shown!.counts.opponent.hand).toBe(2);
+    expect(shown!.cards).toHaveLength(1);
+    expect(shown!.cards[0].code).toBe(1000001);
+    expect(shown!.chains[0].cardId).toBe(shown!.cards[0].id);
+    expect(returned!.cards[0].id).not.toBe(shown!.cards[0].id);
+    expect(hidden!.cards).toEqual([]);
+    expect(JSON.stringify(buildAttachedRequest(hidden!))).not.toMatch(
       /98765432|1000001/,
     );
   });
@@ -3457,32 +3531,41 @@ for (const player of [0, 1]) {
         const card = window.__card(CardZone.MZONE, 2, code, player);
         card.uuid += i;
         if (i)
-          Object.assign(card.location, {
+          card.location = {
+            ...card.location,
             is_overlay: true,
             overlay_sequence: i - 1,
-          });
+          };
         return card;
       });
       await window.__idle(player);
-      const read = () => window.neosDuelAgent.observe();
+      const read = () => window.neosDuelAgent!.observe();
       const visible = read();
-      const host = cardStore.inner[0].location;
-      host.position = CardPosition.FACEDOWN_DEFENSE;
+      cardStore.inner[0].location = {
+        ...cardStore.inner[0].location,
+        position: CardPosition.FACEDOWN_DEFENSE,
+      };
       const hidden = read();
-      host.position = CardPosition.FACEUP_ATTACK;
+      cardStore.inner[0].location = {
+        ...cardStore.inner[0].location,
+        position: CardPosition.FACEUP_ATTACK,
+      };
       cardStore.inner.pop();
-      for (const card of cardStore.inner) card.location.controller = 1 - player;
+      for (const card of cardStore.inner)
+        card.location = { ...card.location, controller: 1 - player };
       return [visible, hidden, read()];
     }, player);
-    expect(buildAttachedRequest(visible).gameState.cards).toMatchObject([
-      { side: "self", code: 33, materialCount: 2 },
-      { side: "self", code: 55, sequence: 2, overlaySequence: 0 },
-    ]);
-    expect(hidden.cards).toHaveLength(1);
-    expect(hidden.cards[0].id).toBeUndefined();
-    expect(moved.cards[0].materialCount).toBe(1);
-    expect(moved.cards[1].side).toBe("opponent");
-    expect(moved.cards[1].id).not.toBe(visible.cards[1].id);
+    expect(buildAttachedRequest(visible!).gameState).toMatchObject({
+      cards: [
+        { side: "self", code: 33, materialCount: 2 },
+        { side: "self", code: 55, sequence: 2, overlaySequence: 0 },
+      ],
+    });
+    expect(hidden!.cards).toHaveLength(1);
+    expect(hidden!.cards[0].id).toBeUndefined();
+    expect(moved!.cards[0].materialCount).toBe(1);
+    expect(moved!.cards[1].side).toBe("opponent");
+    expect(moved!.cards[1].id).not.toBe(visible!.cards[1].id);
   });
 
   bridgeTest("grave restriction for seat " + player, async (page) => {
@@ -3492,7 +3575,7 @@ for (const player of [0, 1]) {
         const { default: event } = await import(
           "/src/service/duel/duelEvent.ts"
         );
-        const hint = (type) =>
+        const hint = (type: number) =>
           event(window.__duel, {
             kind: "player-hint",
             player,
@@ -3509,28 +3592,28 @@ for (const player of [0, 1]) {
         card.meta.text = { name: "secret name", desc: "secret text" };
         cardStore.inner = [card];
         matStore.chainCards = [
-          { controller: player, cardUuid: card.uuid, solved: false },
+          { code: 0, controller: player, cardUuid: card.uuid, solved: false },
         ];
         await window.__idle(player);
-        const api = window.neosDuelAgent;
+        const api = window.neosDuelAgent!;
         const visible = api.observe();
         await hint(6);
         const blocked = api.observe();
         await hint(7);
         const restored = api.observe();
-        const late = api.act({ ...visible, actionId: visible.actions[0].id });
+        const late = api.act({ ...visible!, actionId: visible!.actions[0].id });
         return { visible, blocked, restored, late };
       },
       player,
     );
-    expect(visible.cards[0].code).toBe(98765432);
-    expect(blocked.cards).toEqual([]);
-    expect(blocked.chains[0].cardId).toBeUndefined();
-    expect(JSON.stringify(buildAttachedRequest(blocked))).not.toMatch(
+    expect(visible!.cards[0].code).toBe(98765432);
+    expect(blocked!.cards).toEqual([]);
+    expect(blocked!.chains[0].cardId).toBeUndefined();
+    expect(JSON.stringify(buildAttachedRequest(blocked!))).not.toMatch(
       /98765432|secret/,
     );
-    expect(blocked.revision).toBeGreaterThan(visible.revision);
-    expect(restored.cards[0].id).not.toBe(visible.cards[0].id);
+    expect(blocked!.revision).toBeGreaterThan(visible!.revision);
+    expect(restored!.cards[0].id).not.toBe(visible!.cards[0].id);
     expect(late).toBe("rejected");
   });
 }
@@ -3542,7 +3625,10 @@ bridgeTest("redact all paths to the model", async (page) => {
     cardStore.inner = [SZONE, SZONE, HAND, DECK].map((zone, i) => {
       const card = window.__card(zone, 0, 98765432, i ? 1 : 0);
       card.uuid = "secret-" + i;
-      card.location.position = window.__protocol.CardPosition.FACEDOWN_DEFENSE;
+      card.location = {
+        ...card.location,
+        position: window.__protocol.CardPosition.FACEDOWN_DEFENSE,
+      };
       card.meta.text = { name: "secret name", desc: "secret text" };
       return card;
     });
@@ -3558,16 +3644,16 @@ bridgeTest("redact all paths to the model", async (page) => {
       { effect_description: 98765432, response: 123456789 },
       true,
     );
-    const api = window.neosDuelAgent.attach("play");
+    const api = window.neosDuelAgent!.attach("play")!;
     const state = api.observe();
     api.stop();
     return state;
   });
-  expect(state.counts.opponent).toMatchObject({ hand: 1, deck: 1 });
-  expect(state.cards).toHaveLength(2);
-  expect(state.actions[0].description).toBe("ACTIVATE set card self SZONE[0]");
+  expect(state!.counts.opponent).toMatchObject({ hand: 1, deck: 1 });
+  expect(state!.cards).toHaveLength(2);
+  expect(state!.actions[0].description).toBe("ACTIVATE set card self SZONE[0]");
   expect(
-    JSON.stringify([state, buildAttachedRequest(state), state.actions]),
+    JSON.stringify([state, buildAttachedRequest(state!), state!.actions]),
   ).not.toMatch(/secret|98765432|123456789|response|uuid|local|http/i);
 });
 
@@ -3575,12 +3661,12 @@ bridgeTest("redact all paths to the model", async (page) => {
 async function fullGame(page: Page) {
   await page.evaluate(async () => {
     const { onDuelAction } = await import("/src/stores/duelAction.ts");
-    const events = [];
+    const events: import("../../src/stores/duelAction").DuelAction[] = [];
     onDuelAction((event) => events.push(event));
-    const api = window.neosDuelAgent;
-    const initial = api.observe();
+    const api = window.neosDuelAgent!;
+    const initial = api.observe()!;
     const issued = new Set([initial.requestId]);
-    const log = [];
+    const log: Window["__play"]["log"] = [];
     const next = async () => {
       const decision = await api.waitForDecision();
       if (
@@ -3592,11 +3678,16 @@ async function fullGame(page: Page) {
       issued.add(decision.requestId);
       return decision;
     };
-    const ask = async (kind, data) => {
+    const ask: Window["__play"]["ask"] = async (kind, data) => {
       void window.__game(kind, { player: 0, ...data });
       return next();
     };
-    const act = (decision, prefix, sends = 1, model?: string) => {
+    const act: Window["__play"]["act"] = (
+      decision,
+      prefix,
+      sends = 1,
+      model,
+    ) => {
       const { requestId, revision, actions } = decision;
       const action = actions.find((a) => a.description.startsWith(prefix));
       if (!action) throw Error(prefix + " missing: " + JSON.stringify(actions));
@@ -3647,7 +3738,12 @@ bridgeTest(
       const target = window.__card(MZONE, 1, code, 1);
       const trap = window.__card(SZONE, 0, code);
       cardStore.inner = [attacker, target, trap];
-      const card = (c, response) => ({ location: c.location, code, response });
+      const card = (c: CardType, response: number) => ({
+        location: c.location,
+        code,
+        response,
+        forced: false,
+      });
       const battle = {
         enable_m2: true,
         enable_ep: true,
@@ -3681,7 +3777,7 @@ bridgeTest(
       const chain = { player: 0, special_count: 0, chains: [card(trap, 5)] };
       void window.__game("select_chain", chain);
       const optional = await next;
-      act(optional, "PASS chain");
+      act(optional!, "PASS chain");
       chain.chains[0].forced = true;
       const forced = await ask("select_chain", chain);
       act(forced, "CHAIN");
@@ -3693,12 +3789,12 @@ bridgeTest(
       const waiting = api.waitForDecision();
       void window.__game("win", { win_player: 0, reason: 1 });
       return {
-        actor: optional.actor,
+        actor: optional!.actor,
         forced: forced.actions.length,
         attack: step.actions[0].description,
         log,
         end: await waiting,
-        result: window.neosAgent.status().result,
+        result: window.neosAgent!.status().result,
       };
     });
     expect(result).toMatchObject({
@@ -3747,7 +3843,7 @@ bridgeTest(
       act(await next(), "PICK #2", 0);
       act(await next(), "PICK #3", 0);
       act(await next(), "SUBMIT");
-      const picked = window.__sent.at(-1).slice(3);
+      const picked = window.__sent.at(-1)!.slice(3);
       const tribute = await ask("select_tribute", {
         min: 2,
         max: 1,
@@ -3846,7 +3942,7 @@ bridgeTest(
       act(await next(), "ORDER #1", 0);
       act(await next(), "ORDER #2", 0);
       act(await next(), "SUBMIT sort");
-      const ranks = window.__sent.at(-1).slice(3);
+      const ranks = window.__sent.at(-1)!.slice(3);
       act(await ask("sort_card", { options }), "KEEP");
       const counter = await ask("select_counter", {
         counter_type: 1,
@@ -3858,7 +3954,7 @@ bridgeTest(
       act(await next(), "TAKE", 0);
       act(await next(), "TAKE", 0);
       act(await next(), "SUBMIT counters");
-      const counters = window.__sent.at(-1).slice(3);
+      const counters = window.__sent.at(-1)!.slice(3);
       for (const announce_type of [AnnounceType.RACE, AnnounceType.Attribute]) {
         act(
           await ask("announce", {
@@ -3885,9 +3981,9 @@ bridgeTest(
       });
       const missing = api.declarations(declare.requestId, "no such card");
       const valid = api.declarations(declare.requestId, code);
-      if (api.observe().revision !== valid.revision)
+      if (api.observe()!.revision !== valid!.revision)
         throw Error("Unexpected revision change");
-      act(valid, "DECLARE 1000001");
+      act(valid!, "DECLARE 1000001");
       return { ranks, counters, missing, count: window.__sent.length, log };
     });
     expect(result).toMatchObject({
@@ -3981,7 +4077,7 @@ bridgeTest(
     expect(next.question).toContain("7");
     await expect(yes).toBeHidden();
     expect(
-      await page.evaluate(() => window.__play.api.observe().question),
+      await page.evaluate(() => window.__play.api.observe()!.question),
     ).toBe(next.question);
     expect(
       await page.evaluate((decision) => {
@@ -4008,7 +4104,10 @@ bridgeTest(
       const other = window.__card(MZONE, 2, 1000001);
       const hidden = window.__card(SZONE, 2, 98765432, 1);
       hidden.uuid = "private-target";
-      hidden.location.position = CardPosition.FACEDOWN_DEFENSE;
+      hidden.location = {
+        ...hidden.location,
+        position: CardPosition.FACEDOWN_DEFENSE,
+      };
       cardStore.inner = [defender, other, attacker, hidden];
       await window.__game("new_turn", { player: 1 });
       await window.__game("attack", {
@@ -4037,7 +4136,10 @@ bridgeTest(
           },
         ],
       });
-      cardStore.inner[3].location.zone = DECK;
+      cardStore.inner[3].location = {
+        ...cardStore.inner[3].location,
+        zone: DECK,
+      };
       await window.__game("attack", {
         attacker_location: attacker.location,
         direct_attack: true,
@@ -4045,21 +4147,21 @@ bridgeTest(
       return [before, api.observe()];
     });
     const [before, after] = state;
-    const monster = (i) =>
-      before.cards.find((c) => c.side === "self" && c.sequence === i).id;
-    expect(before.attackDeclaration).toMatchObject({
+    const monster = (i: number) =>
+      before!.cards.find((c) => c.side === "self" && c.sequence === i)!.id;
+    expect(before!.attackDeclaration).toMatchObject({
       attacker: { side: "opponent", zone: "MZONE", sequence: 0 },
       directAttack: false,
       target: { side: "self", sequence: 1, id: monster(1) },
     });
-    expect(before.chains[0].targets).toEqual([
+    expect(before!.chains[0].targets).toEqual([
       { side: "self", zone: "MZONE", sequence: 2, id: monster(2) },
       { side: "opponent", zone: "SZONE", sequence: 2 },
     ]);
-    expect(after.attackDeclaration.directAttack).toBe(true);
-    expect(after.attackDeclaration.target).toBeUndefined();
-    expect(after.chains[0].targets).toHaveLength(1);
-    expect(JSON.stringify([state, buildAttachedRequest(before)])).not.toMatch(
+    expect(after!.attackDeclaration!.directAttack).toBe(true);
+    expect(after!.attackDeclaration!.target).toBeUndefined();
+    expect(after!.chains[0].targets).toHaveLength(1);
+    expect(JSON.stringify([state, buildAttachedRequest(before!)])).not.toMatch(
       /private-target|98765432|Uuid/,
     );
   },
@@ -4085,15 +4187,16 @@ for (const [packet, practice, phase] of [
       const { initSocket } = await import("/src/middleware/socket.ts");
       const { initUIContainer } = await import("/src/container/compat.ts");
       const Socket = window.WebSocket;
-      window.WebSocket = class {
-        readyState = Socket.OPEN;
-        send(data) {
+      const FakeSocket = class {
+        readyState: number = Socket.OPEN;
+        send(data: Uint8Array) {
           window.__sent.push([...data]);
         }
         close() {
           this.readyState = Socket.CLOSED;
         }
       };
+      window.WebSocket = FakeSocket as unknown as typeof Socket;
       try {
         initUIContainer(
           initSocket({
@@ -4106,7 +4209,6 @@ for (const [packet, practice, phase] of [
               pendingChats: new Set(),
               turns: [],
               background: false,
-              interrupted: false,
             },
           }),
           practice ? "practice" : "custom",
@@ -4125,14 +4227,16 @@ for (const [packet, practice, phase] of [
         "/src/api/ocgcore/ocgAdapter/protoDecl.ts"
       );
       void pollSocketLooper(window.__duel);
-      const receive = (proto, ...data) =>
-        window.__duel.conn.ws.onmessage({
-          data: new YgoProPacket(
-            data.length + 1,
-            proto,
-            Uint8Array.from(data),
-          ).serialize().buffer,
-        });
+      const receive = (proto: number, ...data: number[]) =>
+        window.__duel.conn.ws.onmessage!(
+          new MessageEvent("message", {
+            data: new YgoProPacket(
+              data.length + 1,
+              proto,
+              Uint8Array.from(data),
+            ).serialize().buffer,
+          }),
+        );
       window.__finish = (packet) =>
         packet === "MSG_WIN"
           ? receive(STOC_GAME_MSG, MSG_WIN, 1, 1)
@@ -4144,7 +4248,7 @@ for (const [packet, practice, phase] of [
       const result = await page.evaluate(async (packet) => {
         await window.__idle();
         const { matStore } = window.__stores;
-        const id = matStore.phase.command.id;
+        const id = matStore.phase.command!.id;
         const clear = matStore.clearPhaseCommands;
         matStore.clearPhaseCommands = () => {
           throw new Error("interrupted result cleanup");
@@ -4165,18 +4269,18 @@ for (const [packet, practice, phase] of [
       const sent = await page.evaluate((packet) => {
         const button = document.querySelector('[data-testid="duel-yesno-yes"]');
         window.__finish(packet);
-        button.click();
+        (button as HTMLElement).click();
         return window.__sent;
       }, packet);
       expect(sent).toEqual([]);
     } else {
       const result = await page.evaluate(async (packet) => {
-        const handle = window.neosDuelAgent.attach("play");
-        const { requestId, revision, actions } = handle.observe();
+        const handle = window.neosDuelAgent!.attach("play")!;
+        const { requestId, revision, actions } = handle.observe()!;
         const waiting = handle.waitForDecision(requestId);
         window.__finish(packet);
         return {
-          status: window.neosAgent.status(),
+          status: window.neosAgent!.status(),
           receipt: handle.act({ requestId, revision, actionId: actions[0].id }),
           sent: window.__sent.length,
           next: await waiting,
@@ -4214,8 +4318,8 @@ bridgeTest(
           1000001,
         );
         cardStore.inner = [card];
-        const initial = api.observe();
-        if (initial.prompt === "idle") act(initial, "PHASE end");
+        const initial = api.observe()!;
+        if (initial.prompt === "idle") act(initial!, "PHASE end");
         const waiting = api.waitForDecision();
         const options = [
           { code: card.code, location: card.location, response: 0 },
@@ -4240,7 +4344,7 @@ bridgeTest(
       const current = await observe(page);
       expect(current).toEqual(prompt);
       await page.evaluate(
-        ({ prompt, prefix }) => window.__play.act(prompt, prefix),
+        ({ prompt, prefix }) => window.__play.act(prompt!, prefix),
         { prompt, prefix },
       );
       await expect(page.getByTestId("duel-select-card-submit")).toBeHidden();
@@ -4253,11 +4357,11 @@ bridgeTest(
   async (page) => {
     const receipts = await page.evaluate(async () => {
       const { onDuelAction } = await import("/src/stores/duelAction.ts");
-      const events = [];
+      const events: import("../../src/stores/duelAction").DuelAction[] = [];
       window.__actions = events;
       window.__unsubscribe = onDuelAction((event) => events.push(event));
-      const api = window.neosDuelAgent;
-      const { requestId, revision, actions } = api.observe();
+      const api = window.neosDuelAgent!;
+      const { requestId, revision, actions } = api.observe()!;
       const answer = {
         requestId,
         revision,
@@ -4286,7 +4390,7 @@ bridgeTest(
       });
       window.__unsubscribe();
       await window.__idle();
-      const { id } = window.__stores.matStore.phase.command;
+      const { id } = window.__stores.matStore.phase.command!;
       window.__stores.matStore.activeActions.submitPhase(id, "end");
       return { events: window.__actions, packets: window.__sent };
     });
@@ -4328,7 +4432,7 @@ bridgeTest(
     await offerCardPair(page);
     await page.evaluate(async () => {
       const { onDuelAction } = await import("/src/stores/duelAction.ts");
-      const events = [];
+      const events: import("../../src/stores/duelAction").DuelAction[] = [];
       window.__actions = events;
       onDuelAction((event) => events.push(event));
       const { act, next } = window.__play;
@@ -4356,19 +4460,19 @@ bridgeTest(
   async (page) => {
     const result = await page.evaluate(async () => {
       const { onDuelAction } = await import("/src/stores/duelAction.ts");
-      const events = [];
+      const events: import("../../src/stores/duelAction").DuelAction[] = [];
       onDuelAction((event) => events.push(event));
-      const api = window.neosDuelAgent.attach("play");
-      const waiting = api.waitForDecision(api.observe().requestId);
+      const api = window.neosDuelAgent!.attach("play")!;
+      const waiting = api.waitForDecision(api.observe()!.requestId);
       void window.__game("select_yes_no", {
         player: 0,
         effect_description: 1211,
       });
-      const { requestId, revision, actions } = await waiting;
+      const { requestId, revision, actions } = (await waiting)!;
       const answer = {
         requestId,
         revision,
-        actionId: actions.find((a) => a.description === "YES").id,
+        actionId: actions.find((a) => a.description === "YES")!.id,
       };
       const { matStore } = window.__stores;
       const clear = matStore.clearPhaseCommands;
@@ -4408,7 +4512,7 @@ for (const kind of ["card", "chain", "toggle"]) {
         const { api, ask } = window.__play;
         const { cardStore } = window.__stores;
         const { HAND, MZONE } = window.__protocol.CardZone;
-        const events = [];
+        const events: import("../../src/stores/duelAction").DuelAction[] = [];
         window.__actions = events;
         onDuelAction((event) => events.push(event));
         cardStore.inner = [0, 1].map((i) =>
@@ -4445,7 +4549,7 @@ for (const kind of ["card", "chain", "toggle"]) {
           revision,
           actionId: actions.find((action) =>
             action.description.startsWith(prefix),
-          ).id,
+          )!.id,
         };
         const original = duelSelection.state.request;
         // The browser detects lost connectivity before the offline event reaches the store.
@@ -4525,11 +4629,11 @@ for (const kind of ["sort", "option"]) {
       await expect(items).toHaveCount(3);
       await page.evaluate(
         (prefix) => {
-          const api = window.neosDuelAgent;
-          const { requestId, revision, actions } = api.observe();
+          const api = window.neosDuelAgent!;
+          const { requestId, revision, actions } = api.observe()!;
           const actionId = actions.find((a) =>
             a.description.startsWith(prefix),
-          ).id;
+          )!.id;
           if (api.act({ requestId, revision, actionId }) !== "submitted")
             throw Error("Edit rejected");
           api.stop();
@@ -4558,19 +4662,19 @@ for (const kind of ["sort", "option"]) {
       ).toEqual(["false", "false", "false"]);
       await items.nth(1).click();
       const picked = await page.evaluate((sort) => {
-        const api = window.neosDuelAgent;
+        const api = window.neosDuelAgent!;
         const first = api.observe();
         for (const prefix of sort
           ? ["ORDER #3", "ORDER #1", "SUBMIT"]
           : ["OPTION #3", "SUBMIT"]) {
-          const { requestId, revision, actions } = api.observe();
+          const { requestId, revision, actions } = api.observe()!;
           const actionId = actions.find((a) =>
             a.description.startsWith(prefix),
-          ).id;
+          )!.id;
           if (api.act({ requestId, revision, actionId }) !== "submitted")
             throw Error("Missing edit");
         }
-        return first.question;
+        return first!.question;
       }, sort);
       expect(picked).toContain("Picked: #2");
       expect(await packets()).toEqual(
@@ -4640,16 +4744,16 @@ bridgeTest(
       const step = async (prefix: string, input: () => Promise<void>) => {
         const before = await observe(page);
         expect(
-          before.actions.some((a) => a.description.startsWith(prefix)),
+          before!.actions.some((a) => a.description.startsWith(prefix)),
         ).toBe(true);
         if (initiator === "human") await input();
         else {
-          const { requestId, revision, actions } = before;
+          const { requestId, revision, actions } = before!;
           const actionId = actions.find((a) =>
             a.description.startsWith(prefix),
           )!.id;
           expect(
-            await page.evaluate((answer) => window.neosDuelAgent.act(answer), {
+            await page.evaluate((answer) => window.neosDuelAgent!.act(answer), {
               requestId,
               revision,
               actionId,
@@ -4657,12 +4761,15 @@ bridgeTest(
           ).toBe("submitted");
         }
         return [
-          before.prompt,
-          before.question,
-          before.actions.map((a) => a.description),
+          before!.prompt,
+          before!.question,
+          before!.actions.map((a) => a.description),
         ];
       };
-      const ask = async (kind: string, testId: string) => {
+      const ask = async (
+        kind: Parameters<Window["__ask"]>[0],
+        testId: string,
+      ) => {
         await page.evaluate((kind) => window.__ask(kind), kind);
         await expect(page.getByTestId(testId).first()).toBeVisible();
       };
@@ -4730,14 +4837,14 @@ bridgeTest(
     const result = await page.evaluate(async () => {
       const { onDuelAction } = await import("/src/stores/duelAction.ts");
       const { choosePlace } = await import("/src/service/duel/choosePlace.ts");
-      const events = [];
+      const events: import("../../src/stores/duelAction").DuelAction[] = [];
       onDuelAction((event) => events.push(event));
-      const api = window.neosDuelAgent;
+      const api = window.neosDuelAgent!;
       api.observe();
       const places = await window.__place("MZONE", 2);
       const { context } = window.__duel;
-      const initial = api.observe();
-      const old = context.placeStore.of(context, places[0]).interactivity;
+      const initial = api.observe()!;
+      const old = context.placeStore.of(context, places[0])!.interactivity;
       await window.__place("MZONE", 2);
       const fresh = api.observe();
       const stale = [
@@ -4748,7 +4855,7 @@ bridgeTest(
           actionId: initial.actions[0].id,
         }),
       ];
-      const wait = api.waitForDecision(fresh.requestId);
+      const wait = api.waitForDecision(fresh!.requestId);
       const first = window.__game("select_yes_no", {
         player: 0,
         effect_description: 1211,
@@ -4757,16 +4864,16 @@ bridgeTest(
       await window.__idle();
       await first;
       const late = api.act({
-        requestId: question.requestId,
-        revision: question.revision,
-        actionId: question.actions[0].id,
+        requestId: question!.requestId,
+        revision: question!.revision,
+        actionId: question!.actions[0].id,
       });
       return {
         stale,
         late,
         events,
         sent: window.__sent,
-        next: api.observe().prompt,
+        next: api.observe()!.prompt,
       };
     });
     expect(result).toEqual({
@@ -4787,7 +4894,7 @@ bridgeTest(
     const result = await page.evaluate(async () => {
       const { matStore, replayStore } = window.__stores;
       const { onDuelAction } = await import("/src/stores/duelAction.ts");
-      const events = [];
+      const events: import("../../src/stores/duelAction").DuelAction[] = [];
       onDuelAction((event) => events.push(event));
       for (const replay of [false, true]) {
         matStore.selfType = replay ? 1 : 100;
@@ -4880,7 +4987,7 @@ bridgeTest(
       const first = positionState.request;
       window.__replacePosition = () => {
         void open();
-        return first.submit(FACEUP_ATTACK);
+        return first!.submit(FACEUP_ATTACK);
       };
     });
     const button = page.getByTestId("duel-position-option").nth(1);
@@ -4978,8 +5085,8 @@ bridgeTest(
         void displayYesNoModal("replacement");
         throw new Error("interrupted cleanup");
       };
-      const sent = first.submit(true);
-      return [sent, await original, first.submit(true), window.__sent];
+      const sent = first!.submit(true);
+      return [sent, await original, first!.submit(true), window.__sent];
     });
     expect(result).toEqual([true, true, false, [[5, 0, 1, 1, 0, 0, 0]]]);
     await page.getByTestId("duel-yesno-no").click();
@@ -5057,7 +5164,7 @@ bridgeTest(
           effect_description: 1211,
         });
         await original;
-        return first.submit(true);
+        return first!.submit(true);
       } finally {
         matStore.clearPhaseCommands = clear;
       }
@@ -5128,7 +5235,7 @@ bridgeTest(
         location,
         max: 1,
       }));
-      const open = (size) =>
+      const open = (size: number) =>
         displayCheckCounterModal({
           min: 1,
           counterType: 1,
@@ -5147,14 +5254,14 @@ bridgeTest(
       .first()
       .evaluate((old) => {
         const state = window.__replaceCounter();
-        old.click();
+        (old as HTMLElement).click();
         return state.focused;
       });
     expect(focused).toBe(-1);
     await expect(bar.getByRole("button")).toHaveCount(1);
     await page.evaluate(async () => {
       const { counterState } = await import("/src/service/duel/counters.ts");
-      counterState.payment.set(0, 1);
+      counterState.payment!.set(0, 1);
     });
     await bar.getByRole("button").click();
     expect(await page.evaluate(() => window.__sent.length)).toBe(1);
@@ -5181,11 +5288,11 @@ bridgeTest(
       ["GPT", "GPT"],
       [undefined, "Robot"],
     ] as const) {
-      const { requestId, revision, actions } = await observe(page);
+      const { requestId, revision, actions } = (await observe(page))!;
       const answer = { requestId, revision, actionId: actions[0].id };
       expect(
         await page.evaluate(
-          (input) => window.neosDuelAgent.act(input),
+          (input) => window.neosDuelAgent!.act(input),
           model ? { ...answer, model } : answer,
         ),
       ).toBe("submitted");
@@ -5226,9 +5333,9 @@ for (const failure of ["error", "stall"]) {
         await route.abort();
       });
       try {
-        const { requestId, revision, actions } = await observe(page);
+        const { requestId, revision, actions } = (await observe(page))!;
         const result = await page.evaluate(
-          (input) => window.neosDuelAgent.act(input),
+          (input) => window.neosDuelAgent!.act(input),
           { requestId, revision, actionId: actions[0].id, model: "GPT" },
         );
         expect(result).toBe("submitted");
@@ -5288,9 +5395,9 @@ bridgeTest(
       await expect(pet).toHaveText("Claude");
       await expect(pet.locator("svg")).toBeVisible();
       const result = await page.evaluate(() => {
-        window.neosDuelAgent.stop();
-        const api = window.neosDuelAgent;
-        const { requestId, revision, actions } = api.observe();
+        window.neosDuelAgent!.stop();
+        const api = window.neosDuelAgent!;
+        const { requestId, revision, actions } = api.observe()!;
         return api.act({
           requestId,
           revision,
@@ -5321,7 +5428,9 @@ bridgeTest(
       window.__beats = [];
       // Record each actual gesture, including two identical consecutive edits.
       document.addEventListener("animationstart", (event) => {
-        const pet = event.target.closest('[data-testid="agent-mascot"]');
+        const pet = (event.target as Element | null)?.closest<HTMLElement>(
+          '[data-testid="agent-mascot"]',
+        );
         if (pet && /pick|press/.test(event.animationName))
           window.__beats.push([pet.dataset.stage, pet.dataset.model]);
       });
@@ -5355,12 +5464,12 @@ bridgeTest(
       .click();
     await expect(detail).toBeVisible();
     await expect(pet).toHaveCount(0);
-    const { requestId, revision, actions } = await observe(page);
+    const { requestId, revision, actions } = (await observe(page))!;
     const actionId = actions.find((a) =>
       a.description.startsWith("PICK #2"),
-    ).id;
+    )!.id;
     expect(
-      await page.evaluate((input) => window.neosDuelAgent.act(input), {
+      await page.evaluate((input) => window.neosDuelAgent!.act(input), {
         requestId,
         revision,
         actionId,
@@ -5370,7 +5479,7 @@ bridgeTest(
     await expect(pet).toBeVisible();
     const bounds = await detail.evaluate(
       (node) =>
-        node.closest(".neos-drawer-content").getBoundingClientRect().bottom,
+        node.closest(".neos-drawer-content")!.getBoundingClientRect().bottom,
     );
     expect(bounds).toBeLessThan((await pet.boundingBox())!.y);
 
@@ -5417,9 +5526,9 @@ bridgeTest(
     );
     await expect(stack).toBeVisible();
     await expect(count).toHaveText("1");
-    const { requestId, revision, actions } = await observe(page);
+    const { requestId, revision, actions } = (await observe(page))!;
     expect(
-      await page.evaluate((input) => window.neosDuelAgent.act(input), {
+      await page.evaluate((input) => window.neosDuelAgent!.act(input), {
         requestId,
         revision,
         actionId: actions[0].id,

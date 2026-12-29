@@ -25,8 +25,11 @@ export const DeckResults: React.FC = memo(() => {
   const { message } = useFeedback();
   const { t: i18n } = useTranslation("DeckResults");
   useEffect(() => {
-    mdproDeckStore.setAccount(user);
-    if (!mdproDeckStore.state.loaded) void mdproDeckStore.load();
+    const loading = mdproDeckStore.setAccount(user);
+    (
+      loading ??
+      (!mdproDeckStore.state.loaded ? mdproDeckStore.load() : undefined)
+    )?.catch((error: unknown) => console.warn("Unable to load decks", error));
   }, [user]);
   useEffect(() => {
     if (snap.error) message.error(snap.error);
@@ -91,7 +94,9 @@ const MdproDeckBlock: React.FC<{
     }
     deleting.current = true;
     try {
-      mdproDeckStore.setAccount(owner);
+      mdproDeckStore.setAccount(owner)?.catch((error: unknown) => {
+        console.warn("Unable to refresh decks", error);
+      });
       const result = await mdproDeckStore.delete(deck.deckId);
       message[result.ok ? "success" : "error"](result.message);
       if (!result.ok) throw new Error(result.message);
@@ -108,7 +113,7 @@ const MdproDeckBlock: React.FC<{
       danger: true,
       onClick: () => {
         const ownerId = accountStore.user?.id;
-        modal.confirm({
+        void modal.confirm({
           title: t("DeckSelect:DeleteCloud"),
           content: (
             <>
@@ -147,7 +152,7 @@ const MdproDeckBlock: React.FC<{
                   discard,
                 );
                 if (result === "confirm")
-                  modal.confirm({
+                  void modal.confirm({
                     title: t("UnsavedDeck"),
                     content: t("OpenDiscardsEdits"),
                     okText: t("DiscardAndOpen"),

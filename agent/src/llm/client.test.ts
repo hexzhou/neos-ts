@@ -8,13 +8,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createLlmClient, validateLlmRuntimeConfig } from "./client.ts";
-
 import type {
   AgentConfig,
   AgentPrivateAction,
   LlmDecisionRequest,
 } from "../types.ts";
+import { createLlmClient, validateLlmRuntimeConfig } from "./client.ts";
 
 test("codex provider posts the semantic decision request to the configured harness", async () => {
   const originalFetch = globalThis.fetch;

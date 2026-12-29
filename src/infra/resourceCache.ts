@@ -108,6 +108,7 @@ async function checkUnchanged(
   } catch {
     // 不支持 HEAD 或校验超时时退回 GET，外部取消由调用方处理。
   }
+  return undefined;
 }
 
 function samePersistedRecord(

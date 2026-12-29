@@ -115,9 +115,9 @@ export function FieldRelationsProvider({ children }: { children: ReactNode }) {
   const { inner } = useSnapshot(cardStore);
   const { chainCards } = useSnapshot(matStore);
 
+  const input = [inner as readonly CardType[], chainCards] as const;
   const { relations, relatedCardUuids } = useMemo(() => {
-    // eslint-disable-next-line valtio/state-snapshot-rule -- 渲染派生值必须使用同一版本的快照。
-    const computed = fieldRelations(inner as readonly CardType[], chainCards);
+    const computed = fieldRelations(...input);
     if (computed.length === 0) {
       return {
         relations: EMPTY_RELATIONS,

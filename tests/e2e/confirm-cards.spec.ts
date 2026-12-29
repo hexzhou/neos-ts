@@ -1,9 +1,10 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import initSqlJs from "sql.js";
 
 import { kashtiraReveals } from "../helpers/kashtira";
 import { expectCardFace } from "./helpers/card-geometry";
 import { prepareMainPhase } from "./helpers/duel-agent";
+import { test } from "./offline";
 
 let database: Buffer;
 test.beforeAll(async () => {
@@ -30,7 +31,11 @@ test.beforeAll(async () => {
 
 type Renderer = "dom" | "webgl";
 
-async function setup(page: Page, source = "custom", renderer?: Renderer) {
+async function setup(
+  page: Page,
+  source: import("../../src/container/sessionSource").SessionSource = "custom",
+  renderer?: Renderer,
+) {
   await page.route("**/ygopro-super-pre/data/version.txt", (route) =>
     route.fulfill({ body: "1792173550" }),
   );
@@ -53,6 +58,9 @@ async function setup(page: Page, source = "custom", renderer?: Renderer) {
   await expect(page.getByTestId("match-deck-select")).toBeVisible();
   await page.evaluate(
     async ({ source, renderer }) => {
+      const { makeTestTransport } = await import(
+        "/tests/e2e/helpers/transport.ts"
+      );
       const { initializeApp } = await import("/src/ui/Layout/utils.ts");
       await initializeApp();
       const { initUIContainer, getUIContainer } = await import(
@@ -66,7 +74,7 @@ async function setup(page: Page, source = "custom", renderer?: Renderer) {
       window.__sent = [];
       window.__closed = false;
       initUIContainer(
-        {
+        makeTestTransport({
           isClosed: () => window.__closed,
           close: () => {
             window.__closed = true;
@@ -75,7 +83,7 @@ async function setup(page: Page, source = "custom", renderer?: Renderer) {
             readyState: WebSocket.OPEN,
             send: (data: Uint8Array) => window.__sent.push([...data]),
           },
-        },
+        }),
         source,
       );
       matStore.selfType = ygopro.StocTypeChange.SelfType.PLAYER1;
@@ -264,7 +272,12 @@ async function startKashtira(
       const { cardStore } = await import("/src/stores/index.ts");
       const { ygopro } = await import("/src/api/index.ts");
       cardStore.inner = Array.from({ length: count }, (_, i) =>
-        window.__makeCard(`opponent-${i}`, i, 1, ygopro.CardZone[zone]),
+        window.__makeCard(
+          `opponent-${i}`,
+          i,
+          1,
+          ygopro.CardZone[zone as keyof typeof ygopro.CardZone],
+        ),
       );
     },
     { zone, count: codes.length },
@@ -456,7 +469,7 @@ for (const enabled of [true, false]) {
       await page.evaluate(async () => {
         const { historyStore } = await import("/src/stores/index.ts");
         return historyStore.historys.map(
-          (entry) => entry.currentLocation.sequence,
+          (entry) => entry.currentLocation!.sequence,
         );
       }),
     ).toEqual([3, 2, 1, 0]);
@@ -476,11 +489,19 @@ async function prepareStack(
       const { cardStore } = await import("/src/stores/index.ts");
       const { ygopro } = await import("/src/api/index.ts");
       cardStore.inner = Array.from({ length: count }, (_, i) => {
-        const c = window.__makeCard(`stack-${i}`, i, 1, ygopro.CardZone[zone]);
-        c.location.position =
-          zone === "GRAVE"
-            ? ygopro.CardPosition.FACEUP_ATTACK
-            : ygopro.CardPosition.FACEDOWN;
+        const c = window.__makeCard(
+          `stack-${i}`,
+          i,
+          1,
+          ygopro.CardZone[zone as keyof typeof ygopro.CardZone],
+        );
+        c.location = {
+          ...c.location,
+          position:
+            zone === "GRAVE"
+              ? ygopro.CardPosition.FACEUP_ATTACK
+              : ygopro.CardPosition.FACEDOWN,
+        };
         return c;
       });
       window.__startStack = () => {
@@ -496,7 +517,11 @@ async function prepareStack(
           view.setUint32(offset, 1000001 + i, true);
           // Wire locations are flags, not client zone indexes.
           message.set(
-            [1, 1 << ygopro.CardZone[zone], count - i - 1],
+            [
+              1,
+              1 << ygopro.CardZone[zone as keyof typeof ygopro.CardZone],
+              count - i - 1,
+            ],
             offset + 4,
           );
         }
@@ -787,9 +812,12 @@ test("confirming a set monster preserves its position while showing its face", a
       "/src/ui/Duel/PlayMat/Card/index.tsx"
     );
     const target = cardStore.inner.find((card) => card.uuid === "hand-0");
-    target.location.zone = ygopro.CardZone.MZONE;
-    target.location.position = ygopro.CardPosition.FACEDOWN_DEFENSE;
-    await callCardMove(target.uuid);
+    target!.location = { ...target!.location, zone: ygopro.CardZone.MZONE };
+    target!.location = {
+      ...target!.location,
+      position: ygopro.CardPosition.FACEDOWN_DEFENSE,
+    };
+    await callCardMove(target!.uuid);
   });
   const target = card(page, "hand-0");
   const initial = await target.getAttribute("style");
@@ -948,9 +976,9 @@ test("a local confirmation allows Agent acknowledgement without a network respon
     window.__actions = [];
     onDuelAction((event) => window.__actions.push(event));
     await window.__place("SZONE", 1);
-    const api = window.neosDuelAgent.attach("play");
+    const api = window.neosDuelAgent!.attach("play")!;
     window.__api = api;
-    const { requestId, revision, actions } = api.observe();
+    const { requestId, revision, actions } = api.observe()!;
     return api.act({ requestId, revision, actionId: actions[0].id });
   });
   expect(submission).toEqual("submitted");
@@ -960,11 +988,11 @@ test("a local confirmation allows Agent acknowledgement without a network respon
   expect(await done(page)).toBe(false);
   expect(
     await page.evaluate(() => {
-      const s = window.__api.observe();
+      const s = window.__api!.observe();
       return [
-        s.prompt,
-        s.actions[0].description,
-        window.__api.act({ ...s, actionId: s.actions[0].id }),
+        s!.prompt,
+        s!.actions[0].description,
+        window.__api!.act({ ...s!, actionId: s!.actions[0].id }),
       ];
     }),
   ).toEqual(["confirm", "CONFIRM", "submitted"]);

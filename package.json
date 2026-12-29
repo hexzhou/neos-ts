@@ -53,7 +53,7 @@
   },
   "scripts": {
     "dev": "vite",
-    "build": "vite build && cp -r neos-assets dist/ && rm -f dist/neos-assets/sql-wasm.wasm",
+    "build": "BROWSERSLIST_IGNORE_OLD_DATA=1 vite build && cp -r neos-assets dist/ && rm -f dist/neos-assets/sql-wasm.wasm",
     "build:prod": "npm run build",
     "fields:init": "git submodule update --init -- neos-filed",
     "fields:update": "git submodule update --init --remote -- neos-filed",
@@ -72,16 +72,20 @@
     "test:agent": "npm run test:agent:unit && npm run test:agent:blackbox",
     "test:agent:unit": "node --test \"agent/src/**/*.test.ts\"",
     "test:agent:blackbox": "node --test \"agent/blackbox/**/*.test.ts\"",
-    "test:unit": "node --test tests/unit/*.test.ts",
+    "test:unit": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --no-experimental-webstorage --test \"tests/unit/**/*.test.ts\" \"tests/unit/**/*.test.mjs\"",
     "test:e2e": "PLAYWRIGHT_SKIP_WEB_SERVER=false playwright test",
     "test:e2e:headed": "PLAYWRIGHT_SKIP_WEB_SERVER=false playwright test --headed",
     "test:e2e:live": "PLAYWRIGHT_SKIP_WEB_SERVER=false PLAYWRIGHT_LIVE=1 sh -c 'case \"$1\" in \"\"|--*) set -- tests/e2e/live \"$@\";; esac; playwright test \"$@\"' --",
     "test:e2e:live:headed": "PLAYWRIGHT_SKIP_WEB_SERVER=false PLAYWRIGHT_LIVE=1 sh -c 'case \"$1\" in \"\"|--*) set -- tests/e2e/live \"$@\";; esac; playwright test \"$@\" --headed' --",
-    "lint": "eslint --ext .ts --ext .tsx src",
-    "fmt": "npm run typecheck && eslint --ext .ts --ext .tsx src --fix",
+    "lint": "eslint --rulesdir scripts/eslint-rules --max-warnings=0 --ext .ts,.tsx src agent worker tests scripts vite.config.ts playwright.config.ts",
+    "fmt": "npm run typecheck && npm run lint -- --fix",
     "replay:compare": "node scripts/yrp-comparison/run.mjs",
-    "test:replay-comparison": "node --test tests/fixtures/yrp-comparison/compare.test.mjs",
-    "replay:scripts": "node scripts/prepare-replay-scripts.mjs"
+    "test:replay-comparison": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test tests/fixtures/yrp-comparison/compare.test.mjs",
+    "replay:scripts": "node scripts/prepare-replay-scripts.mjs",
+    "check:invariants": "node scripts/check-invariants.mjs",
+    "check:build": "node scripts/verify-build-artifacts.mjs",
+    "check": "npm run typecheck && npm run lint && npm run check:invariants",
+    "check:ci": "npm run check && npm run typecheck:tsc && npm run test:unit && npm run test:agent"
   },
   "eslintConfig": {
     "extends": [

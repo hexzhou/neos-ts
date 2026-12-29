@@ -64,7 +64,7 @@ test.describe("live select_card link summon interaction", () => {
       duelCard(page, {
         code: LINK_SPIDER,
         zone: "MZONE",
-        controller,
+        controller: controller!,
         sequence: linkSequence,
       }),
     ).toBeVisible({ timeout: 60000 });

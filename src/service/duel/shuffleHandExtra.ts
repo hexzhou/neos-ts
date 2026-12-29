@@ -45,7 +45,7 @@ export default async (
   const unregister = registerDuelDialogReset(() => abort.abort(), true);
   try {
     await Promise.all(
-      targetCards.map((card, index) => {
+      targetCards.map(async (card, index) => {
         const code = codes[index];
         if (code === undefined) {
           console.warn(

@@ -1,5 +1,7 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 import initSqlJs from "sql.js";
+
+import { test } from "./offline";
 
 const firstCode = 1000001;
 const lastCode = firstCode + 195;
@@ -61,9 +63,7 @@ test("search images load near the viewport without changing card geometry or mou
   });
   await page.goto("/build");
   const searchImages = page.locator('img[loading="lazy"]');
-  await expect
-    .poll(() => searchImages.count())
-    .toBeGreaterThan(0);
+  await expect.poll(() => searchImages.count()).toBeGreaterThan(0);
   // 视口虚拟网格下首屏仅挂载可见及缓冲行，远少于整页 196 张。
   expect(await searchImages.count()).toBeLessThan(100);
   const first = searchImages.first();
@@ -119,6 +119,8 @@ test("search images load near the viewport without changing card geometry or mou
   await expect
     .poll(() => last.evaluate((node: HTMLImageElement) => node.naturalWidth))
     .toBeGreaterThan(0);
-  console.log(`Image requests before scrolling: ${before}; virtualized page size: 196`);
+  console.log(
+    `Image requests before scrolling: ${before}; virtualized page size: 196`,
+  );
   await page.screenshot({ path: info.outputPath("card-images.png") });
 });

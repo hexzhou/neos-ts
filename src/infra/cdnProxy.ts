@@ -60,6 +60,7 @@ export function resolveCdnProxyUrl(
       prefix +
       resource.path.slice("/cdn".length)
     );
+  return undefined;
 }
 
 function isProxyResponse(response: Response) {

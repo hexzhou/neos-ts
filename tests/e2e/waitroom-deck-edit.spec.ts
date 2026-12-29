@@ -1,6 +1,7 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 import { mockLobbyResources } from "./helpers/lobbyResources";
+import { test } from "./offline";
 
 type Packet = number[];
 
@@ -13,20 +14,26 @@ async function setup(page: Page) {
   await page.goto("/match");
   await expect(page.getByTestId("match-deck-select")).toBeVisible();
   await page.evaluate(async () => {
+    const { makeTestTransport } = await import(
+      "/tests/e2e/helpers/transport.ts"
+    );
     await (await import("/src/ui/Layout/utils.ts")).initializeApp();
     const stores = await import("/src/stores/index.ts");
     const { initUIContainer } = await import("/src/container/compat.ts");
     const { ygopro } = await import("/src/api/index.ts");
     window.__packets = [];
     window.__closed = false;
-    initUIContainer({
-      isClosed: () => window.__closed,
-      close: () => {},
-      ws: {
-        readyState: WebSocket.OPEN,
-        send: (data: Uint8Array) => window.__packets.push([...data]),
-      },
-    });
+    initUIContainer(
+      makeTestTransport({
+        isClosed: () => window.__closed,
+        close: () => {},
+        ws: {
+          readyState: WebSocket.OPEN,
+          send: (data: Uint8Array) => window.__packets.push([...data]),
+        },
+      }),
+      "custom",
+    );
     await stores.deckStore.reset();
     await stores.deckStore.add({
       deckName: "Deck A",

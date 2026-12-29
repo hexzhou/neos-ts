@@ -1,7 +1,8 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import initSqlJs from "sql.js";
 
 import { readYdkDeck } from "./helpers/live";
+import { test } from "./offline";
 
 type Zone = "main" | "extra" | "side";
 const initialDeck = {
@@ -70,18 +71,24 @@ test.beforeEach(async ({ page, hasTouch }) => {
   await page.goto("/match");
   await expect(page.getByTestId("match-deck-select")).toBeVisible();
   await page.evaluate(async (deck) => {
+    const { makeTestTransport } = await import(
+      "/tests/e2e/helpers/transport.ts"
+    );
     await (await import("/src/ui/Layout/utils.ts")).initializeApp();
     const { initUIContainer } = await import("/src/container/compat.ts");
     const { sideStore, SideStage } = await import("/src/stores/index.ts");
     window.__sent = [];
-    initUIContainer({
-      isClosed: () => false,
-      close: () => {},
-      ws: {
-        readyState: WebSocket.OPEN,
-        send: (data: Uint8Array) => window.__sent.push([...data]),
-      },
-    });
+    initUIContainer(
+      makeTestTransport({
+        isClosed: () => false,
+        close: () => {},
+        ws: {
+          readyState: WebSocket.OPEN,
+          send: (data: Uint8Array) => window.__sent.push([...data]),
+        },
+      }),
+      "custom",
+    );
     sideStore.setSideDeck(deck);
     sideStore.stage = SideStage.SIDE_CHANGING;
     history.pushState({}, "", "/side");

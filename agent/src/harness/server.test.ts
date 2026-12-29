@@ -7,13 +7,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { handleHarnessDecisionRequest } from "./server.ts";
-
 import type {
   AgentConfig,
   CodexHarnessDecisionRequest,
   LlmDecisionRequest,
 } from "../types.ts";
+import { handleHarnessDecisionRequest } from "./server.ts";
 
 test("handleHarnessDecisionRequest returns a wrapped decision", async () => {
   const payload = harnessPayload();

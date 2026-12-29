@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+
 import JSZip from "jszip";
 import { ZipScriptReader } from "koishipro-core.js";
+
 import { packageScripts } from "../../scripts/mycard-replay-scripts.mjs";
 
 async function archive(root: string, files: Record<string, string>) {

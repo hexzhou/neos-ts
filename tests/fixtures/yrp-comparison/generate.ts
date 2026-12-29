@@ -3,14 +3,16 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+
 import JSZip from "jszip";
 import initSqlJs from "sql.js";
+
 import { requiresCoreResponse } from "../../../src/api/ocgcore/coreMessages.ts";
+import { replayFixture } from "../../helpers/codecFixtures.ts";
 import {
   finishedReplayFixture,
   localReplayResources,
 } from "../../helpers/localReplayResources.ts";
-import { replayFixture } from "../../helpers/codecFixtures.ts";
 const require = createRequire(import.meta.url);
 const { YGOProYrp } = require("ygopro-yrp-encode");
 const {

@@ -242,7 +242,9 @@ test("selection initiator belongs to the individual input, including chain cance
   });
   selection.reset();
   await stale;
-  selection.open(request({ max: 1 }), () => false);
+  const retry = selection.open(request({ max: 1 }), () => false);
   assert.equal(selection.quickSubmit(0, "agent"), false);
+  selection.reset();
+  await retry;
   assert.deepEqual(inputs, ["chain edit human", "chain submit agent"]);
 });

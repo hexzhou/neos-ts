@@ -108,7 +108,7 @@ for (const standalone of [false, true]) {
     async function reconnect() {
       if (standalone) {
         await page.evaluate(() => {
-          delete document.hidden;
+          Reflect.deleteProperty(document, "hidden");
           document.dispatchEvent(new Event("visibilitychange"));
           window.dispatchEvent(
             new PageTransitionEvent("pageshow", { persisted: true }),

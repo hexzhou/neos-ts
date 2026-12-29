@@ -114,7 +114,7 @@ test("sort completion, option masks and reset follow the current ordered edits",
   assert.equal(first.toggle(2, "agent"), true);
   assert.equal(first.toggle(3), false);
   assert.equal(first.submit(), false);
-  assert.deepEqual(sent, []);
+  assert.equal(sent.length, 0);
   assert.equal(first.fill(), true);
   const second = sort();
   assert.equal(first.keep(), false);
@@ -217,7 +217,7 @@ test("a failed selection keeps the original edits and a reentrant send only clos
       if (!online || !response) return false;
       sent.push(response);
       assert.equal(selection.submit(), false);
-      selection.open(request);
+      void selection.open(request);
       return true;
     },
     { preselect: true },
@@ -250,7 +250,7 @@ test("mandatory sums, tributes, chain targets and pass have the same responses o
       tributeValue?: number;
     }>(notifyDuelAction);
     const open = (overrides: Partial<Parameters<typeof selection.open>[0]>) => {
-      selection.open(
+      void selection.open(
         {
           min: 1,
           max: 1,
@@ -375,7 +375,7 @@ test("position, yes/no and purely local confirmations validate and resolve even 
       return true;
     },
   };
-  const position = openAnswers(
+  const position = openAnswers<number>(
     new DuelChoice<number>(() => {
       throw Error("exit animation");
     }),
@@ -390,7 +390,7 @@ test("position, yes/no and purely local confirmations validate and resolve even 
   assert.equal(warnings.mock.callCount(), 1);
   const choice = new DuelChoice<boolean>(() => {});
   assert.equal(
-    openAnswers(choice, "yesNo", [true, false], adapter).submit(false),
+    openAnswers<boolean>(choice, "yesNo", [true, false], adapter).submit(false),
     true,
   );
   const local = openAnswers(choice, "confirm", [true], {
@@ -424,7 +424,7 @@ test("throwing completions release only their original card wait", async (t) => 
   };
   for (const replace of [false, true]) {
     const pending = selection.open(request, () => {
-      if (replace) selection.open(request);
+      if (replace) void selection.open(request);
       throw new Error("interrupted completion");
     });
     assert.throws(() => selection.quickSubmit(0), /interrupted completion/);

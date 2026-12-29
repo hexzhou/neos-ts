@@ -1,13 +1,15 @@
-import { expect, test } from "@playwright/test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+
+import { expect } from "@playwright/test";
 import { build, preview, type PreviewServer } from "vite";
 
 import {
   finishedReplayFixture,
   localReplayResources,
 } from "../helpers/localReplayResources";
+import { test } from "./offline";
 
 const previews: PreviewServer[] = [];
 let buildDirectory: string | undefined;
@@ -101,7 +103,9 @@ for (const cdn of [false, true]) {
         .locator(".neos-message-error")
         .waitFor({ state: "visible", timeout: 30_000 })
         .then(async () => {
-          throw new Error(await page.locator(".neos-message-error").innerText());
+          throw new Error(
+            await page.locator(".neos-message-error").innerText(),
+          );
         }),
     ]);
     await expect(page.getByTestId("replay-toggle")).toBeVisible();

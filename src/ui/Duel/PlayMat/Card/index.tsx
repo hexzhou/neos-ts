@@ -139,7 +139,9 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
       } finally {
         setInitialMoving(false);
       }
-    }, false);
+    }, false).catch((error: unknown) => {
+      console.warn("Unable to place card", error);
+    });
   }, []);
 
   const [classFocus, setClassFocus] = useState(false);
@@ -196,7 +198,8 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
         }
       }
     });
-    animationQueue.current = animation;
+    // The caller needs the failure, but the next animation still has to run.
+    animationQueue.current = animation.catch(() => undefined);
     return animation;
   };
 

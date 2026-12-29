@@ -6,8 +6,8 @@ Neos is a browser-based YGOPro client built with React, TypeScript, and Vite. Li
 
 | Area | Entry points and responsibilities |
 | --- | --- |
-| Application and routes | [NeosRouter](src/ui/NeosRouter.tsx) defines the lobby, deck editor, waiting room, duel, and side-deck routes. [initializeApp](src/ui/Layout/utils.ts) shares an in-flight initialization promise and retries resources that failed to load. |
-| Room and connection | [connectSrvpro](src/ui/Match/util.ts) owns the session lifecycle. Opening the WebSocket starts the handshake. The [join handler](src/service/room/joinGame.ts) sets `roomStore.joined` after the server confirms the room and any training rules. The [waiting room](src/ui/WaitRoom/index.tsx) sends the deck and ready message. |
+| Application and routes | [NeosRouter](src/ui/NeosRouter.tsx) defines the lobby, deck editor, waiting room, duel, and side-deck routes. [initializeApp](src/service/initializeApp.ts) shares an in-flight initialization promise and retries resources that failed to load. |
+| Room and connection | [connectSrvpro](src/service/room/session.ts) owns the session lifecycle. Opening the WebSocket starts the handshake. The [join handler](src/service/room/joinGame.ts) sets `roomStore.joined` after the server confirms the room and any training rules. The [waiting room](src/ui/WaitRoom/index.tsx) sends the deck and ready message. |
 | Duel protocol and state | [onSocketMessage](src/service/onSocketMessage.ts) splits frames into packets and processes them in order per connection container. The [adapter](src/api/ocgcore/ocgAdapter/adapter.ts) and [game decoder](src/api/ocgcore/ocgAdapter/decodeGame.ts) produce typed messages. The [duel dispatcher](src/service/duel/gameMsg.ts) calls handlers that update Valtio stores or prompt the player. |
 | Replays | The [socket middleware](src/middleware/socket.ts) records incoming packets before animations or prompts can delay processing. [Replay import](src/service/replayImport.ts) reconstructs YRP files with the local engine or reads YRP3D records. [LocalReplayStream](src/infra/localReplayStream.ts) feeds the shared dispatcher, and [ReplayPlayback](src/stores/replayPlayback.ts) coordinates stepping, seeking, and render confirmation. |
 | Cards and decks | [CardSources](src/api/ocgcore/cardSources.ts) reads the release and prerelease SQLite databases. The [editor draft](src/stores/deckDraftStore.ts) holds unsaved edits. [Local decks](src/stores/deckStore.ts) persist in IndexedDB. [Personal cloud decks](src/stores/personalCloudDeckStore.ts) use the MDPro API and an account-specific cache. |
@@ -31,7 +31,7 @@ npm run dev
 - When adding a configuration field, update both `neos.config.json` and `neos.config.prod.json`. The [environment selector](src/config/env.ts) checks that their shapes match.
 - Define room, duel and response messages in `src/api/ocgcore/protocol.ts`. Update their wire conversions in `ocgAdapter` and verify both the live and replay paths.
 
-Choose checks that exercise the changed behavior. The [GitHub Actions workflow](.github/workflows/ci.yml) runs the type check, lint, and production build. Run relevant unit or browser scenarios locally.
+Choose checks that exercise the changed behavior. The [GitHub Actions workflow](.github/workflows/ci.yml) uses Node.js 24. Run `npm run check` for TSRS 7.1.0, type-aware ESLint and repository invariants, or `npm run check:ci` to also run TypeScript 5.9, unit tests and Duel Agent tests. The production job also checks the Chrome replay comparison and the Vite output. See [CI checks](docs/github-actions.md) and the [regression sample map](docs/ci-regressions.md).
 
 | Change | Verification |
 | --- | --- |
@@ -49,7 +49,7 @@ Choose checks that exercise the changed behavior. The [GitHub Actions workflow](
 - Use strict TypeScript. Use `interface` for object shapes and `type` for unions. Use the `@/` alias for cross-directory imports within the app. In modules run directly by Node, follow the existing relative imports with explicit `.ts` extensions. See [tsconfig.json](tsconfig.json).
 - Follow the repository's Prettier defaults and ESLint import and export ordering. Use strict equality and prefix intentionally unused parameters with `_`. See the [ESLint rules](.eslintrc.json) and [Prettier configuration](.prettierrc.json).
 - In React components, read reactive state with `useSnapshot` and apply changes through the store's methods or writable proxy. Keep wire-format conversion in the protocol adapter so components can work with typed game data.
-- Keep formatting changes scoped to the files being edited. `npm run lint` checks `src`, while `npm run fmt` type-checks and applies ESLint fixes across `src`.
+- Keep formatting changes scoped to the files being edited. `npm run lint` checks the app, Agent, worker, tests and TypeScript tooling with zero warnings. `npm run fmt` first type-checks, then applies ESLint fixes over the same files.
 
 ## Pull requests
 
