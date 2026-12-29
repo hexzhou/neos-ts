@@ -158,12 +158,13 @@ export const MatchModal: React.FC<Props> = ({
     : normalizeWebSocketAddress(genServerAddress(serverId));
   const composeRoom = (options: RoomCodeOptions, name: string) =>
     buildRoomCode(options, name, fallbackName, forbidden.items.length, classic);
-  const roomCodeBuild = composeRoom(advanced, roomName);
   const roomCodeIssues: RoomCodeIssue[] = [];
-  if (roomCodeSupported) {
+  if (roomCodeSupported && (open || isAiMode)) {
     if (advancedApplied)
       roomCodeIssues.push(
-        ...roomCodeBuild.issues.filter((issue) => issue.field !== "password"),
+        ...composeRoom(advanced, roomName).issues.filter(
+          (issue) => issue.field !== "password",
+        ),
       );
     if (passwd.length > ROOM_CODE_MAX_LENGTH)
       roomCodeIssues.push({
@@ -315,158 +316,164 @@ export const MatchModal: React.FC<Props> = ({
       confirmLoading={confirmLoading}
       centered
     >
-      <div className={styles["inputs-container"]}>
-        <div className={styles.field}>
-          <label htmlFor="match-server">{i18n("Server")}</label>
-          <Select
-            id="match-server"
-            popupClassName={classic ? classicStyles.menu : undefined}
-            data-testid="match-modal-server"
-            aria-label={i18n("Server")}
-            disabled={confirmLoading}
-            value={serverId}
-            options={[
-              {
-                value: KOISHI_INDEX,
-                label: i18n("KoishiServer"),
-              },
-              {
-                value: PRERELEASE_INDEX,
-                label: i18n("UltraPreemptiveServer"),
-              },
-              ...classicServers.flatMap((name) => {
-                const value = serverConfig.findIndex(
-                  (server) => server.name === name,
-                );
-                return value === -1 ? [] : [{ value, label: i18n(name) }];
-              }),
-              {
-                value: CUSTOM_SERVER,
-                label: i18n("CustomServer"),
-              },
-            ]}
-            onChange={handleServerChange}
-          />
-        </div>
-        <div className={styles["server-address"]}>
-          <label htmlFor="match-server-address">{i18n("ServerAddress")}</label>
-          <Input
-            id="match-server-address"
-            data-testid="match-modal-server-address"
-            value={serverAddress}
-            readOnly={!isCustomServer}
-            disabled={confirmLoading}
-            placeholder={i18n("ServerAddressPlaceholder")}
-            autoCapitalize="none"
-            autoCorrect="off"
-            spellCheck={false}
-            status={addressError ? "error" : undefined}
-            aria-invalid={!!addressError}
-            aria-describedby={
-              addressError
-                ? "match-server-address-error"
-                : isCustomServer
-                ? "match-server-address-hint"
-                : undefined
-            }
-            onChange={(event) => {
-              update({ customAddress: event.target.value });
-              setAddressError("");
-            }}
-          />
-          {addressError ? (
-            <div
-              id="match-server-address-error"
-              className={styles["address-error"]}
-              role="alert"
-            >
-              {addressError}
-            </div>
-          ) : isCustomServer ? (
-            <div
-              id="match-server-address-hint"
-              className={styles["address-hint"]}
-            >
-              {i18n(temporary ? "TemporaryServerHint" : "CustomServerHint")}
-            </div>
-          ) : null}
-        </div>
-        <div className={styles.field}>
-          <label htmlFor="match-player">{i18n("PlayerNickname")}</label>
-          <Input
-            id="match-player"
-            data-testid="match-modal-player"
-            type="text"
-            placeholder={i18n("PlayerNickname")}
-            value={player}
-            onChange={handlePlayerChange}
-            required
-          />
-        </div>
-        <div className={styles.field}>
-          <label htmlFor="match-password">{i18n("RoomPasswordOptional")}</label>
-          <Input
-            id="match-password"
-            data-testid="match-modal-password"
-            type="text"
-            autoCorrect="off"
-            placeholder={i18n("RoomPasswordOptional")}
-            value={passwd}
-            aria-invalid={
-              (roomCodeSupported && passwd.length > ROOM_CODE_MAX_LENGTH) ||
-              undefined
-            }
-            aria-describedby={
-              roomCodeSupported && passwd.length > ROOM_CODE_MAX_LENGTH
-                ? "match-password-length-error"
-                : undefined
-            }
-            onChange={handlePasswdChange}
-          />
-          {roomCodeSupported &&
-            passwd.length > ROOM_CODE_MAX_LENGTH &&
-            !advancedOpen && (
+      {open && (
+        <div className={styles["inputs-container"]}>
+          <div className={styles.field}>
+            <label htmlFor="match-server">{i18n("Server")}</label>
+            <Select
+              id="match-server"
+              popupClassName={classic ? classicStyles.menu : undefined}
+              data-testid="match-modal-server"
+              aria-label={i18n("Server")}
+              disabled={confirmLoading}
+              value={serverId}
+              options={[
+                {
+                  value: KOISHI_INDEX,
+                  label: i18n("KoishiServer"),
+                },
+                {
+                  value: PRERELEASE_INDEX,
+                  label: i18n("UltraPreemptiveServer"),
+                },
+                ...classicServers.flatMap((name) => {
+                  const value = serverConfig.findIndex(
+                    (server) => server.name === name,
+                  );
+                  return value === -1 ? [] : [{ value, label: i18n(name) }];
+                }),
+                {
+                  value: CUSTOM_SERVER,
+                  label: i18n("CustomServer"),
+                },
+              ]}
+              onChange={handleServerChange}
+            />
+          </div>
+          <div className={styles["server-address"]}>
+            <label htmlFor="match-server-address">
+              {i18n("ServerAddress")}
+            </label>
+            <Input
+              id="match-server-address"
+              data-testid="match-modal-server-address"
+              value={serverAddress}
+              readOnly={!isCustomServer}
+              disabled={confirmLoading}
+              placeholder={i18n("ServerAddressPlaceholder")}
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              status={addressError ? "error" : undefined}
+              aria-invalid={!!addressError}
+              aria-describedby={
+                addressError
+                  ? "match-server-address-error"
+                  : isCustomServer
+                  ? "match-server-address-hint"
+                  : undefined
+              }
+              onChange={(event) => {
+                update({ customAddress: event.target.value });
+                setAddressError("");
+              }}
+            />
+            {addressError ? (
               <div
-                id="match-password-length-error"
+                id="match-server-address-error"
                 className={styles["address-error"]}
                 role="alert"
               >
-                {i18n("PasswordTooLong", {
-                  length: passwd.length,
-                  max: ROOM_CODE_MAX_LENGTH,
-                })}
+                {addressError}
               </div>
-            )}
-        </div>
-        {roomCodeSupported && (
-          <div className={styles.advanced}>
-            <Button
-              type="text"
-              className={styles.advancedToggle}
-              data-testid="match-advanced-toggle"
-              aria-expanded={advancedOpen}
-              aria-controls="match-advanced-panel"
-              icon={
-                <DownOutlined rotate={advancedOpen ? 180 : 0} aria-hidden />
-              }
-              onClick={toggleAdvanced}
-            >
-              {i18n("AdvancedOptions")}
-            </Button>
-            {advancedOpen && (
-              <AdvancedRoomOptions
-                classic={classic}
-                value={advanced}
-                roomName={roomName}
-                password={passwd}
-                issues={roomCodeIssues}
-                onChange={(next) => applyRoomCode(next)}
-                onRoomNameChange={changeRoomName}
-              />
-            )}
+            ) : isCustomServer ? (
+              <div
+                id="match-server-address-hint"
+                className={styles["address-hint"]}
+              >
+                {i18n(temporary ? "TemporaryServerHint" : "CustomServerHint")}
+              </div>
+            ) : null}
           </div>
-        )}
-      </div>
+          <div className={styles.field}>
+            <label htmlFor="match-player">{i18n("PlayerNickname")}</label>
+            <Input
+              id="match-player"
+              data-testid="match-modal-player"
+              type="text"
+              placeholder={i18n("PlayerNickname")}
+              value={player}
+              onChange={handlePlayerChange}
+              required
+            />
+          </div>
+          <div className={styles.field}>
+            <label htmlFor="match-password">
+              {i18n("RoomPasswordOptional")}
+            </label>
+            <Input
+              id="match-password"
+              data-testid="match-modal-password"
+              type="text"
+              autoCorrect="off"
+              placeholder={i18n("RoomPasswordOptional")}
+              value={passwd}
+              aria-invalid={
+                (roomCodeSupported && passwd.length > ROOM_CODE_MAX_LENGTH) ||
+                undefined
+              }
+              aria-describedby={
+                roomCodeSupported && passwd.length > ROOM_CODE_MAX_LENGTH
+                  ? "match-password-length-error"
+                  : undefined
+              }
+              onChange={handlePasswdChange}
+            />
+            {roomCodeSupported &&
+              passwd.length > ROOM_CODE_MAX_LENGTH &&
+              !advancedOpen && (
+                <div
+                  id="match-password-length-error"
+                  className={styles["address-error"]}
+                  role="alert"
+                >
+                  {i18n("PasswordTooLong", {
+                    length: passwd.length,
+                    max: ROOM_CODE_MAX_LENGTH,
+                  })}
+                </div>
+              )}
+          </div>
+          {roomCodeSupported && (
+            <div className={styles.advanced}>
+              <Button
+                type="text"
+                className={styles.advancedToggle}
+                data-testid="match-advanced-toggle"
+                aria-expanded={advancedOpen}
+                aria-controls="match-advanced-panel"
+                icon={
+                  <DownOutlined rotate={advancedOpen ? 180 : 0} aria-hidden />
+                }
+                onClick={toggleAdvanced}
+              >
+                {i18n("AdvancedOptions")}
+              </Button>
+              {advancedOpen && (
+                <AdvancedRoomOptions
+                  classic={classic}
+                  value={advanced}
+                  roomName={roomName}
+                  password={passwd}
+                  issues={roomCodeIssues}
+                  onChange={(next) => applyRoomCode(next)}
+                  onRoomNameChange={changeRoomName}
+                />
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </LobbyDialog>
   );
 };

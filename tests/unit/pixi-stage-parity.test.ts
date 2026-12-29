@@ -406,7 +406,11 @@ function testCard(zone: number, sequence = 0, code = 1): CardType {
   };
 }
 const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
-function setup(cards: CardType[], placeImmediately = true) {
+function setup(
+  cards: CardType[],
+  placeImmediately = true,
+  isRestoringReplay?: () => boolean,
+) {
   const clock = { now: 0, rebuilding: false };
   const animation = { enabled: true, speed: 0.7 };
   const isMe = (controller: number) => controller === 0;
@@ -525,7 +529,7 @@ function setup(cards: CardType[], placeImmediately = true) {
     document,
     TestImage,
   );
-  const animator = new mod.exports.PixiDuelAnimator();
+  const animator = new mod.exports.PixiDuelAnimator(isRestoringReplay);
   animator.attach();
   animator.syncCardStore(cards, { placeImmediately, deckReserved: false });
   const pool = new mod.exports.PixiCardTexturePool();
@@ -604,6 +608,46 @@ function anchorFor(
   animator.registerDomAnchor(card.uuid, anchor);
   return anchor.dataset;
 }
+
+it("回放定位的移动在目标帧统一落位，重复同步不再写入样式", async () => {
+  const card = testCard(MZONE);
+  let restoring = false;
+  const { animator, bus } = setup([card], true, () => restoring);
+  let writes = 0;
+  let transform = "";
+  const anchor = {
+    style: {
+      get transform() {
+        return transform;
+      },
+      set transform(value: string) {
+        transform = value;
+        writes++;
+      },
+      setProperty() {
+        writes++;
+      },
+    },
+    dataset: {},
+  } as unknown as HTMLElement;
+  animator.registerDomAnchor(card.uuid, anchor);
+  const before = transform;
+  writes = 0;
+
+  restoring = true;
+  card.location.sequence = 2;
+  await bus.callCardMove(card.uuid, { immediate: true });
+  assert.equal(transform, before);
+  assert.equal(writes, 0);
+
+  restoring = false;
+  animator.snapAllToResting();
+  assert.notEqual(transform, before);
+  assert.ok(writes > 0);
+  writes = 0;
+  animator.snapAllToResting();
+  assert.equal(writes, 0);
+});
 
 it("手牌洗切从悬停位置收拢，偏轴换面时锚点和可见纹理同时转背", async () => {
   const cards = Array.from({ length: 6 }, (_, i) => testCard(HAND, i));

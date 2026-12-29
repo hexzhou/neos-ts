@@ -3,6 +3,7 @@
   --lobby-rail: clamp(62px, 4.7vw, 84px);
 }
 .lobbyNav {
+  contain: layout style;
   --open-width: max(244px, calc(var(--lobby-rail) * 3));
   position: absolute;
   inset: 0 auto 0 0;
@@ -236,6 +237,14 @@
 }
 .main {
   flex: 1;
+  contain: style;
+
+  // 大厅路由沿用应用根的尺寸。对局中的固定定位控件仍以视口为准。
+  &[data-lobby-content] {
+    position: absolute;
+    inset: 0;
+    contain: layout style;
+  }
 }
 .lobbyBackdrop {
   position: absolute;

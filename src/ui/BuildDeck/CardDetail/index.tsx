@@ -1,5 +1,5 @@
 import classNames from "classnames";
-import { useMemo, useSyncExternalStore } from "react";
+import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 
 import { type CardMeta, fetchCard, fetchStrings, Region } from "@/api";
@@ -28,7 +28,7 @@ const subscribe = (listener: () => void) => {
 };
 const isCompactScreen = () => compactScreen.matches;
 
-export const CardDetail: React.FC<{
+interface CardDetailProps {
   code: number;
   override?: CardMeta;
   hideArtwork?: boolean;
@@ -37,7 +37,35 @@ export const CardDetail: React.FC<{
   onClose?: () => void;
   portraitAction?: React.ReactNode;
   renderFooter?: (card: CardMeta) => React.ReactNode;
-}> = ({
+}
+
+export const CardDetail: React.FC<CardDetailProps> = (props) => {
+  const { code, open, onClose, portraitAction } = props;
+  const compact = useSyncExternalStore(subscribe, isCompactScreen) && !!onClose;
+  const styles = onClose ? editorStyles : matchStyles;
+  const hasOpened = useRef(open);
+  useLayoutEffect(() => {
+    if (open) hasOpened.current = true;
+  }, [open]);
+
+  return (
+    <div
+      className={classNames(styles.detail, {
+        [styles.open]: open,
+        [editorStyles.compact]: compact,
+        [editorStyles.inline]: compact && !!portraitAction,
+      })}
+      data-testid="deck-card-detail"
+      data-card-code={code}
+    >
+      {(compact ? open : open || hasOpened.current) && (
+        <CardDetailContent {...props} compact={compact} />
+      )}
+    </div>
+  );
+};
+
+const CardDetailContent = ({
   code,
   override,
   hideArtwork,
@@ -46,8 +74,8 @@ export const CardDetail: React.FC<{
   onClose,
   portraitAction,
   renderFooter,
-}) => {
-  const compact = useSyncExternalStore(subscribe, isCompactScreen) && !!onClose;
+  compact,
+}: CardDetailProps & { compact: boolean }) => {
   const styles = onClose ? editorStyles : matchStyles;
   const { t: i18n } = useTranslation("CardDetails");
   const card = useMemo(() => override ?? fetchCard(code), [override, code]);
@@ -189,46 +217,32 @@ export const CardDetail: React.FC<{
     />
   );
 
-  return (
-    <div
-      className={classNames(styles.detail, {
-        [styles.open]: open,
-        [editorStyles.compact]: compact,
-        [editorStyles.inline]: compact && !!portraitAction,
-      })}
-      data-testid="deck-card-detail"
-      data-card-code={code}
-    >
-      {compact ? (
-        open && (
-          <PortraitDetail
-            key={code}
-            inline={!!portraitAction}
-            footer={card?.id === code && renderFooter?.(card)}
-            artwork={artwork}
-            title={title}
-            actions={
-              <>
-                {portraitAction}
-                {closeButton}
-              </>
-            }
-            fields={items}
-            effects={effects}
-            onClose={onClose}
-          />
-        )
-      ) : (
-        <div className={styles.container}>
+  return compact && onClose ? (
+    <PortraitDetail
+      key={code}
+      inline={!!portraitAction}
+      footer={card?.id === code && renderFooter?.(card)}
+      artwork={artwork}
+      title={title}
+      actions={
+        <>
+          {portraitAction}
           {closeButton}
-          {artwork}
-          <div className={styles.title}>{title}</div>
-          <ScrollableArea>
-            <Descriptions items={items} />
-            <Descriptions items={effects} />
-          </ScrollableArea>
-        </div>
-      )}
+        </>
+      }
+      fields={items}
+      effects={effects}
+      onClose={onClose}
+    />
+  ) : (
+    <div className={styles.container}>
+      {closeButton}
+      {artwork}
+      <div className={styles.title}>{title}</div>
+      <ScrollableArea>
+        <Descriptions items={items} />
+        <Descriptions items={effects} />
+      </ScrollableArea>
     </div>
   );
 };

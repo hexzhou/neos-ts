@@ -18,9 +18,7 @@ export interface PixiDuelCanvasProps {
 function readAdaptiveScale(): number {
   if (typeof document === "undefined") return 1;
   const raw = parseFloat(
-    getComputedStyle(document.documentElement).getPropertyValue(
-      "--neos-adaptive-scale",
-    ),
+    document.documentElement.style.getPropertyValue("--neos-adaptive-scale"),
   );
   return Number.isFinite(raw) && raw > 0 ? raw : 1;
 }
@@ -49,6 +47,7 @@ export const PixiDuelCanvas: React.FC<PixiDuelCanvasProps> = ({
     if (!canvas || !host) return;
 
     let disposed = false;
+    let measureFrame: number | undefined;
     let viewport: { width: number; height: number; scale: number } | undefined;
 
     const measureAndSync = () => {
@@ -92,38 +91,40 @@ export const PixiDuelCanvas: React.FC<PixiDuelCanvasProps> = ({
       onInitErrorRef.current(error);
     });
 
+    const scheduleMeasure = () => {
+      if (disposed || measureFrame !== undefined) return;
+      measureFrame = requestAnimationFrame(() => {
+        measureFrame = undefined;
+        measureAndSync();
+      });
+    };
     const resizeObserver = new ResizeObserver(() => {
-      if (!disposed) measureAndSync();
+      if (disposed) return;
+      if (measureFrame !== undefined) cancelAnimationFrame(measureFrame);
+      measureFrame = undefined;
+      measureAndSync();
     });
     resizeObserver.observe(host);
 
-    // 监听根元素 style 与 portrait/landscape 属性变更，捕获 --neos-adaptive-scale 实时变化。
+    // 根样式还包含工具栏和抽屉的偏移。只有缩放真的改变时才重测画布。
     const attrObserver = new MutationObserver(() => {
-      if (!disposed) measureAndSync();
+      if (readAdaptiveScale() !== viewport?.scale) scheduleMeasure();
     });
     attrObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: [
-        "style",
-        "data-duel-desktop",
-        "data-duel-portrait",
-        "data-duel-landscape",
-        "data-duel-stage",
-      ],
+      attributeFilter: ["style"],
     });
 
-    const onWindowResize = () => {
-      if (!disposed) measureAndSync();
-    };
-    window.addEventListener("resize", onWindowResize);
-    window.visualViewport?.addEventListener("resize", onWindowResize);
+    window.addEventListener("resize", scheduleMeasure);
+    window.visualViewport?.addEventListener("resize", scheduleMeasure);
 
     return () => {
       disposed = true;
+      if (measureFrame !== undefined) cancelAnimationFrame(measureFrame);
       resizeObserver.disconnect();
       attrObserver.disconnect();
-      window.removeEventListener("resize", onWindowResize);
-      window.visualViewport?.removeEventListener("resize", onWindowResize);
+      window.removeEventListener("resize", scheduleMeasure);
+      window.visualViewport?.removeEventListener("resize", scheduleMeasure);
       renderer.destroy();
       if (rendererRef.current === renderer) {
         rendererRef.current = null;

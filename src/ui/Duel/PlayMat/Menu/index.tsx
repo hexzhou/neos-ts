@@ -11,7 +11,7 @@ import {
   StepForwardFilled,
   SwapOutlined,
 } from "@ant-design/icons";
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import { useSnapshot } from "valtio";
@@ -37,7 +37,6 @@ import {
   Tooltip,
   useFeedback,
 } from "@/ui/controls";
-import i18next from "@/ui/I18N/resources";
 import { disconnectSession } from "@/ui/Match/util";
 import { IconFont } from "@/ui/Shared";
 import { LiveCaseButton } from "@/ui/Shared/Diagnostics";
@@ -113,19 +112,23 @@ export const FieldControls = () => {
 export const Menu = () => {
   const toolbarRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    let frame = 0;
+    let frame: number | undefined;
     const rail = toolbarRef.current?.parentElement;
     const update = () => {
-      cancelAnimationFrame(frame);
+      if (frame !== undefined) return;
       frame = requestAnimationFrame(() => {
+        frame = undefined;
         const top = toolbarRef.current?.getBoundingClientRect().top;
         if (top === undefined) return;
-        const style = document.documentElement.style;
-        style.setProperty("--duel-toolbar-top", `${top}px`);
-        // In portrait the rail wraps both the toolbar and any field confirmation.
+        // 先读完工具栏和侧栏的几何，再更新浮层共用的根样式。
         const bounds = rail?.getBoundingClientRect();
-        const controlsTop = `${bounds?.height ? bounds.top : top}px`;
-        style.setProperty("--duel-controls-top", controlsTop);
+        const toolbarTop = top + "px";
+        const controlsTop = (bounds?.height ? bounds.top : top) + "px";
+        const style = document.documentElement.style;
+        if (style.getPropertyValue("--duel-toolbar-top") !== toolbarTop)
+          style.setProperty("--duel-toolbar-top", toolbarTop);
+        if (style.getPropertyValue("--duel-controls-top") !== controlsTop)
+          style.setProperty("--duel-controls-top", controlsTop);
       });
     };
     const observer = new ResizeObserver(update);
@@ -137,7 +140,7 @@ export const Menu = () => {
     window.visualViewport?.addEventListener("resize", update);
     update();
     return () => {
-      cancelAnimationFrame(frame);
+      if (frame !== undefined) cancelAnimationFrame(frame);
       observer.disconnect();
       window.removeEventListener("resize", update);
       window.visualViewport?.removeEventListener("resize", update);
@@ -283,8 +286,30 @@ const AgentControl = () => {
   );
 };
 
-const ReplayControl: React.FC = () => {
-  const { isReplay, paused, waiting, currentIndex, seeking, ended, speed } =
+const replaySpeedOptions = [0.5, 1, 1.5, 2, 4].map((value) => ({
+  value,
+  label: String(value) + "×",
+}));
+const replaySpeedStyle = { width: 76 };
+
+const ReplaySpeedSelect = memo(() => {
+  const { t } = useTranslation("ReplayModal");
+  const { speed } = useSnapshot(replayStore);
+  return (
+    <Select
+      aria-label={t("Speed")}
+      data-testid="replay-speed"
+      value={speed}
+      onChange={(value) => replayStore.setSpeed(value)}
+      options={replaySpeedOptions}
+      style={replaySpeedStyle}
+    />
+  );
+});
+
+const ReplayControl: React.FC = memo(() => {
+  const { t } = useTranslation("ReplayModal");
+  const { isReplay, paused, waiting, currentIndex, seeking, ended, keyframes } =
     useSnapshot(replayStore);
 
   useEffect(() => {
@@ -316,8 +341,8 @@ const ReplayControl: React.FC = () => {
   return (
     <>
       <Button
-        aria-label={i18next.t("ReplayModal:Restart")}
-        title={i18next.t("ReplayModal:Restart")}
+        aria-label={t("Restart")}
+        title={t("Restart")}
         data-testid="replay-restart"
         icon={<ReloadOutlined />}
         disabled={seeking}
@@ -325,27 +350,17 @@ const ReplayControl: React.FC = () => {
         type="text"
       />
       <Button
-        aria-label={i18next.t("ReplayModal:Previous")}
-        title={i18next.t("ReplayModal:Previous")}
+        aria-label={t("Previous")}
+        title={t("Previous")}
         data-testid="replay-previous"
         icon={<StepBackwardFilled />}
-        disabled={seeking || currentIndex <= (replayStore.keyframes[0] ?? 0)}
+        disabled={seeking || currentIndex <= (keyframes[0] ?? 0)}
         onClick={() => replayStore.previous()}
         type="text"
       />
-      <Tooltip
-        title={
-          paused
-            ? i18next.t("ReplayModal:Resume")
-            : i18next.t("ReplayModal:Pause")
-        }
-      >
+      <Tooltip title={paused ? t("Resume") : t("Pause")}>
         <Button
-          aria-label={
-            paused
-              ? i18next.t("ReplayModal:Resume")
-              : i18next.t("ReplayModal:Pause")
-          }
+          aria-label={paused ? t("Resume") : t("Pause")}
           data-testid="replay-toggle"
           data-replay-index={currentIndex}
           data-replay-paused={paused}
@@ -358,9 +373,9 @@ const ReplayControl: React.FC = () => {
           type="text"
         />
       </Tooltip>
-      <Tooltip title={i18next.t("ReplayModal:Advance")}>
+      <Tooltip title={t("Advance")}>
         <Button
-          aria-label={i18next.t("ReplayModal:Advance")}
+          aria-label={t("Advance")}
           data-testid="replay-advance"
           data-replay-default-advance-mask={DEFAULT_REPLAY_ADVANCE_MASK}
           data-replay-index={currentIndex}
@@ -372,8 +387,8 @@ const ReplayControl: React.FC = () => {
         />
       </Tooltip>
       <Button
-        aria-label={i18next.t("ReplayModal:NextTurn")}
-        title={i18next.t("ReplayModal:NextTurn")}
+        aria-label={t("NextTurn")}
+        title={t("NextTurn")}
         data-testid="replay-next-turn"
         icon={<FastForwardOutlined />}
         disabled={seeking || ended}
@@ -381,30 +396,18 @@ const ReplayControl: React.FC = () => {
         type="text"
       />
       <Button
-        aria-label={i18next.t("ReplayModal:Swap")}
-        title={i18next.t("ReplayModal:Swap")}
+        aria-label={t("Swap")}
+        title={t("Swap")}
         data-testid="replay-swap"
         icon={<SwapOutlined />}
         disabled={seeking}
         onClick={() => replayStore.swapView()}
         type="text"
       />
-      <Select
-        aria-label={i18next.t("ReplayModal:Speed")}
-        data-testid="replay-speed"
-        value={speed}
-        onChange={(value) => replayStore.setSpeed(value)}
-        options={[0.5, 1, 1.5, 2, 4].map((value) => ({
-          value,
-          label: `${value}×`,
-        }))}
-        style={{ width: 76 }}
-      />
+      <ReplaySpeedSelect />
       {(seeking || ended) && (
         <span className={styles.replayStatus} role="status">
-          {seeking
-            ? i18next.t("ReplayModal:Seeking")
-            : i18next.t("ReplayModal:Ended")}
+          {seeking ? t("Seeking") : t("Ended")}
         </span>
       )}
       <Button
@@ -412,11 +415,11 @@ const ReplayControl: React.FC = () => {
         onClick={openReplayDecks}
         type="text"
       >
-        {i18next.t("ReplayModal:ExtractDecks")}
+        {t("ExtractDecks")}
       </Button>
     </>
   );
-};
+});
 
 const DropdownWithTitle: React.FC<DropdownProps & { title?: string }> = (
   props,

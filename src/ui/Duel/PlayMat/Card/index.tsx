@@ -88,6 +88,7 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
   useSnapshot(settingStore.animation);
   const mat = useSnapshot(matStore);
   mat.selfType;
+  mat.observerSide;
   const sleeveSide = matStore.isMe(snap.sleeveOwner ?? snap.location.controller)
     ? "me"
     : "op";
@@ -731,7 +732,10 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
                 ),
               }}
             >
-              <FieldCardInfo card={snap as CardType} />
+              <FieldCardInfo
+                card={snap as CardType}
+                opponent={!matStore.isMe(location.controller)}
+              />
             </animated.div>
             {snap.targeted ? <div className={styles.streamer} /> : <></>}
           </>

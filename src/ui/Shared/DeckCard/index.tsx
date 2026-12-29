@@ -1,4 +1,11 @@
-import React, { memo, useMemo, useRef, useState } from "react";
+import React, {
+  createContext,
+  memo,
+  useContext,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useDrag, useDrop } from "react-dnd";
 import { useSnapshot } from "valtio";
 
@@ -40,6 +47,59 @@ export interface DeckCardDragItem {
   index?: number;
 }
 
+interface DeckCardRules {
+  resolve(original: CardMeta): {
+    value: CardMeta;
+    unavailable: boolean;
+    limitCnt: number | undefined;
+  };
+}
+
+const DeckCardRulesContext = createContext<DeckCardRules>({
+  resolve: (value) => ({ value, unavailable: false, limitCnt: undefined }),
+});
+
+/** 每个列表只订阅一次当前环境所用的卡池和禁限卡表。 */
+export function DeckCardRulesProvider({
+  banlistHash,
+  children,
+}: React.PropsWithChildren<{ banlistHash?: number | null }>) {
+  const snap = useSnapshot(banlistStore);
+  const environment = banlistHash === undefined ? snap.environment : undefined;
+  const pool408 = environment === "408" ? snap.pool408 : undefined;
+  const pool1103 = environment === "1103" ? snap.pool1103 : undefined;
+  const selectedKey = environment ? snap.selected[environment] : undefined;
+  const revision = banlistHash !== null ? snap.revision : 0;
+  const rules = useMemo<DeckCardRules>(() => {
+    const selection = environment && { environment, pool408, pool1103 };
+    const poolIssue = selection && deckPoolIssue(selection);
+    return {
+      resolve(original) {
+        const historicalCard = pool1103?.cards.get(original.id);
+        const unavailable = environment === "1103" && !historicalCard;
+        const value = historicalCard ?? original;
+        let limitCnt: number | undefined;
+        if (banlistHash !== undefined && banlistHash !== null) {
+          limitCnt =
+            forbidden.get(value, banlistHash) ??
+            forbidden_408.get(value, banlistHash) ??
+            forbidden_1103.get(value, banlistHash);
+        } else if (environment && selection && !poolIssue) {
+          limitCnt = inDeckPool(value, selection)
+            ? forbiddenFor(environment).get(value, undefined, environment)
+            : 0;
+        }
+        return { value, unavailable, limitCnt };
+      },
+    };
+  }, [banlistHash, environment, pool408, pool1103, selectedKey, revision]);
+  return (
+    <DeckCardRulesContext.Provider value={rules}>
+      {children}
+    </DeckCardRulesContext.Provider>
+  );
+}
+
 /** 组卡页和Side页使用的单张卡片，增加了文字和禁限数量 */
 export const DeckCard: React.FC<{
   value: CardMeta;
@@ -51,7 +111,6 @@ export const DeckCard: React.FC<{
   onMouseUp?: (event: DeckCardMouseUpEvent) => void;
   onClick?: (card: CardMeta) => void;
   onDoubleClick?: (card: CardMeta) => void;
-  banlistHash?: number | null;
 }> = memo(
   ({
     value: original,
@@ -63,29 +122,12 @@ export const DeckCard: React.FC<{
     onMouseUp,
     onClick,
     onDoubleClick,
-    banlistHash,
   }) => {
-    const { environment, pool408, pool1103, selected, revision } =
-      useSnapshot(banlistStore);
-    const historical = banlistHash === undefined && environment === "1103";
-    const pool = historical ? pool1103 : undefined;
-    const historicalCard = pool?.cards.get(original.id);
-    const unavailable = historical && !historicalCard;
-    const value = historicalCard ?? original;
-    const selectedKey = selected[environment];
-    const limitCnt = useMemo(() => {
-      if (banlistHash === null) return undefined;
-      if (banlistHash !== undefined)
-        return (
-          forbidden.get(value, banlistHash) ??
-          forbidden_408.get(value, banlistHash) ??
-          forbidden_1103.get(value, banlistHash)
-        );
-      const env = banlistStore.environment;
-      if (deckPoolIssue(banlistStore)) return undefined;
-      if (!inDeckPool(value, banlistStore)) return 0;
-      return forbiddenFor(env).get(value, undefined, env);
-    }, [value, pool, pool408, environment, banlistHash, selectedKey, revision]);
+    const rules = useContext(DeckCardRulesContext);
+    const { value, unavailable, limitCnt } = useMemo(
+      () => rules.resolve(original),
+      [rules, original],
+    );
     const name = unavailable ? String(value.id) : value.text.name;
     const interactive = source === "search" && !!onClick;
     const ref = useRef<HTMLDivElement>(null);
@@ -198,7 +240,6 @@ export const DeckCard: React.FC<{
     });
     // 同一节点同时作为拖动来源和排序目标，保持卡片布局不变。
     drag(drop(ref));
-    const [loadedCode, setLoadedCode] = useState<number | null>(null);
 
     return (
       <div
@@ -241,27 +282,57 @@ export const DeckCard: React.FC<{
           e.preventDefault();
         }}
       >
-        {(unavailable || loadedCode !== value.id) && (
+        <DeckCardFace
+          code={value.id}
+          name={name}
+          unavailable={unavailable}
+          thumbnail={source === "search"}
+          limit={limitCnt}
+        />
+      </div>
+    );
+  },
+);
+
+// 图片完成解码时只更新卡面，不触碰拖放订阅或卡片热区。
+const DeckCardFace = memo(
+  ({
+    code,
+    name,
+    unavailable,
+    thumbnail,
+    limit,
+  }: {
+    code: number;
+    name?: string;
+    unavailable: boolean;
+    thumbnail: boolean;
+    limit?: number;
+  }) => {
+    const [loadedCode, setLoadedCode] = useState<number | null>(null);
+    return (
+      <>
+        {(unavailable || loadedCode !== code) && (
           <div className={styles.cardname}>{name}</div>
         )}
         {!unavailable && (
           <YgoCard
             className={styles.cardcover}
-            code={value.id}
-            loading={source === "search" ? "lazy" : "eager"}
-            thumbnail={source === "search"}
-            onLoad={() => setLoadedCode(value.id)}
+            code={code}
+            loading={thumbnail ? "lazy" : "eager"}
+            thumbnail={thumbnail}
+            onLoad={() => setLoadedCode(code)}
             onError={() => setLoadedCode(null)}
           />
         )}
-        {limitCnt !== undefined && (
+        {limit !== undefined && (
           <img
             className={styles.cardlimit}
-            src={`${assetsPath}/Limit0${limitCnt}.png`}
+            src={assetsPath + "/Limit0" + limit + ".png"}
             draggable={false}
           />
         )}
-      </div>
+      </>
     );
   },
 );

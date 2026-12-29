@@ -10,13 +10,16 @@ import { useSnapshot } from "valtio";
 import { cardStore, type CardType, matStore } from "@/stores";
 import { fieldInspection } from "@/stores/fieldInspection";
 
+import {
+  activeFieldCards,
+  EMPTY_ACTIVE_FIELD_CARDS,
+  indexFieldRelations,
+} from "./fieldActiveCards";
 import { fieldRelations } from "./fieldRelations";
 
 type Relations = ReturnType<typeof fieldRelations>;
 
 const EMPTY_RELATIONS: Relations = [];
-const EMPTY_CARD_SET: ReadonlySet<string> = new Set<string>();
-
 interface FieldRelationsContextValue {
   relations: Relations;
   activeCards: ReadonlySet<string>;
@@ -26,13 +29,15 @@ interface FieldRelationsContextValue {
 
 const FieldRelationsContext = createContext<FieldRelationsContextValue>({
   relations: EMPTY_RELATIONS,
-  activeCards: EMPTY_CARD_SET,
+  activeCards: EMPTY_ACTIVE_FIELD_CARDS,
   pinned: null,
   inspected: null,
 });
 
-const FieldActiveCardsContext =
-  createContext<ReadonlySet<string>>(EMPTY_CARD_SET);
+const FieldActiveCardsContext = createContext<ReadonlySet<string>>(
+  EMPTY_ACTIVE_FIELD_CARDS,
+);
+const FieldRelationListContext = createContext<Relations>(EMPTY_RELATIONS);
 
 const isSameSet = (a: ReadonlySet<string>, b: ReadonlySet<string>) => {
   if (a === b) return true;
@@ -46,43 +51,30 @@ const isSameSet = (a: ReadonlySet<string>, b: ReadonlySet<string>) => {
 /** 隔离悬停/固定检查态，仅在当前卡片确实参与关系时才向下游传播更新。 */
 function FieldRelationsInspectionBridge({
   relations,
-  relatedCardUuids,
+  relationIndex,
   children,
 }: {
   relations: Relations;
-  relatedCardUuids: ReadonlySet<string>;
+  relationIndex: ReturnType<typeof indexFieldRelations>;
   children: ReactNode;
 }) {
   const { hovered, pinned } = useSnapshot(fieldInspection);
   const inspected = hovered ?? pinned;
   // 无关卡片的悬停/点击被直接剪枝为 null，避免穿透唤醒全场卡片与关系徽章。
   const effectiveInspected =
-    inspected !== null && relatedCardUuids.has(inspected) ? inspected : null;
+    inspected !== null && relationIndex.has(inspected) ? inspected : null;
   const effectivePinned =
-    pinned !== null && relatedCardUuids.has(pinned) ? pinned : null;
+    pinned !== null && relationIndex.has(pinned) ? pinned : null;
 
-  const prevActiveCardsRef = useRef<ReadonlySet<string>>(EMPTY_CARD_SET);
+  const prevActiveCardsRef = useRef(EMPTY_ACTIVE_FIELD_CARDS);
   const prevValueRef = useRef<FieldRelationsContextValue>({
     relations: EMPTY_RELATIONS,
-    activeCards: EMPTY_CARD_SET,
+    activeCards: EMPTY_ACTIVE_FIELD_CARDS,
     inspected: null,
     pinned: null,
   });
 
-  let resolvedActive: ReadonlySet<string> = EMPTY_CARD_SET;
-  if (effectiveInspected !== null && relations.length > 0) {
-    const next = new Set<string>();
-    for (const { source, target } of relations) {
-      if (
-        source.uuid === effectiveInspected ||
-        target.uuid === effectiveInspected
-      ) {
-        next.add(source.uuid);
-        next.add(target.uuid);
-      }
-    }
-    if (next.size > 0) resolvedActive = next;
-  }
+  const resolvedActive = activeFieldCards(relationIndex, effectiveInspected);
   const activeCards = isSameSet(prevActiveCardsRef.current, resolvedActive)
     ? prevActiveCardsRef.current
     : (prevActiveCardsRef.current = resolvedActive);
@@ -114,38 +106,49 @@ function FieldRelationsInspectionBridge({
 export function FieldRelationsProvider({ children }: { children: ReactNode }) {
   const { inner } = useSnapshot(cardStore);
   const { chainCards } = useSnapshot(matStore);
-
-  const { relations, relatedCardUuids } = useMemo(() => {
-    // eslint-disable-next-line valtio/state-snapshot-rule -- 渲染派生值必须使用同一版本的快照。
-    const computed = fieldRelations(inner as readonly CardType[], chainCards);
-    if (computed.length === 0) {
-      return {
-        relations: EMPTY_RELATIONS,
-        relatedCardUuids: EMPTY_CARD_SET,
-      };
-    }
-    const uuids = new Set<string>();
-    for (const { source, target } of computed) {
-      uuids.add(source.uuid);
-      uuids.add(target.uuid);
-    }
-    return {
-      relations: computed,
-      relatedCardUuids: uuids as ReadonlySet<string>,
-    };
-  }, [inner, chainCards]);
-
   return (
-    <FieldRelationsInspectionBridge
-      relations={relations}
-      relatedCardUuids={relatedCardUuids}
+    // eslint-disable-next-line valtio/state-snapshot-rule -- 关系两端使用同一版本的牌面。
+    <FieldRelationsView
+      cards={inner as readonly CardType[]}
+      chains={chainCards}
     >
       {children}
-    </FieldRelationsInspectionBridge>
+    </FieldRelationsView>
+  );
+}
+
+export function FieldRelationsView({
+  cards,
+  chains,
+  children,
+}: {
+  cards: readonly CardType[];
+  chains: Parameters<typeof fieldRelations>[1];
+  children: ReactNode;
+}) {
+  const relations = useMemo(() => {
+    const computed = fieldRelations(cards, chains);
+    return computed.length > 0 ? computed : EMPTY_RELATIONS;
+  }, [cards, chains]);
+  const relationIndex = useMemo(
+    () => indexFieldRelations(relations),
+    [relations],
+  );
+
+  return (
+    <FieldRelationListContext.Provider value={relations}>
+      <FieldRelationsInspectionBridge
+        relations={relations}
+        relationIndex={relationIndex}
+      >
+        {children}
+      </FieldRelationsInspectionBridge>
+    </FieldRelationListContext.Provider>
   );
 }
 
 export const useFieldRelations = () => useContext(FieldRelationsContext);
+export const useFieldRelationList = () => useContext(FieldRelationListContext);
 
 /** 仅订阅当前激活关系卡片集合，供卡牌列表跳过无关 pinned 变化。 */
 export const useFieldActiveCards = () => useContext(FieldActiveCardsContext);

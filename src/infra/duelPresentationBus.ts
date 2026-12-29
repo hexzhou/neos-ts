@@ -143,6 +143,20 @@ const defaultHandlers: DuelPresentationHandlers = {
 };
 
 const handlers: DuelPresentationHandlers = { ...defaultHandlers };
+let replayLayoutOwner: symbol | undefined;
+
+/** 支持批量落位的舞台在渲染确认时自行同步锚点。 */
+export function registerReplayLayoutOwner(): () => void {
+  const owner = Symbol();
+  replayLayoutOwner = owner;
+  return () => {
+    if (replayLayoutOwner === owner) replayLayoutOwner = undefined;
+  };
+}
+
+export function hasReplayLayoutOwner(): boolean {
+  return replayLayoutOwner !== undefined;
+}
 
 const defaultAgentBridge: DuelAgentBridgeHandlers = {
   getDuelResult: () => null,

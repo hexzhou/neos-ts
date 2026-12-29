@@ -91,9 +91,16 @@ export const editDeckStore = proxy({
       banlistStore.environment === "1103"
         ? banlistStore.pool1103?.cards
         : undefined;
-    editDeckStore[type] = deck[type].sort((a, b) =>
+    const sorted = [...deck[type]].sort((a, b) =>
       compareCards(pool?.get(a.id) ?? a, pool?.get(b.id) ?? b),
     );
+    const current = editDeckStore[type];
+    if (
+      sorted.length !== current.length ||
+      sorted.some((card, index) => card !== current[index])
+    ) {
+      editDeckStore[type] = sorted;
+    }
     editDeckStore.edited = true;
   },
   getAll() {

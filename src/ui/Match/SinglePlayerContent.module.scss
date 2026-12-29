@@ -44,6 +44,8 @@
 
 .card {
   position: relative;
+  content-visibility: auto;
+  aspect-ratio: var(--card-ratio);
   // 卡图加载失败时仍显示卡号，保持每张卡的预览位置。
   > span {
     position: absolute;

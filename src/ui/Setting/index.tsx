@@ -92,13 +92,12 @@ export function SettingDialog({
       open={open}
       onCancel={onClose}
       afterClose={afterClose}
-      destroyOnClose
       width={700}
       flush
       footer={null}
       title={t("SystemSettings")}
     >
-      <Setting defaultKey={defaultKey} />
+      {open && <Setting defaultKey={defaultKey} />}
     </LobbyDialog>
   );
 }

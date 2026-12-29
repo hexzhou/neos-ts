@@ -396,11 +396,14 @@ export const HAND_HOVER_LIFT_Z = 10;
 /**
  * 计算己方静止手牌悬停/打开动作菜单时的同源 3D 视觉位姿（供 Canvas 渲染与透明热区同步复用）。
  */
-export function computeHoveredHandVisualPose(pose: CardPose3D): CardPose3D {
+export function computeHoveredHandVisualPose(
+  pose: CardPose3D,
+  lift = HAND_HOVER_LIFT_Y,
+): CardPose3D {
   return {
     ...pose,
-    y: pose.y - HAND_HOVER_LIFT_Y,
-    z: pose.z + HAND_HOVER_LIFT_Z,
+    y: pose.y - lift,
+    z: pose.z + HAND_HOVER_LIFT_Z * (lift / HAND_HOVER_LIFT_Y),
   };
 }
 

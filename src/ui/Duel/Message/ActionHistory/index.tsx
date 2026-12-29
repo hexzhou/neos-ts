@@ -68,20 +68,24 @@ const ActionHistoryContent: React.FC<{
   const viewingPlayer =
     selfType === ygopro.StocTypeChange.SelfType.PLAYER2 ? 1 : 0;
   const scrollRef = useRef<OverlayScrollbarsComponentRef<"div">>(null);
+  const scrollFrame = useRef<number>();
   const scrollToBottom = useCallback(() => {
-    const instance = scrollRef.current?.osInstance();
-    if (instance) {
-      // 先更新滚动容器尺寸，再操作其内部 viewport，确保新记录已经计入高度。
-      instance.update();
-      const viewport = instance.elements().viewport;
-      viewport.scrollTop = viewport.scrollHeight;
-    }
+    if (scrollFrame.current !== undefined) return;
+    scrollFrame.current = requestAnimationFrame(() => {
+      scrollFrame.current = undefined;
+      const viewport = scrollRef.current?.osInstance()?.elements().viewport;
+      if (viewport) viewport.scrollTop = viewport.scrollHeight;
+    });
   }, []);
 
   useEffect(() => {
     scrollToBottomRef.current = scrollToBottom;
     return () => {
       scrollToBottomRef.current = null;
+      if (scrollFrame.current !== undefined) {
+        cancelAnimationFrame(scrollFrame.current);
+        scrollFrame.current = undefined;
+      }
     };
   }, [scrollToBottom, scrollToBottomRef]);
 

@@ -425,6 +425,7 @@ export const Component = () => {
           if (main) main.inert = transitioning;
         }}
         className={styles.main}
+        data-lobby-content={isLobbyPage("/" + outletSection) || undefined}
         style={
           {
             "--reveal-base": `${revealBase}s`,

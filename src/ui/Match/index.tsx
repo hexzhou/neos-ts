@@ -416,25 +416,25 @@ export const Component: React.FC = () => {
       </div>
       <LobbyDialog
         open={mcDialog === "private"}
-        destroyOnClose
         width={640}
         title={privateI18n("CreateJoinPrivateRoom")}
         onCancel={closeMC}
         footer={null}
       >
-        <CustomRoomContent
-          busy={mcBusy}
-          onCreateRoom={createPrivateRoom}
-          onJoinRoom={(code) =>
-            connectMC("private", (secret) =>
-              getJoinRoomPasswd(String(Number(code)), secret, true),
-            )
-          }
-        />
+        {mcDialog === "private" && (
+          <CustomRoomContent
+            busy={mcBusy}
+            onCreateRoom={createPrivateRoom}
+            onJoinRoom={(code) =>
+              connectMC("private", (secret) =>
+                getJoinRoomPasswd(String(Number(code)), secret, true),
+              )
+            }
+          />
+        )}
       </LobbyDialog>
       <LobbyDialog
         open={mcDialog === "watch"}
-        destroyOnClose
         width={720}
         title={i18n("MCSpectatorListTitle")}
         onCancel={closeMC}
@@ -454,7 +454,9 @@ export const Component: React.FC = () => {
           </Button>
         }
       >
-        <WatchContent selected={watchID} onSelect={setWatchID} />
+        {mcDialog === "watch" && (
+          <WatchContent selected={watchID} onSelect={setWatchID} />
+        )}
       </LobbyDialog>
       <LobbyDialog
         open={singleOpen}
@@ -494,11 +496,13 @@ export const Component: React.FC = () => {
           </div>
         }
       >
-        <SinglePlayerContent
-          selected={selectedAI}
-          disabled={!!singleLoading}
-          onChange={setSelectedAI}
-        />
+        {singleOpen && (
+          <SinglePlayerContent
+            selected={selectedAI}
+            disabled={!!singleLoading}
+            onChange={setSelectedAI}
+          />
+        )}
       </LobbyDialog>
       <LobbyDialog
         open={inLobby && roomDialog === "classic"}
@@ -510,39 +514,41 @@ export const Component: React.FC = () => {
         focusTriggerAfterClose={false}
         onCancel={() => finishPicker(null)}
       >
-        <div className={classicStyles.choices}>
-          {classicServers.map((name) => {
-            const id = serverList.findIndex((server) => server.name === name);
-            return (
-              <button
-                key={name}
-                type="button"
-                data-era={name}
-                data-testid={`classic-${name}`}
-                disabled={id === -1}
-                onClick={() => {
-                  const draft = createRoomDraft(
-                    id,
-                    state?.roomNickname,
-                    customDraft.customAddress,
-                  );
-                  finishPicker(draft);
-                }}
-              >
-                <strong>
-                  {i18n(`Classic${name}`)}
-                  <ArrowRightOutlined aria-hidden="true" />
-                </strong>
-                <span className={classicStyles.art} aria-hidden="true">
-                  <img src={classicArtwork[name]} alt="" draggable={false} />
-                </span>
-                <span className={classicStyles.rules}>
-                  {i18n(`Restrictions${name}`)}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+        {inLobby && roomDialog === "classic" && (
+          <div className={classicStyles.choices}>
+            {classicServers.map((name) => {
+              const id = serverList.findIndex((server) => server.name === name);
+              return (
+                <button
+                  key={name}
+                  type="button"
+                  data-era={name}
+                  data-testid={`classic-${name}`}
+                  disabled={id === -1}
+                  onClick={() => {
+                    const draft = createRoomDraft(
+                      id,
+                      state?.roomNickname,
+                      customDraft.customAddress,
+                    );
+                    finishPicker(draft);
+                  }}
+                >
+                  <strong>
+                    {i18n(`Classic${name}`)}
+                    <ArrowRightOutlined aria-hidden="true" />
+                  </strong>
+                  <span className={classicStyles.art} aria-hidden="true">
+                    <img src={classicArtwork[name]} alt="" draggable={false} />
+                  </span>
+                  <span className={classicStyles.rules}>
+                    {i18n(`Restrictions${name}`)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </LobbyDialog>
       <MatchModal
         open={

@@ -58,6 +58,7 @@
   }
 }
 .queues {
+  contain: layout style;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 18px;
@@ -201,6 +202,7 @@ $hover-ease: cubic-bezier(0.16, 0.84, 0.24, 1);
   }
 }
 .tools {
+  contain: layout style;
   display: flex;
   flex-wrap: wrap;
   gap: 12px 14px;

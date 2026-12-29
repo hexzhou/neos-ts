@@ -8,6 +8,7 @@ import {
   forwardRef,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
   useSyncExternalStore,
 } from "react";
@@ -111,7 +112,15 @@ export const ScrollableArea = forwardRef<
       [isTouchOnlyPointer],
     );
 
-    const { options = {}, ...rest } = scrollProps;
+    const { options, ...rest } = scrollProps;
+    const overlayOptions = useMemo<OverlayScrollbarsComponentProps["options"]>(
+      () => ({
+        scrollbars: { autoHide: "scroll", theme: "os-theme-light" },
+        overflow: { x: "hidden", y: "scroll" },
+        ...(options && typeof options === "object" ? options : {}),
+      }),
+      [options],
+    );
     const initializedEventRef = useRef<
       | ((instance: ReturnType<typeof createNativeOverlayInstance>) => void)
       | undefined
@@ -201,17 +210,7 @@ export const ScrollableArea = forwardRef<
     return (
       <OverlayScrollbarsComponent
         data-testid={testId}
-        options={{
-          scrollbars: {
-            autoHide: "scroll",
-            theme: "os-theme-light",
-          },
-          overflow: {
-            x: "hidden",
-            y: "scroll",
-          },
-          ...(options && typeof options === "object" ? options : {}),
-        }}
+        options={overlayOptions}
         defer
         style={{
           height: "100%",

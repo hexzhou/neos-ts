@@ -18,6 +18,17 @@ import i18next from "@/ui/I18N/resources";
 
 import { Button, type ButtonProps } from "./Fields";
 
+// 页面已经禁止 body 滚动。使用独立容器，避免浮层开关时动态插入锁滚动的样式表。
+function getPortalRoot(): HTMLElement {
+  const existing = document.getElementById("neos-portal-root");
+  if (existing) return existing;
+
+  const root = document.createElement("div");
+  root.id = "neos-portal-root";
+  document.body.appendChild(root);
+  return root;
+}
+
 function decorativeIcon(icon: ReactNode) {
   return React.isValidElement<React.AriaAttributes>(icon)
     ? React.cloneElement(icon, { "aria-hidden": true })
@@ -39,6 +50,8 @@ export interface ModalProps
 export function Modal({
   open,
   centered = true,
+  destroyOnClose = true,
+  getContainer = getPortalRoot,
   onCancel,
   onOk,
   footer,
@@ -62,6 +75,8 @@ export function Modal({
       className={className ?? "neos-modal-basic"}
       width={width}
       {...props}
+      destroyOnClose={destroyOnClose}
+      getContainer={getContainer}
       styles={{ ...styles, mask: maskStyle ?? styles?.mask }}
       classNames={{
         ...classNames,
@@ -114,6 +129,7 @@ export function Drawer({
   title,
   onClose,
   closeIcon = <CloseOutlined />,
+  getContainer = getPortalRoot,
   ...props
 }: DrawerProps) {
   const id = useId();
@@ -123,6 +139,7 @@ export function Drawer({
       aria-labelledby={id}
       height={378}
       {...props}
+      getContainer={getContainer}
       onClose={onClose}
     >
       <header className="neos-drawer-header">

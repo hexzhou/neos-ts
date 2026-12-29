@@ -1,17 +1,20 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSnapshot } from "valtio";
 
-import { notifyDuelStageMounted } from "@/infra/duelPresentationBus";
+import {
+  notifyDuelStageMounted,
+  registerReplayLayoutOwner,
+} from "@/infra/duelPresentationBus";
 import { replayStore } from "@/stores";
 import { connectionStore } from "@/stores/connectionStore";
 import { fieldInspection } from "@/stores/fieldInspection";
 
 import { FieldArtwork } from "../Bg/FieldArtwork";
-import { FieldRelationsProvider } from "../FieldRelationsProvider";
 import matStyles from "../Mat/index.module.scss";
 import { FieldControls } from "../Menu";
 import { SummonEffect } from "../SummonEffect";
 import { ZoneCounts } from "../ZoneCounts";
+import { isRestoringReplayBoard } from "./anchorBoard";
 import { PixiDuelAnimator } from "./animator";
 import { HitAnchorLayer } from "./HitAnchorLayer";
 import styles from "./index.module.scss";
@@ -34,12 +37,12 @@ export const PixiMatStage: React.FC<PixiMatStageProps> = ({
   const matRef = useRef<HTMLElement | null>(null);
   const animatorRef = useRef<PixiDuelAnimator | null>(null);
   if (!animatorRef.current) {
-    animatorRef.current = new PixiDuelAnimator();
+    animatorRef.current = new PixiDuelAnimator(isRestoringReplayBoard);
   }
   const animator = animatorRef.current;
 
   const { catchingUp, layoutRevision } = useSnapshot(connectionStore);
-  const { rebuilding, renderPending, revision } = useSnapshot(replayStore);
+  const { rebuilding } = useSnapshot(replayStore);
 
   const [viewport, setViewport] = useState<ViewportProjectionParams>(() => ({
     width: typeof window !== "undefined" ? window.innerWidth : 1280,
@@ -50,21 +53,14 @@ export const PixiMatStage: React.FC<PixiMatStageProps> = ({
   // 挂载时立即接管 duelPresentationBus 并通知录像流舞台已就绪，卸载时释放全部动画与定时器。
   useLayoutEffect(() => {
     animator.attach();
+    const unregisterLayoutSync = registerReplayLayoutOwner();
     notifyDuelStageMounted(true);
     return () => {
+      unregisterLayoutSync();
       notifyDuelStageMounted(false);
       animator.detach();
     };
   }, [animator]);
-
-  // 与原 Mat 保持一致的双 rAF 渲染确认机制，保证 replay seek 与快照采集严格同步。
-  useEffect(() => {
-    if (!renderPending) return;
-    let frame = requestAnimationFrame(() => {
-      frame = requestAnimationFrame(() => replayStore.finishRender(revision));
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [renderPending, revision]);
 
   // 只在本轮补发后的首次布局直接落位，后续新卡仍正常演出。
   const placedRevision = useRef(0);
@@ -105,16 +101,28 @@ export const PixiMatStage: React.FC<PixiMatStageProps> = ({
         </div>
       </div>
       {!hiddenBoard && (
-        <FieldRelationsProvider>
-          <HitAnchorLayer
-            animator={animator}
-            viewport={viewport}
-            placeImmediately={placeImmediately}
-          />
-        </FieldRelationsProvider>
+        <HitAnchorLayer
+          animator={animator}
+          viewport={viewport}
+          placeImmediately={placeImmediately}
+        />
       )}
+      <ReplayRenderConfirmation />
     </section>
   );
 };
+
+/** 渲染确认独立订阅，避免仅令牌变化就重新提交整张舞台。 */
+const ReplayRenderConfirmation = React.memo(() => {
+  const { renderPending, revision } = useSnapshot(replayStore);
+  useEffect(() => {
+    if (!renderPending) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => replayStore.finishRender(revision));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [renderPending, revision]);
+  return null;
+});
 
 export default PixiMatStage;

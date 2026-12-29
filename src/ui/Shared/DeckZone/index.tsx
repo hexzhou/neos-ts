@@ -1,12 +1,17 @@
 import classNames from "classnames";
-import React, { useState } from "react";
+import React, { memo, useState } from "react";
 import { useDrop } from "react-dnd";
 
 import { CardMeta } from "@/api";
 import { useFeedback } from "@/ui/controls";
 import i18next from "@/ui/I18N/resources";
 
-import { DeckCard, DeckCardDragItem, DeckCardMouseUpEvent } from "../DeckCard";
+import {
+  DeckCard,
+  DeckCardDragItem,
+  DeckCardMouseUpEvent,
+  DeckCardRulesProvider,
+} from "../DeckCard";
 import styles from "./index.module.scss";
 
 /** 正在组卡的zone，包括main/extra/side
@@ -17,7 +22,7 @@ export const DeckZone: React.FC<{
   heading?: string;
   canDrag?: boolean;
   selectedIndex?: number;
-  cards: CardMeta[];
+  cards: readonly CardMeta[];
   canAdd: (
     card: CardMeta,
     type: Type,
@@ -34,91 +39,99 @@ export const DeckZone: React.FC<{
   onElementMouseUp: (event: DeckCardMouseUpEvent) => void;
   onDoubleClick?: (card: CardMeta) => void;
   banlistHash?: number | null;
-}> = ({
-  type,
-  heading,
-  canDrag,
-  selectedIndex,
-  cards,
-  canAdd,
-  onChange,
-  onReorder,
-  onElementMouseUp: onElementMouseUp,
-  onDoubleClick,
-  banlistHash,
-}) => {
-  const { message } = useFeedback();
-  const [allowToDrop, setAllowToDrop] = useState(false);
-  const [{ isOver }, dropRef] = useDrop<
-    DeckCardDragItem,
-    unknown,
-    { isOver: boolean }
-  >({
-    accept: ["Card"], // 指明该区域允许接收的拖放物。可以是单个，也可以是数组
-    // 里面的值就是useDrag所定义的type
-    // 当拖拽物在这个拖放区域放下时触发,这个item就是拖拽物的item（拖拽物携带的数据）
-    drop: ({ value, source, index }, monitor) => {
-      // 内层卡片已处理排序时不再执行区域回调，避免同一次放下移动两次。
-      if (monitor.didDrop()) return;
-      if (type === source) {
-        // 放到区域空白处表示移至末尾，排序不需要重新校验添加数量上限。
-        if (index !== undefined) onReorder?.(index, cards.length);
-        return;
-      }
-      const { result, reason } = canAdd(value, type, source);
-      if (result) {
-        onChange(value, source, type, index);
-      } else {
-        message.error(reason);
-      }
-    },
-    hover: ({ value, source }) => {
-      setAllowToDrop(
-        type !== source ? canAdd(value, type, source).result : true,
-      );
-    },
-    collect: (monitor) => ({
-      isOver: monitor.isOver(),
-    }),
-  });
-  // 卡片节点按位置复用，value 更新显示内容，index 区分同名副本。
-  return (
-    <div
-      className={classNames(styles[type], {
-        [styles.over]: isOver,
-        [styles["not-allow-to-drop"]]: isOver && !allowToDrop,
-      })}
-      ref={dropRef}
-      data-testid="deck-zone"
-      data-deck-zone={type}
-    >
-      {heading && (
-        <h2 className={styles.sectionHeading}>
-          <span>{heading}</span>
-          <b>{String(cards.length).padStart(2, "0")}</b>
-        </h2>
-      )}
-      <div className={styles["card-continer"]}>
-        {cards.map((card, i) => (
-          <DeckCard
-            value={card}
-            key={`${type}-${i}`}
-            source={type}
-            index={i}
-            canDrag={canDrag}
-            selected={selectedIndex === i}
-            onReorder={onReorder}
-            onMouseUp={onElementMouseUp}
-            onDoubleClick={onDoubleClick}
-            banlistHash={banlistHash}
-          />
-        ))}
-        {!heading && (
-          <div className={styles["editing-zone-name"]} data-deck-count>
-            {`${i18next.t(`Match:AIDeckZone_${type}`)}: ${cards.length}`}
-          </div>
+}> = memo(
+  ({
+    type,
+    heading,
+    canDrag,
+    selectedIndex,
+    cards,
+    canAdd,
+    onChange,
+    onReorder,
+    onElementMouseUp,
+    onDoubleClick,
+    banlistHash,
+  }) => {
+    const { message } = useFeedback();
+    const [allowToDrop, setAllowToDrop] = useState(false);
+    const [{ isOver }, dropRef] = useDrop<
+      DeckCardDragItem,
+      unknown,
+      { isOver: boolean }
+    >({
+      accept: ["Card"], // 指明该区域允许接收的拖放物。可以是单个，也可以是数组
+      // 里面的值就是useDrag所定义的type
+      // 当拖拽物在这个拖放区域放下时触发,这个item就是拖拽物的item（拖拽物携带的数据）
+      drop: ({ value, source, index }, monitor) => {
+        // 内层卡片已处理排序时不再执行区域回调，避免同一次放下移动两次。
+        if (monitor.didDrop()) return;
+        if (type === source) {
+          // 放到区域空白处表示移至末尾，排序不需要重新校验添加数量上限。
+          if (index !== undefined) onReorder?.(index, cards.length);
+          return;
+        }
+        const { result, reason } = canAdd(value, type, source);
+        if (result) {
+          onChange(value, source, type, index);
+        } else {
+          message.error(reason);
+        }
+      },
+      hover: ({ value, source }) => {
+        setAllowToDrop(
+          type !== source ? canAdd(value, type, source).result : true,
+        );
+      },
+      collect: (monitor) => ({
+        isOver: monitor.isOver(),
+      }),
+    });
+    // 换序时保留每个卡号的副本节点，避免重新绑定已经加载的卡图。
+    const occurrences = new Map<number, number>();
+    return (
+      <div
+        className={classNames(styles[type], {
+          [styles.over]: isOver,
+          [styles["not-allow-to-drop"]]: isOver && !allowToDrop,
+        })}
+        ref={dropRef}
+        data-testid="deck-zone"
+        data-deck-zone={type}
+      >
+        {heading && (
+          <h2 className={styles.sectionHeading}>
+            <span>{heading}</span>
+            <b>{String(cards.length).padStart(2, "0")}</b>
+          </h2>
         )}
+        <div className={styles["card-continer"]}>
+          <DeckCardRulesProvider banlistHash={banlistHash}>
+            {cards.map((card, i) => {
+              const occurrence = occurrences.get(card.id) ?? 0;
+              occurrences.set(card.id, occurrence + 1);
+              return (
+                <DeckCard
+                  value={card}
+                  key={`${card.id}:${occurrence}`}
+                  source={type}
+                  index={i}
+                  canDrag={canDrag}
+                  selected={selectedIndex === i}
+                  onReorder={onReorder}
+                  onMouseUp={onElementMouseUp}
+                  onDoubleClick={onDoubleClick}
+                />
+              );
+            })}
+          </DeckCardRulesProvider>
+          {!heading && (
+            <div className={styles["editing-zone-name"]} data-deck-count>
+              {`${i18next.t(`Match:AIDeckZone_${type}`)}: ${cards.length}`}
+            </div>
+          )}
+        </div>
       </div>
-    </div>
-  );
-};
+    );
+  },
+);

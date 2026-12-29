@@ -58,6 +58,7 @@
   }
 }
 .libraryList {
+  contain: layout style;
   flex: 1;
   min-height: 0;
   border-top: 1px solid var(--edge);

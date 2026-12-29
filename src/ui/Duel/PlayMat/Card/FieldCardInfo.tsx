@@ -1,8 +1,9 @@
+import { memo } from "react";
 import { useSnapshot } from "valtio";
 
 import { fetchStrings, Region, ygopro } from "@/api";
 import { TYPE_LINK, TYPE_MONSTER, TYPE_XYZ } from "@/common";
-import { cardStore, type CardType, isMe } from "@/stores";
+import { cardStore, type CardType } from "@/stores";
 import i18next from "@/ui/I18N/resources";
 
 import { FieldSigns } from "./FieldSigns";
@@ -17,135 +18,159 @@ const change = (value?: number, original?: number) =>
 const valueText = (value?: number) =>
   value === undefined || value < 0 ? "?" : value;
 
-export const FieldCardInfo = ({ card }: { card: CardType }) => {
-  const { location, meta, originalData, counters } = card;
-  const { MZONE, SZONE } = ygopro.CardZone;
-  const { FACEUP, FACEUP_ATTACK, FACEUP_DEFENSE } = ygopro.CardPosition;
-  if (
-    ![MZONE, SZONE].includes(location.zone) ||
-    location.is_overlay ||
-    ![FACEUP, FACEUP_ATTACK, FACEUP_DEFENSE].includes(location.position)
-  )
-    return null;
-  const data = meta.data;
-  const monster =
-    location.zone === MZONE && !!((data.type ?? 0) & TYPE_MONSTER);
-  const link = !!((data.type ?? 0) & TYPE_LINK);
-  const xyz = !!((data.type ?? 0) & TYPE_XYZ);
-  const level = link
-    ? data.link ?? data.level
-    : xyz
-    ? data.rank ?? data.level
-    : data.level;
-  const originalLevel = link
-    ? originalData?.link ?? originalData?.level
-    : xyz
-    ? originalData?.rank ?? originalData?.level
-    : originalData?.level;
-  const counterEntries = Object.entries(counters).filter(
-    ([, count]) => count > 0,
-  );
-  return (
-    <div
-      className={styles["field-info"]}
-      data-testid="field-card-info"
-      data-opponent={!isMe(location.controller)}
-    >
-      <FieldSigns card={card} />
-      <div className={styles["field-badges"]}>
-        {monster && (
-          <span
-            data-testid="field-card-level"
-            data-change={change(level, originalLevel)}
-            title={
-              link
-                ? i18next.t("Duel:Link")
-                : xyz
-                ? i18next.t("Duel:Rank")
-                : i18next.t("CardDetails:Level")
-            }
-          >
-            <StatIcon kind={link ? "link" : xyz ? "rank" : "level"} />
-            {valueText(level)}
-          </span>
-        )}
-        {monster && xyz && <MaterialCount location={location} />}
-        {card.hint?.type === 1 && (
-          <span
-            data-testid="field-card-turn-counter"
-            title={i18next.t("Duel:TurnCounter")}
-          >
-            <StatIcon kind="counter" />
-            {card.hint.value}
-          </span>
-        )}
-        {counterEntries.map(([type, count]) => (
-          <span
-            key={type}
-            className={styles["field-counter"]}
-            data-testid="field-card-counter"
-            data-counter-type={type}
-            title={
-              fetchStrings(Region.Counter, `0x${Number(type).toString(16)}`) ||
-              `${i18next.t("Duel:Counter")} ${type}`
-            }
-          >
-            <StatIcon kind="counter" />
-            {count}
-          </span>
-        ))}
-      </div>
-      {monster && (
-        <div className={styles["field-stats"]}>
-          <span
-            data-testid="field-card-atk"
-            data-change={change(data.atk, originalData?.atk)}
-            data-emphasis={location.position === FACEUP_ATTACK}
-            title={i18next.t("CardDetails:Attack")}
-          >
-            {valueText(data.atk)}
-          </span>
-          {!link && (
-            <>
-              <span className={styles["stat-separator"]} aria-hidden="true">
-                /
-              </span>
-              <span
-                data-testid="field-card-def"
-                data-change={change(data.def, originalData?.def)}
-                data-emphasis={location.position === FACEUP_DEFENSE}
-                title={i18next.t("Duel:Defence")}
-              >
-                {valueText(data.def)}
-              </span>
-            </>
+export const FieldCardInfo = memo(
+  ({
+    card,
+    opponent,
+    materialCount,
+  }: {
+    card: CardType;
+    opponent: boolean;
+    materialCount?: number;
+  }) => {
+    const { location, meta, originalData, counters } = card;
+    const { MZONE, SZONE } = ygopro.CardZone;
+    const { FACEUP, FACEUP_ATTACK, FACEUP_DEFENSE } = ygopro.CardPosition;
+    if (
+      ![MZONE, SZONE].includes(location.zone) ||
+      location.is_overlay ||
+      ![FACEUP, FACEUP_ATTACK, FACEUP_DEFENSE].includes(location.position)
+    )
+      return null;
+    const data = meta.data;
+    const monster =
+      location.zone === MZONE && !!((data.type ?? 0) & TYPE_MONSTER);
+    const link = !!((data.type ?? 0) & TYPE_LINK);
+    const xyz = !!((data.type ?? 0) & TYPE_XYZ);
+    const level = link
+      ? data.link ?? data.level
+      : xyz
+      ? data.rank ?? data.level
+      : data.level;
+    const originalLevel = link
+      ? originalData?.link ?? originalData?.level
+      : xyz
+      ? originalData?.rank ?? originalData?.level
+      : originalData?.level;
+    const counterEntries = Object.entries(counters).filter(
+      ([, count]) => count > 0,
+    );
+    return (
+      <div
+        className={styles["field-info"]}
+        data-testid="field-card-info"
+        data-opponent={opponent}
+      >
+        <FieldSigns card={card} />
+        <div className={styles["field-badges"]}>
+          {monster && (
+            <span
+              data-testid="field-card-level"
+              data-change={change(level, originalLevel)}
+              title={
+                link
+                  ? i18next.t("Duel:Link")
+                  : xyz
+                  ? i18next.t("Duel:Rank")
+                  : i18next.t("CardDetails:Level")
+              }
+            >
+              <StatIcon kind={link ? "link" : xyz ? "rank" : "level"} />
+              {valueText(level)}
+            </span>
           )}
+          {monster &&
+            xyz &&
+            (materialCount === undefined ? (
+              <LiveMaterialCount location={location} />
+            ) : (
+              <MaterialCount count={materialCount} />
+            ))}
+          {card.hint?.type === 1 && (
+            <span
+              data-testid="field-card-turn-counter"
+              title={i18next.t("Duel:TurnCounter")}
+            >
+              <StatIcon kind="counter" />
+              {card.hint.value}
+            </span>
+          )}
+          {counterEntries.map(([type, count]) => (
+            <span
+              key={type}
+              className={styles["field-counter"]}
+              data-testid="field-card-counter"
+              data-counter-type={type}
+              title={
+                fetchStrings(
+                  Region.Counter,
+                  `0x${Number(type).toString(16)}`,
+                ) || `${i18next.t("Duel:Counter")} ${type}`
+              }
+            >
+              <StatIcon kind="counter" />
+              {count}
+            </span>
+          ))}
         </div>
-      )}
-    </div>
-  );
-};
+        {monster && (
+          <div className={styles["field-stats"]}>
+            <span
+              data-testid="field-card-atk"
+              data-change={change(data.atk, originalData?.atk)}
+              data-emphasis={location.position === FACEUP_ATTACK}
+              title={i18next.t("CardDetails:Attack")}
+            >
+              {valueText(data.atk)}
+            </span>
+            {!link && (
+              <>
+                <span className={styles["stat-separator"]} aria-hidden="true">
+                  /
+                </span>
+                <span
+                  data-testid="field-card-def"
+                  data-change={change(data.def, originalData?.def)}
+                  data-emphasis={location.position === FACEUP_DEFENSE}
+                  title={i18next.t("Duel:Defence")}
+                >
+                  {valueText(data.def)}
+                </span>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  },
+);
 
-const MaterialCount = ({ location }: { location: ygopro.CardLocation }) => {
+const LiveMaterialCount = ({ location }: { location: ygopro.CardLocation }) => {
   // 素材增减不会修改宿主卡片，需要订阅素材本身的位置变化。
   const { inner } = useSnapshot(cardStore);
-  const count = inner.filter(
-    (card) =>
-      card.location.is_overlay &&
-      card.location.zone === location.zone &&
-      card.location.controller === location.controller &&
-      card.location.sequence === location.sequence,
-  ).length;
-  return (
-    <span
-      data-testid="field-card-materials"
-      title={i18next.t("Menu:HistoryMaterial")}
-    >
-      <StatIcon kind="materials" />
-      {count}
-    </span>
-  );
+  let count = 0;
+  for (const card of inner) {
+    const material = card.location;
+    if (
+      material.is_overlay &&
+      material.zone === location.zone &&
+      material.controller === location.controller &&
+      material.sequence === location.sequence
+    )
+      count++;
+  }
+  return <MaterialCount count={count} />;
 };
+
+const MaterialCount = ({ count }: { count: number }) => (
+  <span
+    data-testid="field-card-materials"
+    title={i18next.t("Menu:HistoryMaterial")}
+  >
+    <StatIcon kind="materials" />
+    {count}
+  </span>
+);
 
 const StatIcon = ({
   kind,

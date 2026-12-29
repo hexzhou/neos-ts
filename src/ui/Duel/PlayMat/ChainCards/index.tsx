@@ -1,5 +1,5 @@
 import { type CSSProperties } from "react";
-import { useSnapshot } from "valtio";
+import { type INTERNAL_Snapshot as Snapshot, useSnapshot } from "valtio";
 
 import { fetchCard, ygopro } from "@/api";
 import { duelAnimation, presentationDuration } from "@/infra/duelAnimation";
@@ -98,15 +98,40 @@ export const ChainCards = () => {
   );
 };
 
-/** 发动卡和对象各自保留编号，未知盖卡的标记只包含公开的连锁编号。 */
-export const CardChainMarkers = ({
-  card,
-  focusing,
-}: {
+type ChainEntries = Snapshot<typeof matStore>["chainCards"];
+
+interface CardChainProps {
   card: CardType;
   focusing: boolean;
-}) => {
+  publishedChains?: ChainEntries;
+  covered?: boolean;
+}
+
+/** 发动卡和对象各自保留编号，未知盖卡的标记只包含公开的连锁编号。 */
+export const CardChainMarkers = (props: CardChainProps) =>
+  props.publishedChains !== undefined ? (
+    <CardChainMarkerList {...props} chainCards={props.publishedChains} />
+  ) : (
+    <LiveCardChainMarkers {...props} />
+  );
+
+const LiveCardChainMarkers = ({ card, focusing }: CardChainProps) => {
   const { chainCards } = useSnapshot(matStore);
+  return (
+    <CardChainMarkerList
+      card={card}
+      focusing={focusing}
+      chainCards={chainCards}
+    />
+  );
+};
+
+const CardChainMarkerList = ({
+  card,
+  focusing,
+  covered,
+  chainCards,
+}: CardChainProps & { chainCards: ChainEntries }) => {
   // 无连锁时立刻短路，绝不订阅或遍历 cardStore.inner。
   if (chainCards.length === 0) return null;
   const { location } = card;
@@ -135,25 +160,36 @@ export const CardChainMarkers = ({
   if (!related) return null;
 
   if (!focusing && (location.zone === GRAVE || location.zone === REMOVED)) {
-    return (
-      <OutsideStackChainMarkers card={card} isFaceupOnField={isFaceupOnField} />
-    );
+    if (covered) return null;
+    if (covered === undefined) {
+      return (
+        <OutsideStackChainMarkers
+          card={card}
+          chainCards={chainCards}
+          isFaceupOnField={isFaceupOnField}
+        />
+      );
+    }
   }
   return (
-    <ActiveCardChainMarkers card={card} isFaceupOnField={isFaceupOnField} />
+    <ActiveCardChainMarkers
+      card={card}
+      chainCards={chainCards}
+      isFaceupOnField={isFaceupOnField}
+    />
   );
 };
 
-/** 仅对处于墓地/除外区且未在发动展示中的连锁卡订阅 cardStore.inner 以判断是否被上层牌遮挡。 */
-const OutsideStackChainMarkers = ({
-  card,
-  isFaceupOnField,
-}: {
+interface ChainMarkerProps {
   card: CardType;
   isFaceupOnField: boolean;
-}) => {
+  chainCards: ChainEntries;
+}
+
+/** DOM 决斗盘仅在需要判断外侧牌堆的遮挡时订阅卡片列表。 */
+const OutsideStackChainMarkers = (props: ChainMarkerProps) => {
   const { inner } = useSnapshot(cardStore);
-  const { location } = card;
+  const { location } = props.card;
   const covered = inner.some(
     (other) =>
       !other.location.is_overlay &&
@@ -161,20 +197,14 @@ const OutsideStackChainMarkers = ({
       other.location.controller === location.controller &&
       other.location.sequence > location.sequence,
   );
-  if (covered) return null;
-  return (
-    <ActiveCardChainMarkers card={card} isFaceupOnField={isFaceupOnField} />
-  );
+  return covered ? null : <ActiveCardChainMarkers {...props} />;
 };
 
 const ActiveCardChainMarkers = ({
   card,
   isFaceupOnField,
-}: {
-  card: CardType;
-  isFaceupOnField: boolean;
-}) => {
-  const { chainCards } = useSnapshot(matStore);
+  chainCards,
+}: ChainMarkerProps) => {
   const { location } = card;
   return (
     <>

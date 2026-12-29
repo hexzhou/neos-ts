@@ -19,18 +19,19 @@ import styles from "./index.module.scss";
 
 const { assetsPath } = useConfig();
 
-export const DeckResults: React.FC = memo(() => {
+export const DeckResults: React.FC<{ active: boolean }> = memo(({ active }) => {
   const snap = useSnapshot(mdproDeckStore.state);
   const { user } = useSnapshot(accountStore);
   const { message } = useFeedback();
   const { t: i18n } = useTranslation("DeckResults");
   useEffect(() => {
+    if (!active) return;
     mdproDeckStore.setAccount(user);
     if (!mdproDeckStore.state.loaded) void mdproDeckStore.load();
-  }, [user]);
+  }, [active, user]);
   useEffect(() => {
-    if (snap.error) message.error(snap.error);
-  }, [snap.errorRevision, snap.error, message]);
+    if (active && snap.error) message.error(snap.error);
+  }, [active, snap.errorRevision, snap.error, message]);
 
   const onChangePage = (page: number) => void mdproDeckStore.setPage(page);
 
@@ -75,7 +76,7 @@ export const DeckResults: React.FC = memo(() => {
 const MdproDeckBlock: React.FC<{
   deck: Snapshot<MdproDeckLike>;
   onlyMine: boolean;
-}> = ({ deck, onlyMine }) => {
+}> = memo(({ deck, onlyMine }) => {
   const { message, modal } = useFeedback();
   const deleting = useRef(false);
   const { t } = useTranslation("BuildDeck");
@@ -203,4 +204,4 @@ const MdproDeckBlock: React.FC<{
       </div>
     </Dropdown>
   );
-};
+});

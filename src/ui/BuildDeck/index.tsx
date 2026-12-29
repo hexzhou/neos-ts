@@ -10,7 +10,15 @@ import {
   UndoOutlined,
 } from "@ant-design/icons";
 import { HTML5toTouch } from "rdndmb-html5-to-touch";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useDragDropManager } from "react-dnd";
 import { DndProvider } from "react-dnd-multi-backend";
 import { useTranslation } from "react-i18next";
@@ -24,6 +32,7 @@ import {
   type INTERNAL_Snapshot as Snapshot,
   proxy,
   ref,
+  subscribe,
   useSnapshot,
 } from "valtio";
 import { subscribeKey } from "valtio/utils";
@@ -144,23 +153,33 @@ Component.displayName = "Build";
 
 const Workbench = () => {
   const dragDrop = useDragDropManager();
-  const [tour, setTour] = useState<{ step: Step; automatic: boolean }>();
+  const { progress } = useSnapshot(initStore.sqlite);
+  const [tour, setTour] = useState<
+    { step: Step; automatic: boolean } | undefined
+  >(() =>
+    initStore.sqlite.progress === 1 && !hasSeenDeckTour()
+      ? { step: steps[0], automatic: true }
+      : undefined,
+  );
+  const consideredAutoTour = useRef(progress === 1);
   const step = tour?.step;
-  const [showDecks, setShowDecks] = useState(false);
+  const [requestedDatabaseTab, requestDatabaseTab] = useState<{
+    showDecks: boolean;
+  }>();
   const startButton = useRef<HTMLButtonElement>(null);
   const visit = useCallback((next?: Step, automatic = false) => {
     if (next) {
       selectedCard.open = false;
       if (next === "Search" || next === "Add" || next === "Filter")
-        setShowDecks(false);
-      if (next === "Find" || next === "Use") setShowDecks(true);
+        requestDatabaseTab({ showDecks: false });
+      if (next === "Find" || next === "Use")
+        requestDatabaseTab({ showDecks: true });
     } else if (!automatic) {
       startButton.current?.focus({ preventScroll: true });
     }
     setTour(next ? { step: next, automatic } : undefined);
   }, []);
   const snapDecks = useSnapshot(deckStore);
-  const { progress } = useSnapshot(initStore.sqlite);
   const {
     deck: snapSelectedDeck,
     entryId,
@@ -176,8 +195,13 @@ const Workbench = () => {
   }, [progress]);
 
   useEffect(() => {
-    if (progress === 1 && !hasSeenDeckTour()) visit(steps[0], true);
+    if (progress !== 1 || consideredAutoTour.current) return;
+    consideredAutoTour.current = true;
+    if (!hasSeenDeckTour()) visit(steps[0], true);
   }, [progress, visit]);
+  useEffect(() => {
+    if (tour?.automatic) selectedCard.open = false;
+  }, [tour?.automatic]);
 
   const selectEntry = async (id: string) => {
     const select = async (discard = false) => {
@@ -332,8 +356,7 @@ const Workbench = () => {
               </div>
               <div className={styles.select}>
                 <DeckDatabase
-                  showMdproDecks={showDecks}
-                  setShowMdproDecks={setShowDecks}
+                  requestedTab={requestedDatabaseTab}
                   guideAdd={step === "Add"}
                 />
               </div>
@@ -351,6 +374,10 @@ const Workbench = () => {
 };
 
 const DECK_ZONE_TYPES = ["main", "extra", "side"] as const;
+const deckZoneScrollProps = { options: { update: { elementEvents: null } } };
+
+const subscribeDeckHeader = (notify: () => void) =>
+  subscribe(editDeckStore, notify);
 
 const DECK_ZONE_HEADING_KEYS: Record<Type, string> = {
   main: "MainZone",
@@ -418,10 +445,10 @@ const DeckNameInput: React.FC<{ disabled?: boolean }> = memo(({ disabled }) => {
 
 const EditorDeckZone: React.FC<{
   type: Type;
-  heading: string;
-  cards: readonly CardMeta[];
-  onSwitchCard: (type: Type, card: CardMeta, index?: number) => void;
-}> = memo(({ type, heading, cards, onSwitchCard }) => {
+}> = memo(({ type }) => {
+  const { t } = useTranslation("BuildDeck");
+  const cards = useSnapshot(editDeckStore)[type];
+  const { message } = useFeedback();
   const handleMouseUp = useCallback(
     (payload: DeckCardMouseUpEvent) => {
       const { event, card, index } = payload;
@@ -431,9 +458,21 @@ const EditorDeckZone: React.FC<{
           showSelectedCard(card, type);
           break;
         // 中键
-        case 1:
-          onSwitchCard(type, card, index);
+        case 1: {
+          const targetType = type === "side" ? primaryZone(card) : "side";
+          const { result, reason } = editDeckStore.canAdd(
+            card,
+            targetType,
+            type,
+          );
+          if (result) {
+            editDeckStore.remove(type, card, index);
+            editDeckStore.add(targetType, card);
+          } else {
+            message.error(reason);
+          }
           break;
+        }
         // 右键
         case 2:
           editDeckStore.remove(type, card, index);
@@ -443,14 +482,14 @@ const EditorDeckZone: React.FC<{
       }
       event.preventDefault();
     },
-    [type, onSwitchCard],
+    [type, message],
   );
 
   return (
     <DeckZone
       type={type}
-      heading={heading}
-      cards={cards as CardMeta[]}
+      heading={t(DECK_ZONE_HEADING_KEYS[type])}
+      cards={cards}
       canAdd={editDeckStore.canAdd}
       onChange={handleDeckZoneChange}
       onReorder={REORDER_HANDLERS[type]}
@@ -542,8 +581,7 @@ const DeckPageSettings = () => {
   );
 };
 
-/** 正在编辑的卡组 */
-export const DeckEditor: React.FC<{
+interface DeckEditorProps {
   cloud?: Snapshot<IDeck>;
   saving?: boolean;
   loading?: boolean;
@@ -556,198 +594,205 @@ export const DeckEditor: React.FC<{
   onSave: () => void;
   returnToRoom?: boolean;
   onReturnToRoom?: () => void;
-}> = ({
-  cloud,
-  saving,
-  loading,
-  saveError,
-  onSaveLocal,
-  onClear,
-  onReset,
-  onSave,
-  onShuffle,
-  onSort,
-  returnToRoom,
-  onReturnToRoom,
-}) => {
-  const { message } = useFeedback();
-  const { user } = useSnapshot(accountStore);
-  const requireLogin = useRequireLogin();
-  const snapEditDeck = useSnapshot(editDeckStore);
-  const edited = hasDeckEdits(snapEditDeck, cloud);
-  const saveDisabled = loading || (!!cloud && !edited);
-  const showSaveError = !!saveError && (!cloud || edited);
-  const [trainingOpen, setTrainingOpen] = useState(false);
+}
 
-  const { t: i18n } = useTranslation("BuildDeck");
-  // 中键换区域与右键删除都携带索引，保证操作用户选中的同名卡副本。
-  const handleSwitchCard = useCallback(
-    (type: Type, card: CardMeta, index?: number) => {
-      const targetType = type === "side" ? primaryZone(card) : "side";
-      const { result, reason } = editDeckStore.canAdd(card, targetType, type);
-      if (result) {
-        editDeckStore.remove(type, card, index);
-        editDeckStore.add(targetType, card);
-      } else {
-        message.error(reason);
-      }
-    },
-    [message],
-  );
+/** 正在编辑的卡组。各区域只订阅自己的卡片列表。 */
+export const DeckEditor: React.FC<DeckEditorProps> = memo((props) => (
+  <div className={styles.container}>
+    <DeckEditorHeader {...props} />
+    <ScrollableArea
+      className={styles["deck-zone"]}
+      scrollProps={deckZoneScrollProps}
+    >
+      {DECK_ZONE_TYPES.map((type) => (
+        <EditorDeckZone key={type} type={type} />
+      ))}
+    </ScrollableArea>
+  </div>
+));
 
-  const saveLabel = cloud ? i18n("SaveChanges") : i18n("SaveLocally");
-  return (
-    <div className={styles.container}>
-      <header className={styles.editorHeader} data-testid="deck-editor-header">
-        <div className={styles.draftBar}>
-          <div className={styles.draftIdentity}>
-            <DeckNameInput disabled={loading} />
-            <div
-              className={styles.saveStatus}
-              role="status"
-              data-testid="deck-save-status"
-              data-error={showSaveError}
-            >
-              {saving
-                ? i18n("Saving")
-                : showSaveError
-                ? i18n("SaveErrorWithRetry", { error: saveError })
-                : edited
-                ? i18n("UnsavedChanges")
-                : cloud
-                ? i18n("CloudDeckSaved")
-                : i18n("LocalDeck")}
+const DeckEditorHeader: React.FC<DeckEditorProps> = memo(
+  ({
+    cloud,
+    saving,
+    loading,
+    saveError,
+    onSaveLocal,
+    onClear,
+    onReset,
+    onSave,
+    onShuffle,
+    onSort,
+    returnToRoom,
+    onReturnToRoom,
+  }) => {
+    const { user } = useSnapshot(accountStore);
+    const requireLogin = useRequireLogin();
+    const readSummary = useCallback(
+      () =>
+        (hasDeckEdits(editDeckStore, cloud) ? 1 : 0) |
+        (editDeckStore.main.length ? 2 : 0),
+      [cloud],
+    );
+    const summary = useSyncExternalStore(subscribeDeckHeader, readSummary);
+    const edited = Boolean(summary & 1);
+    const canTrain = Boolean(summary & 2);
+    const saveDisabled = loading || (!!cloud && !edited);
+    const showSaveError = !!saveError && (!cloud || edited);
+    const [trainingOpen, setTrainingOpen] = useState(false);
+
+    const { t: i18n } = useTranslation("BuildDeck");
+    const saveLabel = cloud ? i18n("SaveChanges") : i18n("SaveLocally");
+    return (
+      <>
+        <header
+          className={styles.editorHeader}
+          data-testid="deck-editor-header"
+        >
+          <div className={styles.draftBar}>
+            <div className={styles.draftIdentity}>
+              <DeckNameInput disabled={loading} />
+              <div
+                className={styles.saveStatus}
+                role="status"
+                data-testid="deck-save-status"
+                data-error={showSaveError}
+              >
+                {saving
+                  ? i18n("Saving")
+                  : showSaveError
+                  ? i18n("SaveErrorWithRetry", { error: saveError })
+                  : edited
+                  ? i18n("UnsavedChanges")
+                  : cloud
+                  ? i18n("CloudDeckSaved")
+                  : i18n("LocalDeck")}
+              </div>
             </div>
-          </div>
-          <div className={styles.saveActions}>
-            {returnToRoom && onReturnToRoom && (
+            <div className={styles.saveActions}>
+              {returnToRoom && onReturnToRoom && (
+                <Button
+                  data-testid="deck-return-room"
+                  icon={<ArrowLeftOutlined />}
+                  onClick={onReturnToRoom}
+                >
+                  {i18n("ReturnToRoom")}
+                </Button>
+              )}
               <Button
-                data-testid="deck-return-room"
-                icon={<ArrowLeftOutlined />}
-                onClick={onReturnToRoom}
-              >
-                {i18n("ReturnToRoom")}
-              </Button>
-            )}
-            <Button
-              className={styles.editorSave}
-              type="primary"
-              size="small"
-              icon={<CheckOutlined />}
-              loading={saving}
-              disabled={saveDisabled}
-              data-testid="deck-save"
-              aria-label={saveLabel}
-              onClick={() => {
-                if (!cloud || requireLogin("EditorCloud")) onSave();
-              }}
-            >
-              {saveLabel}
-            </Button>
-            {!cloud && !user && (
-              <Button
-                type="text"
-                size="small"
-                disabled={saving || loading}
-                aria-haspopup="dialog"
-                onClick={() => requireLogin("EditorCloud")}
-              >
-                {i18n("DeckSelect:PublishCloud")}
-              </Button>
-            )}
-            {cloud && (
-              <Button
-                type="text"
-                size="small"
-                disabled={saving || loading}
-                onClick={onSaveLocal}
-              >
-                {i18n("DeckSelect:SaveLocalCopy")}
-              </Button>
-            )}
-          </div>
-        </div>
-        <div className={styles.editorActions}>
-          {[
-            {
-              label: i18n("Shuffle"),
-              icon: <SwapOutlined />,
-              onClick: onShuffle,
-            },
-            {
-              label: i18n("Sort"),
-              icon: <RetweetOutlined />,
-              onClick: onSort,
-            },
-            {
-              label: i18n("Clear"),
-              icon: <DeleteOutlined />,
-              onClick: onClear,
-            },
-            {
-              label: i18n("Reset"),
-              icon: <UndoOutlined />,
-              onClick: onReset,
-            },
-          ].map(({ label, ...props }) => (
-            <Tooltip key={label} title={label}>
-              <Button
-                type="text"
-                size="small"
-                disabled={loading}
-                aria-label={label}
-                {...props}
-              >
-                {label}
-              </Button>
-            </Tooltip>
-          ))}
-          <Tooltip title={i18n("QuestionCircleTooltip")}>
-            <Button
-              type="text"
-              size="small"
-              aria-label={i18n("QuestionCircleTooltip")}
-              icon={<QuestionCircleOutlined />}
-            />
-          </Tooltip>
-          {/* 训练使用当前编辑内容，完整说明仍在训练设置中展示。 */}
-          <div className={styles.editorTraining}>
-            <Tooltip title={i18n("TrainingCurrentDeck")}>
-              <Button
+                className={styles.editorSave}
                 type="primary"
                 size="small"
-                icon={<PlayCircleOutlined />}
-                data-testid="deck-start-training"
-                disabled={loading || !snapEditDeck.main.length}
-                onClick={() => setTrainingOpen(true)}
+                icon={<CheckOutlined />}
+                loading={saving}
+                disabled={saveDisabled}
+                data-testid="deck-save"
+                aria-label={saveLabel}
+                onClick={() => {
+                  if (!cloud || requireLogin("EditorCloud")) onSave();
+                }}
               >
-                {i18n("StartTraining")}
+                {saveLabel}
               </Button>
-            </Tooltip>
-            <SaveReplayButton previous alwaysVisible size="small" type="text" />
+              {!cloud && !user && (
+                <Button
+                  type="text"
+                  size="small"
+                  disabled={saving || loading}
+                  aria-haspopup="dialog"
+                  onClick={() => requireLogin("EditorCloud")}
+                >
+                  {i18n("DeckSelect:PublishCloud")}
+                </Button>
+              )}
+              {cloud && (
+                <Button
+                  type="text"
+                  size="small"
+                  disabled={saving || loading}
+                  onClick={onSaveLocal}
+                >
+                  {i18n("DeckSelect:SaveLocalCopy")}
+                </Button>
+              )}
+            </div>
           </div>
-        </div>
-      </header>
-      <ScrollableArea className={styles["deck-zone"]}>
-        {DECK_ZONE_TYPES.map((type) => (
-          <EditorDeckZone
-            key={type}
-            type={type}
-            heading={i18n(DECK_ZONE_HEADING_KEYS[type])}
-            cards={snapEditDeck[type]}
-            onSwitchCard={handleSwitchCard}
-          />
-        ))}
-      </ScrollableArea>
-      {/* 点击开始时再转换卡组，包含尚未保存的修改和拖动后的顺序。 */}
-      <TrainingModal
-        open={trainingOpen}
-        onClose={() => setTrainingOpen(false)}
-        getDeck={() => editingDeckToIDeck(editDeckStore)}
-      />
-    </div>
-  );
-};
+          <div className={styles.editorActions}>
+            {[
+              {
+                label: i18n("Shuffle"),
+                icon: <SwapOutlined />,
+                onClick: onShuffle,
+              },
+              {
+                label: i18n("Sort"),
+                icon: <RetweetOutlined />,
+                onClick: onSort,
+              },
+              {
+                label: i18n("Clear"),
+                icon: <DeleteOutlined />,
+                onClick: onClear,
+              },
+              {
+                label: i18n("Reset"),
+                icon: <UndoOutlined />,
+                onClick: onReset,
+              },
+            ].map(({ label, ...props }) => (
+              <Tooltip key={label} title={label}>
+                <Button
+                  type="text"
+                  size="small"
+                  disabled={loading}
+                  aria-label={label}
+                  {...props}
+                >
+                  {label}
+                </Button>
+              </Tooltip>
+            ))}
+            <Tooltip title={i18n("QuestionCircleTooltip")}>
+              <Button
+                type="text"
+                size="small"
+                aria-label={i18n("QuestionCircleTooltip")}
+                icon={<QuestionCircleOutlined />}
+              />
+            </Tooltip>
+            {/* 训练使用当前编辑内容，完整说明仍在训练设置中展示。 */}
+            <div className={styles.editorTraining}>
+              <Tooltip title={i18n("TrainingCurrentDeck")}>
+                <Button
+                  type="primary"
+                  size="small"
+                  icon={<PlayCircleOutlined />}
+                  data-testid="deck-start-training"
+                  disabled={loading || !canTrain}
+                  onClick={() => setTrainingOpen(true)}
+                >
+                  {i18n("StartTraining")}
+                </Button>
+              </Tooltip>
+              <SaveReplayButton
+                previous
+                alwaysVisible
+                size="small"
+                type="text"
+              />
+            </div>
+          </div>
+        </header>
+        {/* 点击开始时再转换卡组，包含尚未保存的修改和拖动后的顺序。 */}
+        <TrainingModal
+          open={trainingOpen}
+          onClose={() => setTrainingOpen(false)}
+          getDeck={() => editingDeckToIDeck(editDeckStore)}
+        />
+      </>
+    );
+  },
+);
 
 const CardQuantities = ({
   card,

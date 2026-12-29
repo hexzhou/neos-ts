@@ -11,6 +11,7 @@ import { resolveGameMessageCardCodes } from "@/api/ocgcore/replayReleasedCards";
 import { useConfig } from "@/config";
 import {
   callCardMove,
+  hasReplayLayoutOwner,
   mountedCards,
   waitForDuelStageMounted,
 } from "@/infra/duelPresentationBus";
@@ -112,7 +113,7 @@ export class LocalReplayStream {
         this.resolvedCache[index] = cached;
       }
       const opening = index === this.firstStart && !replayStore.seeking;
-      const startedAt = Date.now();
+      const startedAt = opening ? Date.now() : 0;
       const delay = opening ? replayDuration(useConfig().startDelay) : 0;
       await onMessage(
         new ReplayGameEvent(
@@ -269,23 +270,23 @@ export class LocalReplayStream {
           showCardModal({ meta: fetchCard(code) });
         }
         appliedSwapped = replayStore.swapped;
-        if (!inPlace || !beforeLayout || mountedCards.size === 0) {
-          beforeLayout = undefined;
-          swappedChanged = false;
-          return;
-        }
+        const previousLayout = beforeLayout;
+        const viewChanged = swappedChanged;
+        beforeLayout = undefined;
+        swappedChanged = false;
+        if (!inPlace || !previousLayout || mountedCards.size === 0) return;
+        if (hasReplayLayoutOwner()) return;
+
         const afterLayout = captureBoardLayoutSnapshot(
           cardStore.inner,
           matStore.deckReserved,
         );
         const uuids = computeCardsNeedingSpringSync(
-          beforeLayout,
+          previousLayout,
           afterLayout,
           cardStore.inner,
-          swappedChanged,
+          viewChanged,
         ).filter((uuid) => mountedCards.has(uuid));
-        beforeLayout = undefined;
-        swappedChanged = false;
         if (uuids.length > 0) {
           await Promise.all(
             uuids.map((uuid) => callCardMove(uuid, { immediate: true })),

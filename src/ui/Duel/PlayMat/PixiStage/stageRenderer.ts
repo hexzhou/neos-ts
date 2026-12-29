@@ -40,7 +40,7 @@ import {
 } from "../fieldGeometry";
 import { fieldRelations } from "../fieldRelations";
 import {
-  computeBoardStackMetrics,
+  computeExtraDeckStackIndices,
   isDefensePosition,
 } from "../ZoneCounts/perfHelpers";
 import { type DestructionVisualState, type PixiDuelAnimator } from "./animator";
@@ -60,6 +60,7 @@ import {
   projectPlanePoint,
   type ViewportProjectionParams,
 } from "./projection";
+import { StaticLayerCache } from "./staticLayerCache";
 
 const { DECK, EXTRA, GRAVE, HAND, MZONE, REMOVED, SZONE, TZONE } =
   ygopro.CardZone;
@@ -73,6 +74,29 @@ const {
 } = ygopro.CardPosition;
 
 const AVAILABLE_FIELD_ART = new Set<number>(availableArt);
+const BOARD_ZONES = [
+  computeBoardZoneGeometries(0),
+  computeBoardZoneGeometries(1),
+];
+const PILE_ZONES = [DECK, EXTRA, GRAVE, REMOVED];
+const PILE_KEYS = [0, 1].flatMap((controller) =>
+  PILE_ZONES.map((zone) => `${controller}-${zone}`),
+);
+const HIGHLIGHT = 1;
+const DISABLED = 2;
+const LINKED = 4;
+const HINTED = 8;
+const GLOWING = 16;
+
+function makeHintZoneKey(
+  zone: number,
+  controller: number,
+  sequence: number,
+): string {
+  return zone === MZONE
+    ? `monster:${zoneKey(controller, sequence)}`
+    : `${zone}:${controller}:${sequence}`;
+}
 
 /** 破坏特效与原版共用的十一块卡面区域，坐标归一化到卡图范围。 */
 const RAW_SHARD_VERTICES: readonly (readonly (readonly [number, number])[])[] =
@@ -459,6 +483,8 @@ export class PixiDuelStageRenderer {
 
   private fieldArtLayer = new Container();
   private boardGridGraphics = new Graphics();
+  private boardGlowFill = new Graphics();
+  private boardGlowStroke = new Graphics();
   private stackThicknessGraphics = new Graphics();
   private stackShuffleLayer = new Container();
   private overlayUnderlayLayer = new Container();
@@ -467,6 +493,25 @@ export class PixiDuelStageRenderer {
   private combatTextLayer = new Container();
   private vfxShardLayer = new Container();
   private vfxGraphics = new Graphics();
+
+  private readonly boardGridCache = new StaticLayerCache();
+  private readonly stackThicknessCache = new StaticLayerCache();
+  private readonly zoneSignature = new Uint8Array(BOARD_ZONES[0].length);
+  private readonly pileSignature = new Uint16Array(PILE_KEYS.length);
+  private readonly pileTops: (string | undefined)[] = [];
+  private hasBoardGlow = false;
+  private readonly piles = new Map<string, PileVisual>();
+  private readonly pilePool = new Map<string, PileVisual>(
+    PILE_KEYS.map((key) => [
+      key,
+      { cards: [], topIndex: -1, restingCount: 0, shuffling: false },
+    ]),
+  );
+  private extraStackIndices?: ReadonlyMap<string, number>;
+  private relations?: ReturnType<typeof fieldRelations>;
+  private readonly activeRelationUuids = new Set<string>();
+  private readonly overlayCounts = new Map<string, number>();
+  private readonly animatingOverlayHosts = new Set<string>();
 
   private fieldSprites: FieldArtVisualSet | null = null;
   private readonly cardSlotPool: CardVisualSlot[] = [];
@@ -488,8 +533,13 @@ export class PixiDuelStageRenderer {
   private destroyed = false;
   private needsRedraw = true;
   private hintExpiresAt = 0;
+  private hintTimestamp?: number;
+  private hintView = 0;
+  private hintZones?: typeof matStore.hint.zones;
+  private readonly hintedZones = new Set<string>();
   private hintTimer?: ReturnType<typeof setTimeout>;
   private previewStartedAt = new Map<string, number>();
+  private nextPreviewStartedAt = new Map<string, number>();
   private handleLostBound?: (event: Event) => void;
   private handleRestoredBound?: () => void;
 
@@ -554,6 +604,8 @@ export class PixiDuelStageRenderer {
     // 摘除 PixiJS TickerPlugin 默认每帧无条件执行的 app.render，由 renderFrame 独占提交并在静止态彻底停表休眠。
     app.ticker.stop();
     app.ticker.remove(app.render, app);
+    app.ticker.maxFPS = 0;
+    app.ticker.minFPS = 20;
 
     this.pool = new PixiCardTexturePool(() => {
       this.wake();
@@ -571,6 +623,8 @@ export class PixiDuelStageRenderer {
     app.stage.addChild(
       this.fieldArtLayer,
       this.boardGridGraphics,
+      this.boardGlowFill,
+      this.boardGlowStroke,
       this.stackThicknessGraphics,
       this.stackShuffleLayer,
       this.overlayUnderlayLayer,
@@ -587,14 +641,14 @@ export class PixiDuelStageRenderer {
 
     // 合并帧循环：单一 Pixi ticker 统一驱动 animator.step，盘面静止且无连续相位动画时调用 stop() 真正零 rAF / 零 WebGL 空转休眠
     app.ticker.add(() => {
-      if (this.destroyed || this.contextLost) {
+      if (this.destroyed || this.contextLost || this.isRestoringReplay()) {
         app.ticker.stop();
         Ticker.system.stop();
         return;
       }
       const nowMs = performance.now();
       Ticker.system.update(nowMs);
-      this.animator.step(nowMs, true);
+      this.animator.step(nowMs, true, 1000 / app.ticker.minFPS);
       if (
         !this.needsRedraw &&
         !this.animator.hasActiveMotion() &&
@@ -605,6 +659,14 @@ export class PixiDuelStageRenderer {
         return;
       }
       this.renderFrame(nowMs);
+      if (
+        !this.needsRedraw &&
+        !this.animator.hasActiveMotion() &&
+        !this.hasContinuousVisualAnimation()
+      ) {
+        app.ticker.stop();
+        Ticker.system.stop();
+      }
     });
 
     // 立即绘制首帧，仅在存在在途运动或连续相位特效时按需启动 ticker
@@ -627,10 +689,15 @@ export class PixiDuelStageRenderer {
       this.app &&
       !this.destroyed &&
       !this.contextLost &&
+      !this.isRestoringReplay() &&
       !this.app.ticker.started
     ) {
       this.app.ticker.start();
     }
+  }
+
+  private isRestoringReplay(): boolean {
+    return replayStore.seeking && !replayStore.renderPending;
   }
 
   resize(width: number, height: number): void {
@@ -751,11 +818,43 @@ export class PixiDuelStageRenderer {
     });
 
     this.storeUnsubscribers.push(
-      subscribe(cardStore, markCardsDirty),
-      subscribe(matStore, markCardsDirty),
+      subscribe(cardStore, () => {
+        this.extraStackIndices = undefined;
+        this.relations = undefined;
+        markCardsDirty();
+      }),
+      this.animator.subscribeActiveAnimationSet(markCardsDirty),
+      subscribe(matStore, (ops) => {
+        for (const [, [field, nestedField]] of ops) {
+          if (field === "chainCards") {
+            this.relations = undefined;
+            this.wake();
+          } else if (
+            field === "selfType" ||
+            field === "observerSide" ||
+            field === "deckReserved" ||
+            field === "attackDeclaration" ||
+            (field === "hint" &&
+              (nestedField === undefined ||
+                nestedField === "zones" ||
+                nestedField === "zoneHintAt"))
+          ) {
+            this.wake();
+          }
+        }
+      }),
       subscribe(placeStore, markDirty),
       subscribe(fieldInspection, markDirty),
-      subscribe(replayStore, markDirty),
+      subscribe(replayStore, (ops) => {
+        // 增量重放只更新协议状态，等牌面落位后再提交画布。
+        if (
+          ops.some(
+            ([, [field]]) => field === "renderPending" || field === "seeking",
+          ) &&
+          !this.isRestoringReplay()
+        )
+          this.wake();
+      }),
       subscribe(settingStore, markDirty),
       subscribe(appearanceStore, markDirty),
     );
@@ -921,7 +1020,8 @@ export class PixiDuelStageRenderer {
     }
     const slot = this.cardSlotPool[index];
     slot.root.visible = true;
-    slot.overlayGraphics.clear();
+    if (slot.overlayGraphics.context.instructions.length > 0)
+      slot.overlayGraphics.clear();
     return slot;
   }
 
@@ -1000,26 +1100,33 @@ export class PixiDuelStageRenderer {
     const cards = cardStore.inner;
     const piles = this.collectPiles(cards);
     const meController = isMe(0) ? 0 : 1;
+    const inspected = fieldInspection.hovered ?? fieldInspection.pinned;
+    const relations = (this.relations ??= fieldRelations(
+      cards,
+      matStore.chainCards,
+    ));
 
     // 1. 刷新当前场上/手牌/活跃显示卡的正面 URL 钉住集合并积极预热已知卡图
-    this.refreshPinnedFrontUrls(cards, piles);
-    for (const pinnedUrl of this.currentPinnedFrontUrls) {
-      pool.preloadFrontTexture(pinnedUrl, this.getPinnedFrontUrlsBound);
+    if (this.pinnedFrontUrlsDirty) {
+      this.refreshPinnedFrontUrls(cards, piles);
+      for (const pinnedUrl of this.currentPinnedFrontUrls) {
+        pool.preloadFrontTexture(pinnedUrl, this.getPinnedFrontUrlsBound);
+      }
     }
 
     // 2. 绘制柔和渐变遮罩的场地魔法背景艺术图
     this.renderFieldArtwork(cards, viewport, pool);
 
     // 3. 绘制 24+ 个棋盘格子底座、可选高亮、禁用红叉、连接与区域提示
-    this.renderBoardGrid(cards, meController, viewport, nowMs);
+    this.renderBoardGrid(cards, meController, viewport, nowMs, inspected);
 
     // 4. 底座和顶牌共用同一份静止牌统计，洗切时整叠改用逐张卡套。
-    this.renderStackThicknessAndShuffle(piles, viewport, pool);
+    this.renderStackThicknessAndShuffle(piles, viewport, pool, meController);
     // 5. 绘制可见卡片、素材和卡面特效。
-    this.renderCards(cards, piles, viewport, pool, nowMs);
+    this.renderCards(cards, piles, viewport, pool, nowMs, relations, inspected);
 
     // 6. 绘制关联贝塞尔虚线与攻击宣言光箭
-    this.renderRelationsAndAttack(cards, viewport);
+    this.renderRelationsAndAttack(relations, inspected, viewport);
 
     // 7. 绘制单批次多边形破坏破碎粒子
     this.renderDestructions(viewport, pool);
@@ -1089,157 +1196,173 @@ export class PixiDuelStageRenderer {
     }
   }
 
+  private clearZoneHints(): void {
+    clearTimeout(this.hintTimer);
+    this.hintTimer = undefined;
+    this.hintExpiresAt = 0;
+    this.hintedZones.clear();
+  }
+
+  private updateZoneHints(nowMs: number, meController: number): void {
+    const { zones, zoneHintAt } = matStore.hint;
+    const changed =
+      zoneHintAt !== this.hintTimestamp || zones !== this.hintZones;
+    if (changed) {
+      this.clearZoneHints();
+      this.hintTimestamp = zoneHintAt;
+      this.hintZones = zones;
+      // 协议提示保存的是墙上时钟时间；只在提示变化时转换到帧时钟。
+      const remaining =
+        zoneHintAt && zones?.length ? zoneHintAt + 1600 - Date.now() : 0;
+      if (remaining > 0) {
+        this.hintExpiresAt = nowMs + remaining;
+        this.hintTimer = setTimeout(() => {
+          this.clearZoneHints();
+          this.wake();
+        }, remaining + 16);
+      }
+    }
+
+    if (!this.hintExpiresAt || !zones) return;
+    if (nowMs >= this.hintExpiresAt) {
+      this.clearZoneHints();
+    } else if (changed || meController !== this.hintView) {
+      this.hintView = meController;
+      this.hintedZones.clear();
+      for (const { zone, controller, sequence } of zones) {
+        this.hintedZones.add(makeHintZoneKey(zone, controller, sequence));
+      }
+    }
+  }
+
   private renderBoardGrid(
     cards: readonly CardType[],
     meController: number,
     viewport: ViewportProjectionParams,
     nowMs: number,
+    inspected = fieldInspection.hovered ?? fieldInspection.pinned,
   ): void {
-    const g = this.boardGridGraphics;
-    g.clear();
-
-    const zones = computeBoardZoneGeometries(meController);
+    this.updateZoneHints(nowMs, meController);
+    const card = inspected ? cardStore.byUuid(inspected) : undefined;
+    const linkedZones =
+      card?.location.zone === MZONE ? linkedZoneKeys(card) : undefined;
+    const zones = BOARD_ZONES[meController];
     const snap = placeStore.inner;
-
-    // 悬停/固定卡的连接区高亮集合
-    const inspectedUuid = fieldInspection.hovered ?? fieldInspection.pinned;
-    let linkedSet: ReadonlySet<string> | null = null;
-    if (inspectedUuid) {
-      const inspectedCard = cardStore.byUuid(inspectedUuid);
-      if (inspectedCard) {
-        const computed = linkedZoneKeys(inspectedCard);
-        if (computed.size > 0) linkedSet = computed;
-      }
-    }
-
-    // 临时区域提示（1600ms 窗口）
-    const hint = matStore.hint;
-    let hintedSet: Set<string> | null = null;
-    if (
-      hint.zones?.length &&
-      hint.zoneHintAt &&
-      hint.zoneHintAt + 1600 > Date.now()
-    ) {
-      hintedSet = new Set<string>();
-      for (const hz of hint.zones) {
-        hintedSet.add(
-          hz.zone === MZONE
-            ? `monster:${zoneKey(hz.controller, hz.sequence)}`
-            : `${hz.zone}:${hz.controller}:${hz.sequence}`,
-        );
-      }
-    }
-    // 提示本身静止，到期只唤醒一次擦除高亮。
-    const expiresAt = hintedSet ? hint.zoneHintAt! + 1600 : 0;
-    if (expiresAt !== this.hintExpiresAt) {
-      clearTimeout(this.hintTimer);
-      this.hintExpiresAt = expiresAt;
-      if (expiresAt) {
-        this.hintTimer = setTimeout(
-          () => this.wake(),
-          Math.max(0, expiresAt - Date.now()) + 16,
-        );
-      }
-    }
-
-    // 检查己方牌堆是否存在可发动效果（黄光脉冲）
-    const glowingZones = new Set<number>();
+    let glowingZones = 0;
     for (let i = 0; i < cards.length; i++) {
       const c = cards[i];
+      const { zone, controller, is_overlay } = c.location;
       if (
-        !c.location.is_overlay &&
-        c.location.controller === meController &&
-        c.idleInteractivities.length > 0 &&
-        (c.location.zone === EXTRA ||
-          c.location.zone === GRAVE ||
-          c.location.zone === REMOVED)
+        !is_overlay &&
+        controller === meController &&
+        (zone === EXTRA || zone === GRAVE || zone === REMOVED) &&
+        c.idleInteractivities.length > 0
       ) {
-        glowingZones.add(c.location.zone);
+        glowingZones |= 1 << zone;
       }
     }
-
-    const pulse = settingStore.animation.enabled
-      ? 0.5 + 0.5 * Math.sin(nowMs * 0.004)
-      : 0.5;
 
     for (let i = 0; i < zones.length; i++) {
       const z = zones[i];
-      const state = this.resolveZoneState(z, snap, glowingZones);
-      const linked =
-        z.zone === MZONE &&
-        z.sequence !== undefined &&
-        linkedSet?.has(zoneKey(z.controller, z.sequence)) === true;
-      const hinted =
-        hintedSet !== null &&
-        z.sequence !== undefined &&
-        hintedSet.has(
-          z.zone === MZONE
-            ? `monster:${zoneKey(z.controller, z.sequence)}`
-            : `${z.zone}:${z.controller}:${z.sequence}`,
-        );
+      let state = this.resolveZoneState(z, snap);
+      if (z.sequence !== undefined && !(state & HIGHLIGHT)) {
+        if (
+          z.zone === MZONE &&
+          linkedZones?.has(zoneKey(z.controller, z.sequence))
+        ) {
+          state |= LINKED;
+        } else if (
+          this.hintedZones.size &&
+          this.hintedZones.has(
+            makeHintZoneKey(z.zone, z.controller, z.sequence),
+          )
+        ) {
+          state |= HINTED;
+        }
+      } else if (
+        z.sequence === undefined &&
+        z.isMeSide &&
+        glowingZones & (1 << z.zone)
+      ) {
+        state |= GLOWING;
+      }
+      this.zoneSignature[i] = state;
+    }
 
-      const center = projectPlanePoint(z.x, z.y, 0, viewport);
-      const scale = Math.max(0.01, viewport.scale) * center.k;
-      const w = z.width * scale;
-      const h = z.height * scale;
-      const rotRad = (z.rotationDeg * Math.PI) / 180;
+    if (
+      this.boardGridCache.changed(viewport, meController, this.zoneSignature)
+    ) {
+      const g = this.boardGridGraphics.clear();
+      const glowFill = this.boardGlowFill.clear();
+      const glowStroke = this.boardGlowStroke.clear();
+      this.hasBoardGlow = false;
+      for (let i = 0; i < zones.length; i++) {
+        const z = zones[i];
+        const state = this.zoneSignature[i];
+        const center = projectPlanePoint(z.x, z.y, 0, viewport);
+        const scale = Math.max(0.01, viewport.scale) * center.k;
+        const w = z.width * scale;
+        const h = z.height * scale;
+        const rotRad = (z.rotationDeg * Math.PI) / 180;
+        if (state & GLOWING) {
+          const corners = drawRotatedRectCorners(
+            center.u,
+            center.v,
+            w,
+            h,
+            rotRad,
+          );
+          glowFill.poly(corners).fill({ color: 0xdfea53 });
+          glowStroke
+            .poly(corners)
+            .stroke({ width: Math.max(2, 2.5 * scale), color: 0xdfea53 });
+          this.hasBoardGlow = true;
+        } else {
+          this.drawSingleBoardBlock(g, {
+            kind: z.kind,
+            cx: center.u,
+            cy: center.v,
+            w,
+            h,
+            rotRad,
+            scale,
+            highlight: Boolean(state & HIGHLIGHT),
+            disabled: Boolean(state & DISABLED),
+            linked: Boolean(state & LINKED),
+            hinted: Boolean(state & HINTED),
+          });
+        }
+      }
+    }
 
-      this.drawSingleBoardBlock(g, {
-        kind: z.kind,
-        cx: center.u,
-        cy: center.v,
-        w,
-        h,
-        rotRad,
-        scale,
-        highlight: state.highlight,
-        disabled: state.disabled,
-        glowing: state.glowing,
-        linked,
-        hinted,
-        pulse,
-      });
+    // 呼吸只更新透明度，棋盘与光晕的几何保持不变。
+    if (this.hasBoardGlow) {
+      const pulse = settingStore.animation.enabled
+        ? 0.5 + 0.5 * Math.sin(nowMs * 0.004)
+        : 0.5;
+      this.boardGlowFill.alpha = 0.24 + 0.16 * pulse;
+      this.boardGlowStroke.alpha = 0.75 + 0.25 * pulse;
     }
   }
 
   private resolveZoneState(
     z: BoardZoneGeometry,
     snap: typeof placeStore.inner,
-    glowingZones: ReadonlySet<number>,
-  ): { highlight: boolean; disabled: boolean; glowing: boolean } {
-    if (z.kind === "extra-monster" && z.sequence !== undefined) {
-      const idx = z.sequence - 5;
+  ): number {
+    if (z.sequence === undefined) return 0;
+    if (z.kind === "extra-monster") {
       const meBlock = snap[MZONE].me[z.sequence];
-      const opBlock = snap[MZONE].op[6 - idx];
-      return {
-        highlight: Boolean(meBlock?.interactivity || opBlock?.interactivity),
-        disabled: Boolean(meBlock?.disabled || opBlock?.disabled),
-        glowing: false,
-      };
+      const opBlock = snap[MZONE].op[11 - z.sequence];
+      return (
+        (meBlock?.interactivity || opBlock?.interactivity ? HIGHLIGHT : 0) |
+        (meBlock?.disabled || opBlock?.disabled ? DISABLED : 0)
+      );
     }
-    if (z.kind === "mzone" && z.sequence !== undefined) {
-      const block = (z.isMeSide ? snap[MZONE].me : snap[MZONE].op)[z.sequence];
-      return {
-        highlight: Boolean(block?.interactivity),
-        disabled: Boolean(block?.disabled),
-        glowing: false,
-      };
-    }
-    if (
-      (z.kind === "szone" || z.kind === "field") &&
-      z.sequence !== undefined
-    ) {
-      const block = (z.isMeSide ? snap[SZONE].me : snap[SZONE].op)[z.sequence];
-      return {
-        highlight: Boolean(block?.interactivity),
-        disabled: Boolean(block?.disabled),
-        glowing: false,
-      };
-    }
-    if (z.isMeSide && glowingZones.has(z.zone)) {
-      return { highlight: false, disabled: false, glowing: true };
-    }
-    return { highlight: false, disabled: false, glowing: false };
+    if (z.zone !== MZONE && z.zone !== SZONE) return 0;
+    const block = snap[z.zone][z.isMeSide ? "me" : "op"][z.sequence];
+    return (
+      (block?.interactivity ? HIGHLIGHT : 0) | (block?.disabled ? DISABLED : 0)
+    );
   }
 
   private drawSingleBoardBlock(
@@ -1254,10 +1377,8 @@ export class PixiDuelStageRenderer {
       scale: number;
       highlight: boolean;
       disabled: boolean;
-      glowing: boolean;
       linked: boolean;
       hinted: boolean;
-      pulse: number;
     },
   ): void {
     const {
@@ -1270,10 +1391,8 @@ export class PixiDuelStageRenderer {
       scale,
       highlight,
       disabled,
-      glowing,
       linked,
       hinted,
-      pulse,
     } = params;
     const isMainRow =
       kind === "mzone" || kind === "szone" || kind === "extra-monster";
@@ -1300,16 +1419,6 @@ export class PixiDuelStageRenderer {
         width: Math.max(1.5, 2 * scale),
         color: 0xe5c76a,
         alpha: 0.95,
-      });
-    } else if (glowing) {
-      g.poly(corners).fill({
-        color: 0xdfea53,
-        alpha: 0.24 + 0.16 * pulse,
-      });
-      g.poly(corners).stroke({
-        width: Math.max(2, 2.5 * scale),
-        color: 0xdfea53,
-        alpha: 0.75 + 0.25 * pulse,
       });
     } else if (isMainRow) {
       // 还原 Bg/index.module.scss 的 9px 切角科技框与对角光轨
@@ -1385,8 +1494,10 @@ export class PixiDuelStageRenderer {
 
   /** 活动牌与静止牌分开统计，避免探出的栈顶牌带走整叠底座。 */
   private collectPiles(cards: readonly CardType[]): Map<string, PileVisual> {
-    const { extraStackIndices } = computeBoardStackMetrics(cards);
-    const piles = new Map<string, PileVisual>();
+    const extraStackIndices = (this.extraStackIndices ??=
+      computeExtraDeckStackIndices(cards));
+    const piles = this.piles;
+    piles.clear();
     const active = this.animator.getActiveAnimationUuids();
     for (const card of cards) {
       const { controller, zone, sequence, is_overlay } = card.location;
@@ -1398,7 +1509,13 @@ export class PixiDuelStageRenderer {
       const key = `${controller}-${zone}`;
       let pile = piles.get(key);
       if (!pile) {
-        pile = { cards: [], topIndex: -1, restingCount: 0, shuffling: false };
+        pile = this.pilePool.get(key);
+        if (!pile) continue;
+        pile.cards.length = 0;
+        pile.top = undefined;
+        pile.topIndex = -1;
+        pile.restingCount = 0;
+        pile.shuffling = false;
         piles.set(key, pile);
       }
       if (zone === DECK) {
@@ -1414,6 +1531,13 @@ export class PixiDuelStageRenderer {
         pile.top = card;
       }
     }
+    for (let i = 0; i < PILE_KEYS.length; i++) {
+      const top = piles.get(PILE_KEYS[i])?.top?.uuid;
+      if (this.pileTops[i] !== top) {
+        this.pileTops[i] = top;
+        this.pinnedFrontUrlsDirty = true;
+      }
+    }
     return piles;
   }
 
@@ -1421,34 +1545,70 @@ export class PixiDuelStageRenderer {
     piles: ReadonlyMap<string, PileVisual>,
     viewport: ViewportProjectionParams,
     pool: PixiCardTexturePool,
+    meController = isMe(0) ? 0 : 1,
   ): void {
-    const g = this.stackThicknessGraphics;
-    g.clear();
+    this.renderStackThickness(piles, viewport, meController);
+    this.renderStackShuffle(piles, viewport, pool);
+  }
+
+  private renderStackShuffle(
+    piles: ReadonlyMap<string, PileVisual>,
+    viewport: ViewportProjectionParams,
+    pool: PixiCardTexturePool,
+  ): void {
     let usedShuffleSprites = 0;
     for (const pile of piles.values()) {
-      if (pile.shuffling) {
-        // 每张牌用自己的洗切进度投影，先落下的底牌仍然参与整叠绘制。
-        for (const card of pile.cards) {
-          if (!card) continue;
-          const pose = this.animator.getPose(card.uuid);
-          if (!pose) continue;
-          const { sequence } = card.location;
-          const quad = projectCardPose(
-            { ...pose, z: sequence, subZ: 0, ry: 180 },
-            viewport,
-            sequence,
-            0.96,
-          );
-          const sp = this.acquireShuffleSprite(usedShuffleSprites++);
-          sp.texture = pool.getSleeveTexture(resolveCardSleeveUrl(card));
-          sp.position.set(quad.center.u, quad.center.v);
-          sp.width = quad.projectedWidth;
-          sp.height = quad.projectedHeight;
-          sp.rotation = (quad.rotationDeg * Math.PI) / 180;
-          sp.alpha = 1;
-        }
-        continue;
+      if (!pile.shuffling) continue;
+      // 每张牌用自己的洗切进度投影，先落下的底牌仍然参与整叠绘制。
+      for (const card of pile.cards) {
+        if (!card) continue;
+        const pose = this.animator.getPose(card.uuid);
+        if (!pose) continue;
+        const { sequence } = card.location;
+        const quad = projectCardPose(
+          { ...pose, z: sequence, subZ: 0, ry: 180 },
+          viewport,
+          sequence,
+          0.96,
+        );
+        const sp = this.acquireShuffleSprite(usedShuffleSprites++);
+        sp.texture = pool.getSleeveTexture(resolveCardSleeveUrl(card));
+        sp.position.set(quad.center.u, quad.center.v);
+        sp.width = quad.projectedWidth;
+        sp.height = quad.projectedHeight;
+        sp.rotation = (quad.rotationDeg * Math.PI) / 180;
+        sp.alpha = 1;
       }
+    }
+    for (let i = usedShuffleSprites; i < this.stackShuffleSprites.length; i++) {
+      this.stackShuffleSprites[i].visible = false;
+    }
+  }
+
+  private renderStackThickness(
+    piles: ReadonlyMap<string, PileVisual>,
+    viewport: ViewportProjectionParams,
+    meController: number,
+  ): void {
+    for (let i = 0; i < PILE_KEYS.length; i++) {
+      const pile = piles.get(PILE_KEYS[i]);
+      this.pileSignature[i] =
+        pile?.top && !pile.shuffling && pile.restingCount > 1
+          ? pile.restingCount
+          : 0;
+    }
+    if (
+      !this.stackThicknessCache.changed(
+        viewport,
+        meController,
+        this.pileSignature,
+      )
+    )
+      return;
+
+    const g = this.stackThicknessGraphics.clear();
+    for (const pile of piles.values()) {
+      if (pile.shuffling) continue;
       const { top: card, restingCount: size } = pile;
       if (!card || size <= 1) continue;
       const { zone } = card.location;
@@ -1513,10 +1673,6 @@ export class PixiDuelStageRenderer {
           .stroke({ width: 1, color: 0xd8cdb8, alpha: 0.25 });
       }
     }
-
-    for (let i = usedShuffleSprites; i < this.stackShuffleSprites.length; i++) {
-      this.stackShuffleSprites[i].visible = false;
-    }
   }
 
   private renderCards(
@@ -1525,11 +1681,14 @@ export class PixiDuelStageRenderer {
     viewport: ViewportProjectionParams,
     pool: PixiCardTexturePool,
     nowMs: number,
+    relations = fieldRelations(cards, matStore.chainCards),
+    inspected = fieldInspection.hovered ?? fieldInspection.pinned,
   ): void {
     // 盖卡展开时整组层级一起回落，叠放次序只由实际深度决定。
     let setShuffleBase = 50;
-    const overlayCounts = new Map<string, number>();
-    const animatingOverlayHosts = new Set<string>();
+    const { overlayCounts, animatingOverlayHosts } = this;
+    overlayCounts.clear();
+    animatingOverlayHosts.clear();
     for (let i = 0; i < cards.length; i++) {
       const loc = cards[i].location;
       if (loc.zone !== MZONE && loc.zone !== SZONE) continue;
@@ -1548,10 +1707,8 @@ export class PixiDuelStageRenderer {
     }
 
     // 预计算活跃关联卡片集合（用于紫色描边）
-    const relations = fieldRelations(cards, matStore.chainCards);
-    const hoveredUuid = fieldInspection.hovered;
-    const inspected = hoveredUuid ?? fieldInspection.pinned;
-    const activeRelationUuids = new Set<string>();
+    const { activeRelationUuids } = this;
+    activeRelationUuids.clear();
     if (inspected) {
       for (const rel of relations) {
         if (rel.source.uuid === inspected || rel.target.uuid === inspected) {
@@ -1569,7 +1726,8 @@ export class PixiDuelStageRenderer {
       ? 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(nowMs * 0.00314))
       : 0.675;
     const streamPhase = animate ? (nowMs % 2000) / 2000 : 0;
-    const previews = new Map<string, number>();
+    const previews = this.nextPreviewStartedAt;
+    previews.clear();
 
     for (let i = 0; i < cards.length; i++) {
       const card = cards[i];
@@ -1601,11 +1759,7 @@ export class PixiDuelStageRenderer {
 
       const knownHand = zone === HAND && card.code > 0;
       const isHoveredMyHand = this.animator.isHandCardLifted(card.uuid);
-      const visualPose = this.animator.getVisualPose(
-        card,
-        pose,
-        isHoveredMyHand,
-      );
+      const visualPose = this.animator.getVisualPose(card, pose);
 
       // 若是拥有超量素材的场上宿主，在其下方绘制 1~3 层错位素材卡背
       if (
@@ -1751,16 +1905,6 @@ export class PixiDuelStageRenderer {
 
       // 卡片特效叠加层（无效标志、手牌悬停亮边、发光描边、聚焦脉冲、取对象流光）
       const og = slot.overlayGraphics;
-      const poly = [
-        quad.tl.x,
-        quad.tl.y,
-        quad.tr.x,
-        quad.tr.y,
-        quad.br.x,
-        quad.br.y,
-        quad.bl.x,
-        quad.bl.y,
-      ];
       const scale = Math.max(0.01, viewport.scale) * quad.center.k;
 
       // 原版无效卡表现：柔和保留卡面并居中叠加 50% 卡宽的 disabled.png 图标
@@ -1807,6 +1951,31 @@ export class PixiDuelStageRenderer {
             zone === SZONE ||
             zone === HAND ||
             zone === TZONE));
+      const relationActive = activeRelationUuids.has(card.uuid);
+      const focusFlash = flags.focusing && visualPose.focusFlash > 0.005;
+      const focusOutline =
+        visualPose.focusActive && visualPose.focusOpacity > 0.01;
+      if (
+        !glowing &&
+        !shining &&
+        !isHoveredMyHand &&
+        !relationActive &&
+        !focusFlash &&
+        !focusOutline &&
+        !card.targeted
+      )
+        continue;
+
+      const poly = [
+        quad.tl.x,
+        quad.tl.y,
+        quad.tr.x,
+        quad.tr.y,
+        quad.br.x,
+        quad.br.y,
+        quad.bl.x,
+        quad.bl.y,
+      ];
 
       if (glowing || shining) {
         const strokeColor = glowing ? 0x0099ff : 0x74f5ba;
@@ -1847,7 +2016,7 @@ export class PixiDuelStageRenderer {
         });
       }
 
-      if (activeRelationUuids.has(card.uuid)) {
+      if (relationActive) {
         og.poly(poly).stroke({
           width: Math.max(2, 2.5 * scale),
           color: 0xc6a5f5,
@@ -1856,7 +2025,7 @@ export class PixiDuelStageRenderer {
       }
 
       // 发动效果卡面白色强光泛白闪烁脉冲层（对照原版 .focusing .cover::before 峰值 ~0.48 强光闪烁）
-      if (flags.focusing && visualPose.focusFlash > 0.005) {
+      if (focusFlash) {
         const flashAlpha = 0.48 * Math.min(1, visualPose.focusFlash);
         og.poly(poly).fill({
           color: 0xffffff,
@@ -1871,7 +2040,7 @@ export class PixiDuelStageRenderer {
       }
 
       // 发动聚焦双层柔和扩散光晕框（对照原版 .focus outline + blur(2.6px) 柔光扩散）
-      if (visualPose.focusActive && visualPose.focusOpacity > 0.01) {
+      if (focusOutline) {
         const fOpacity = Math.min(1, visualPose.focusOpacity);
         const fScaleInner = visualPose.focusScale;
         const fScaleOuter = fScaleInner + 0.045;
@@ -1976,6 +2145,7 @@ export class PixiDuelStageRenderer {
       }
     }
 
+    this.nextPreviewStartedAt = this.previewStartedAt;
     this.previewStartedAt = previews;
     // 隐藏未用到的槽位
     for (let i = usedSlots; i < this.cardSlotPool.length; i++) {
@@ -1987,18 +2157,17 @@ export class PixiDuelStageRenderer {
   }
 
   private renderRelationsAndAttack(
-    cards: readonly CardType[],
+    relations: ReturnType<typeof fieldRelations>,
+    inspected: string | null,
     viewport: ViewportProjectionParams,
   ): void {
     if (this.attackLabel) this.attackLabel.visible = false;
     const g = this.relationGraphics;
-    g.clear();
+    if (g.context.instructions.length > 0) g.clear();
     const scale = Math.max(0.01, viewport.scale);
 
     // 1. 活跃关联贝塞尔虚线（与 FieldConnections/index.tsx 数学曲线严格同源）
-    const inspected = fieldInspection.hovered ?? fieldInspection.pinned;
     if (inspected) {
-      const relations = fieldRelations(cards, matStore.chainCards);
       for (const rel of relations) {
         if (
           !faceupField(rel.source) ||
@@ -2195,7 +2364,7 @@ export class PixiDuelStageRenderer {
     pool: PixiCardTexturePool,
   ): void {
     const g = this.vfxGraphics;
-    g.clear();
+    if (g.context.instructions.length > 0) g.clear();
     const list = this.animator.getDestructions();
     let usedShardMeshes = 0;
 

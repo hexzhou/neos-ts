@@ -1,7 +1,8 @@
 .main,
 .extra,
 .side {
-  transition: 0.2s;
+  contain: layout style;
+  transition: background-color 0.2s;
   position: relative;
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
   padding: 0.75rem;

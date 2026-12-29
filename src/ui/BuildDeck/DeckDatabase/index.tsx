@@ -9,6 +9,8 @@ import {
 import { isEqual } from "lodash-es";
 import { OverlayScrollbarsComponentRef } from "overlayscrollbars-react";
 import React, {
+  memo,
+  startTransition,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -18,7 +20,7 @@ import React, {
 } from "react";
 import { useDrop } from "react-dnd";
 import { useTranslation } from "react-i18next";
-import { ref as storeRef, snapshot, useSnapshot } from "valtio";
+import { ref as storeRef, useSnapshot } from "valtio";
 
 import { CardMeta, searchCardAsync } from "@/api";
 import { deckPoolIssue, inDeckPool } from "@/api/deckPool";
@@ -47,12 +49,59 @@ import { focusAtCurrentZoom } from "../utils";
 import { CardResults } from "./CardResults";
 import { DeckResults } from "./DeckResults";
 
+const EMPTY_RESULTS: readonly CardMeta[] = [];
+const defaultSort = (a: CardMeta, b: CardMeta) => a.id - b.id;
+const searchScrollProps = {
+  defer: false,
+  options: { update: { elementEvents: null } },
+};
+
+type SearchPool = Pick<
+  typeof banlistStore,
+  "environment" | "pool408" | "pool1103"
+>;
+
+interface SearchBatch {
+  sequence: number;
+  pool: SearchPool;
+  cards: readonly CardMeta[];
+}
+
+function readSearchPool(): SearchPool {
+  const { environment, pool408, pool1103 } = banlistStore;
+  return { environment, pool408, pool1103 };
+}
+
+function sameSearchPool(a: SearchPool, b: SearchPool) {
+  return (
+    a.environment === b.environment &&
+    (a.environment !== "408" || a.pool408 === b.pool408) &&
+    (a.environment !== "1103" || a.pool1103 === b.pool1103)
+  );
+}
+
 /** 卡片库，选择卡片加入正在编辑的卡组 */
 export const DeckDatabase: React.FC<{
-  showMdproDecks: boolean;
-  setShowMdproDecks: (show: boolean) => void;
+  requestedTab?: { showDecks: boolean };
   guideAdd: boolean;
-}> = ({ showMdproDecks, setShowMdproDecks, guideAdd }) => {
+}> = memo(({ requestedTab, guideAdd }) => {
+  const [tab, setTab] = useState({
+    request: requestedTab,
+    showDecks: requestedTab?.showDecks ?? false,
+  });
+  // 手动切换只更新卡库面板；引导仍可独立指定目标标签。
+  if (tab.request !== requestedTab) {
+    setTab({
+      request: requestedTab,
+      showDecks: requestedTab?.showDecks ?? tab.showDecks,
+    });
+  }
+  const { showDecks: showMdproDecks } = tab;
+  const setShowMdproDecks = (showDecks: boolean) => {
+    setTab((current) =>
+      current.showDecks === showDecks ? current : { ...current, showDecks },
+    );
+  };
   const requireLogin = useRequireLogin();
   const [filterOpen, setFilterOpen] = useState(false);
   const filterButton = useRef<HTMLButtonElement>(null);
@@ -95,12 +144,12 @@ export const DeckDatabase: React.FC<{
   const [searchConditions, setSearchConditions] = useState<FtsConditions>(
     emptySearchConditions,
   );
-  const [searchCardResult, setSearchCardResult] = useState<CardMeta[]>([]);
-  const [pendingSearch, setPendingSearch] = useState(false);
-
-  const defaultSort = (a: CardMeta, b: CardMeta) => a.id - b.id;
-  const sortRef = useRef<(a: CardMeta, b: CardMeta) => number>(defaultSort);
+  const [searchBatch, setSearchBatch] = useState<SearchBatch>();
+  const [requestedSearch, setRequestedSearch] = useState(0);
+  const [sort, setSort] = useState(() => defaultSort);
   const searchSeqRef = useRef(0);
+  const [visitedDecks, setVisitedDecks] = useState(showMdproDecks);
+  if (showMdproDecks && !visitedDecks) setVisitedDecks(true);
   const [sortEdited, setSortEdited] = useState(false);
 
   const { onlyMine, total } = useSnapshot(mdproDeckStore.state);
@@ -108,8 +157,7 @@ export const DeckDatabase: React.FC<{
   const setSearchWord = showMdproDecks ? setDeckQuery : setCardQuery;
 
   const setSortRef = (sort: (a: CardMeta, b: CardMeta) => number) => {
-    sortRef.current = sort;
-    setSearchCardResult((cards) => [...cards].sort(sort));
+    startTransition(() => setSort(() => sort));
     setSortEdited(true);
   };
 
@@ -140,8 +188,24 @@ export const DeckDatabase: React.FC<{
   ).map(([label, onClick], key) => ({ key, label, onClick }));
 
   const selection = useSnapshot(banlistStore);
-  const { environment, pool408, pool1103 } = selection;
-  const issue = deckPoolIssue(selection);
+  const { environment } = selection;
+  const pool408 = environment === "408" ? selection.pool408 : undefined;
+  const pool1103 = environment === "1103" ? selection.pool1103 : undefined;
+  const issue = deckPoolIssue({ environment, pool408, pool1103 });
+  const currentPool =
+    !!searchBatch &&
+    sameSearchPool(searchBatch.pool, { environment, pool408, pool1103 });
+  const pendingSearch =
+    !currentPool || (searchBatch?.sequence ?? 0) < requestedSearch;
+  const searchCardResult = useMemo(() => {
+    if (!currentPool || !searchBatch?.cards.length) return EMPTY_RESULTS;
+    return searchBatch.cards
+      .filter(
+        (card) =>
+          !isToken(card.data.type ?? 0) && inDeckPool(card, searchBatch.pool),
+      )
+      .sort(sort);
+  }, [currentPool, searchBatch, sort]);
   const [attempt, setAttempt] = useState(0);
   useLayoutEffect(() => {
     if (environment !== "408") return;
@@ -165,38 +229,40 @@ export const DeckDatabase: React.FC<{
     };
   }, [environment, attempt]);
 
-  const searchPool = async (conditions: FtsConditions) => {
-    const seq = ++searchSeqRef.current;
-    const pool = snapshot(banlistStore);
+  const searchPool = async (conditions: FtsConditions, initialLoad = false) => {
+    const sequence = ++searchSeqRef.current;
+    const pool = readSearchPool();
+    const isCurrent = () =>
+      sequence === searchSeqRef.current && sameSearchPool(pool, banlistStore);
+    const publish = (cards: readonly CardMeta[]) => {
+      if (!isCurrent()) return;
+      const next = { sequence, pool, cards };
+      startTransition(() => {
+        setSearchBatch((previous) =>
+          previous && previous.sequence > sequence ? previous : next,
+        );
+      });
+    };
+    // 初次加载没有可点击的旧结果，不为同一禁用状态额外提交一帧。
+    if (!initialLoad || searchCardResult.length > 0)
+      setRequestedSearch(sequence);
     if (deckPoolIssue(pool)) {
-      setSearchCardResult([]);
-      setPendingSearch(false);
+      publish(EMPTY_RESULTS);
       return;
     }
+
     const params = { query: cardQuery, conditions, namesOnly };
-    setPendingSearch(true);
+    // 1103 和 Worker 不可用时会在主线程检索，先交还控制权给提交按钮与筛选弹窗。
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    if (!isCurrent()) return;
     try {
       const cards =
         pool.environment === "1103"
-          ? pool.pool1103?.search(params) ?? []
+          ? pool.pool1103?.search(params) ?? EMPTY_RESULTS
           : await searchCardAsync(params);
-      if (
-        seq !== searchSeqRef.current ||
-        pool.environment !== banlistStore.environment ||
-        pool.pool408 !== banlistStore.pool408
-      )
-        return;
-      setSearchCardResult(
-        cards
-          .filter(
-            (card) => !isToken(card.data.type ?? 0) && inDeckPool(card, pool),
-          )
-          .sort(sortRef.current),
-      );
+      publish(cards);
     } catch {
-      if (seq === searchSeqRef.current) setSearchCardResult([]);
-    } finally {
-      if (seq === searchSeqRef.current) setPendingSearch(false);
+      publish(EMPTY_RESULTS);
     }
   };
 
@@ -206,9 +272,8 @@ export const DeckDatabase: React.FC<{
   };
 
   // 切换卡池先清空旧视图。即使正在浏览卡组广场，也只刷新本地检索。
-  useLayoutEffect(() => {
-    setSearchCardResult([]);
-    void searchPool(searchConditions);
+  useEffect(() => {
+    void searchPool(searchConditions, true);
     return () => {
       searchSeqRef.current++;
     };
@@ -228,7 +293,6 @@ export const DeckDatabase: React.FC<{
 
   /** 滚动条的ref，用来在翻页之后快速回顶并向虚拟列表提供精确滚动视口 */
   const ref = useRef<OverlayScrollbarsComponentRef<"div">>(null);
-  const [scrollVersion, setScrollVersion] = useState(0);
   const getScrollElement = useCallback((): HTMLElement | null => {
     const viewport = ref.current?.osInstance()?.elements().viewport;
     if (viewport instanceof HTMLElement) return viewport;
@@ -241,15 +305,6 @@ export const DeckDatabase: React.FC<{
     }
     return null;
   }, []);
-  const scrollProps = useMemo(
-    () => ({
-      defer: false,
-      events: {
-        initialized: () => setScrollVersion((version) => version + 1),
-      },
-    }),
-    [],
-  );
   const scrollToTop = useCallback(() => {
     const viewport = getScrollElement();
     if (viewport) viewport.scrollTop = 0;
@@ -401,47 +456,52 @@ export const DeckDatabase: React.FC<{
       <ScrollableArea
         className={styles["search-cards-container"]}
         ref={ref}
-        scrollProps={scrollProps}
+        scrollProps={searchScrollProps}
       >
-        {showMdproDecks ? (
-          <DeckResults />
-        ) : issue === "BuildDeck:Load408Failed" ? (
-          <div role="alert" className={styles.poolError}>
-            {t(issue)}
-            <Button onClick={() => setAttempt((value) => value + 1)}>
-              {t("RetryPool")}
-            </Button>
-          </div>
-        ) : issue ? (
-          <Loading />
-        ) : (
-          <div
-            style={{ display: "contents" }}
-            ref={(node) => {
-              // 保留虚拟列表和已有拖拽源，等待最新一轮结果时禁止从旧卡片发起交互。
-              if (node) node.inert = pendingSearch;
-            }}
-            onMouseUpCapture={(event) => {
-              if (pendingSearch && (event.button === 1 || event.button === 2))
-                event.stopPropagation();
-            }}
-            onDragStartCapture={(event) => {
-              if (pendingSearch) {
-                event.preventDefault();
-                event.stopPropagation();
-              }
-            }}
-          >
-            <CardResults
-              guideAdd={guideAdd}
-              results={searchCardResult}
-              scrollToTop={scrollToTop}
-              getScrollElement={getScrollElement}
-              scrollVersion={scrollVersion}
-            />
+        <div hidden={showMdproDecks} className={styles.resultPane}>
+          {issue === "BuildDeck:Load408Failed" ? (
+            <div role="alert" className={styles.poolError}>
+              {t(issue)}
+              <Button onClick={() => setAttempt((value) => value + 1)}>
+                {t("RetryPool")}
+              </Button>
+            </div>
+          ) : issue ? (
+            <Loading />
+          ) : (
+            <div
+              style={{ display: "contents" }}
+              ref={(node) => {
+                // 保留虚拟列表和已有拖拽源，等待最新一轮结果时禁止从旧卡片发起交互。
+                if (node) node.inert = pendingSearch;
+              }}
+              onMouseUpCapture={(event) => {
+                if (pendingSearch && (event.button === 1 || event.button === 2))
+                  event.stopPropagation();
+              }}
+              onDragStartCapture={(event) => {
+                if (pendingSearch) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                }
+              }}
+            >
+              <CardResults
+                active={!showMdproDecks}
+                guideAdd={guideAdd && !showMdproDecks}
+                results={searchCardResult}
+                scrollToTop={scrollToTop}
+                getScrollElement={getScrollElement}
+              />
+            </div>
+          )}
+        </div>
+        {visitedDecks && (
+          <div hidden={!showMdproDecks} className={styles.resultPane}>
+            <DeckResults active={showMdproDecks} />
           </div>
         )}
       </ScrollableArea>
     </div>
   );
-};
+});

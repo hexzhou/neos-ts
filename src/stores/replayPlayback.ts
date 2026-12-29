@@ -151,6 +151,7 @@ interface ReplayInspection {
 interface SeekRequest {
   inspection?: ReplayInspection;
   index: number;
+  beforeRestore?: Promise<void>;
   resolve: (completed: boolean) => void;
 }
 
@@ -209,12 +210,16 @@ export class ReplayPlayback {
 
   setTimeline(messages: (string | undefined)[]) {
     this.timelineMessages = messages.slice();
-    this.state.keyframes = messages.flatMap((msg, index) =>
-      matchesAdvanceMask(DEFAULT_REPLAY_ADVANCE_MASK, msg) ? [index] : [],
-    );
-    this.state.turns = messages.flatMap((msg, index) =>
-      msg === "new_turn" ? [index] : [],
-    );
+    const keyframes: number[] = [];
+    const turns: number[] = [];
+    for (let i = 0; i < messages.length; i++) {
+      const message = messages[i];
+      if (matchesAdvanceMask(DEFAULT_REPLAY_ADVANCE_MASK, message))
+        keyframes.push(i);
+      if (message === "new_turn") turns.push(i);
+    }
+    this.state.keyframes = keyframes;
+    this.state.turns = turns;
   }
 
   setSpeed(speed: number) {
@@ -261,7 +266,9 @@ export class ReplayPlayback {
     this.state.revision += 1;
     this.activeAdvanceMask = undefined;
     const promise = new Promise<boolean>((resolve) => {
-      const request = { index: target, resolve, inspection };
+      // 定位状态先交给界面提交，快照恢复仍须等待当前消息处理完成。
+      const beforeRestore = inspection ? undefined : this.delay(0);
+      const request = { index: target, resolve, inspection, beforeRestore };
       this.seekRequest = request;
       this.session!.seek = request;
     });
@@ -272,10 +279,10 @@ export class ReplayPlayback {
   }
 
   previous() {
-    const previous = this.state.keyframes
-      .filter((index) => index < this.state.currentIndex)
-      .at(-1);
-    return this.seek(previous ?? 0);
+    const { currentIndex, keyframes } = this.state;
+    return this.seek(
+      keyframes[firstIndexAfter(keyframes, currentIndex - 1) - 1] ?? 0,
+    );
   }
 
   restart() {
@@ -283,10 +290,8 @@ export class ReplayPlayback {
   }
 
   nextTurn() {
-    return this.seek(
-      this.state.turns.find((index) => index > this.state.currentIndex) ??
-        this.state.total - 1,
-    );
+    const { turns, currentIndex, total } = this.state;
+    return this.seek(turns[firstIndexAfter(turns, currentIndex)] ?? total - 1);
   }
 
   swapView() {
@@ -406,6 +411,10 @@ export class ReplayPlayback {
         if (session.seek) {
           const request = session.seek;
           session.seek = undefined;
+          if (request.beforeRestore) {
+            await request.beforeRestore;
+            if (this.session !== session || session.closed) return;
+          }
           const seekPlan =
             !request.inspection && session.checkpoints?.prepareSeek
               ? session.checkpoints.prepareSeek(request.index)
@@ -444,7 +453,9 @@ export class ReplayPlayback {
               await this.delay(0);
               if (this.session !== session || session.closed) return;
             }
-            // 包含目标消息本身，完成时牌面应显示该动作执行后的状态。
+            // 包含目标消息本身。按用时和消息数分批，给输入和渲染留出帧内时间。
+            let batchStart = startIndex;
+            let deadline = performance.now() + 4;
             for (
               let index = startIndex;
               index <= request.index &&
@@ -458,12 +469,13 @@ export class ReplayPlayback {
                 index,
                 this.timelineMessages[index],
               );
-              // 重建跳过演出，每 10 条增量消息交还一次事件循环，保持长录像与 64 帧跳帧零 >50ms 长任务。
               if (
                 index < request.index &&
-                (index - startIndex + 1) % 10 === 0
+                (index - batchStart + 1 >= 10 || performance.now() >= deadline)
               ) {
                 await this.delay(0);
+                batchStart = index + 1;
+                deadline = performance.now() + 4;
               }
               if (this.session !== session || session.closed) return;
               const inspect = request.inspection?.records.has(index);
@@ -554,3 +566,14 @@ const matchesAdvanceMask = (advanceMask: number, gameMsg?: string) => {
   const flag = GAME_MSG_ADVANCE_FLAGS[gameMsg];
   return flag !== undefined && (advanceMask & flag) !== 0;
 };
+
+function firstIndexAfter(positions: readonly number[], index: number): number {
+  let lo = 0;
+  let hi = positions.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (positions[mid] <= index) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}

@@ -725,6 +725,7 @@
   justify-content: center;
 }
 .neos-modal {
+  contain: layout style;
   max-width: calc(100vw - 24px);
   margin: auto;
   pointer-events: auto;
@@ -779,6 +780,7 @@
   padding-top: 40px;
 }
 .neos-drawer {
+  contain: layout style;
   position: fixed;
   inset: 0;
   pointer-events: none;

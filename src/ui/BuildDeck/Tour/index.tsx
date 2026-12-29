@@ -228,16 +228,17 @@ export function DeckTour({
   const panel = useRef<HTMLDivElement>(null);
   const next = useRef<HTMLButtonElement>(null);
   const focusedStep = useRef<Step>();
-  const [layout, setLayout] = useState<Layout>(() => ({ screen: viewport() }));
+  const [layout, setLayout] = useState<Layout>(() => ({
+    screen: viewport(),
+    paused: true,
+  }));
 
   useLayoutEffect(() => {
     let current: HTMLElement | null = null;
-    let frame = 0;
+    let frame: number | undefined;
     let addingFirstCard = false;
     let observed = new Set<Element>();
     const update = () => {
-      const screen = viewport();
-      const origin = layer.current!.getBoundingClientRect();
       // The initial curtain and route veil are independent of this portal.
       const paused =
         !!find('[data-testid="site-entrance"]') ||
@@ -245,16 +246,24 @@ export function DeckTour({
         Array.from(
           document.querySelectorAll('.neos-modal[role="dialog"]'),
         ).some((dialog) => dialog.getClientRects().length);
+      if (paused) {
+        setLayout((previous) =>
+          previous.paused ? previous : { ...previous, paused: true },
+        );
+        return;
+      }
+      const screen = viewport();
+      const origin = layer.current!.getBoundingClientRect();
       // Another tab may have shown the guide while this page was covered.
       // Cancel before scrolling the editor or moving keyboard focus.
-      if (!paused && automatic && !focusedStep.current && hasSeenDeckTour()) {
+      if (automatic && !focusedStep.current && hasSeenDeckTour()) {
         onVisit(undefined, true);
         return;
       }
       const { target, destination, hint, instruction, needsCard, avoid } =
         targets(step, addingFirstCard);
       addingFirstCard = !!needsCard;
-      if (!paused && target && target !== current) {
+      if (target && target !== current) {
         current = target;
         if (!target.closest('[role="menu"],[data-testid="deck-card-detail"]')) {
           target.scrollIntoView({ block: "center", inline: "nearest" });
@@ -291,11 +300,14 @@ export function DeckTour({
       setLayout((previous) => (isEqual(previous, value) ? previous : value));
     };
     const schedule = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(update);
+      if (frame !== undefined) return;
+      frame = requestAnimationFrame(() => {
+        frame = undefined;
+        update();
+      });
     };
     const resize = new ResizeObserver(schedule);
-    update();
+    schedule();
     // Results, inspector buttons and portal menus can arrive after this step starts.
     const observer = new MutationObserver((records) => {
       if (records.some((record) => !layer.current?.contains(record.target)))
@@ -330,7 +342,7 @@ export function DeckTour({
     return () => {
       resize.disconnect();
       observer.disconnect();
-      cancelAnimationFrame(frame);
+      if (frame !== undefined) cancelAnimationFrame(frame);
       document.removeEventListener("scroll", schedule, true);
       document.removeEventListener("animationend", schedule, true);
       document.removeEventListener("transitionend", schedule, true);
@@ -357,7 +369,13 @@ export function DeckTour({
   useLayoutEffect(() => {
     const element = panel.current!;
     const resize = new ResizeObserver(() => {
-      setSize({ width: element.offsetWidth, height: element.offsetHeight });
+      const width = element.offsetWidth;
+      const height = element.offsetHeight;
+      setSize((previous) =>
+        previous.width === width && previous.height === height
+          ? previous
+          : { width, height },
+      );
     });
     resize.observe(element);
     return () => resize.disconnect();

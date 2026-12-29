@@ -87,11 +87,13 @@
   color: var(--muted);
 }
 .catalog {
+  contain: layout style;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(75px, 1fr));
   gap: 7px;
   align-content: start;
   button {
+    contain: layout style;
     display: flex;
     align-items: stretch;
     flex-direction: column;

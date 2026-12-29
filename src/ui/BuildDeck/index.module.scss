@@ -244,6 +244,7 @@
   font-size: 11px;
 }
 .deck-zone {
+  contain: layout style;
   display: flex;
   flex-direction: column;
   min-height: 100%;
@@ -351,8 +352,12 @@
   text-align: center;
 }
 .search-cards-container {
+  contain: layout style;
   height: 100%;
   color: var(--ink-light);
+}
+.resultPane:not([hidden]) {
+  display: contents;
 }
 .search-cards-container [data-card-code] {
   color: var(--ink-light);
