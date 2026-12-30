@@ -10,7 +10,8 @@ import { isGraveInspectionBlocked } from "@/api/duelHints";
 import { cardStore, hasIncompleteSummon, matStore } from "@/stores";
 import { registerDuelDialogReset } from "@/stores/duelDialogs";
 import { fieldInteraction } from "@/stores/fieldCards";
-import { Divider, Drawer, Space, Tag } from "@/ui/controls";
+import { Divider, Space, Tag } from "@/ui/controls";
+import { NativeDuelDrawer } from "@/ui/controls/NativeDuelDrawer";
 import i18next from "@/ui/I18N/resources";
 import { YgoCard } from "@/ui/Shared";
 
@@ -22,10 +23,8 @@ import {
   TYPE_LINK,
   Type2StringCodeMap,
 } from "../../../../common";
-import { cancelOnRightClick } from "../../cancelOnRightClick";
 import { useDuelOverlayFlag } from "../../duelOverlayFlags";
 import { focusReader } from "../../useDecisionPriority";
-import { useDuelDrawerPresence } from "../../useDuelDrawerPresence";
 import { CardHints } from "../CardHints";
 import {
   useGraveInspectionBlocked,
@@ -59,15 +58,11 @@ registerDuelDialogReset(() => Object.assign(store, defaultStore));
 export const CardModal = () => {
   const { isOpen } = useSnapshot(store);
   useDuelOverlayFlag("data-duel-inspection-detail-open", isOpen);
-  const { present, afterOpenChange } = useDuelDrawerPresence(isOpen);
-  if (!present) return null;
-  return <CardModalShell isOpen={isOpen} afterOpenChange={afterOpenChange} />;
+  if (!isOpen) return null;
+  return <CardModalShell />;
 };
 
-const CardModalShell: React.FC<{
-  isOpen: boolean;
-  afterOpenChange: (open: boolean) => void;
-}> = ({ isOpen, afterOpenChange }) => {
+const CardModalShell = () => {
   const { t: i18n } = useTranslation("CardDetails");
   const snap = useSnapshot(store);
   const { active: selectingOnField } = useSnapshot(fieldInteraction);
@@ -96,26 +91,16 @@ const CardModalShell: React.FC<{
   const def = meta?.data.def;
 
   return (
-    <Drawer
+    <NativeDuelDrawer
       // 查看卡片时保留选卡按钮的焦点，便于继续用键盘选择。
       autoFocus={false}
-      open={isOpen}
-      afterOpenChange={afterOpenChange}
+      open
       placement="left"
       onClose={() => (store.isOpen = false)}
-      drawerRender={(node) => (
-        <div
-          style={{ display: "contents" }}
-          onContextMenu={cancelOnRightClick(() => (store.isOpen = false))}
-        >
-          {node}
-        </div>
-      )}
       rootClassName="duel-translucent-drawer duel-inspection-detail"
       className={classnames(styles.drawer, {
         [styles["field-selection"]]: selectingOnField,
       })}
-      mask={false}
       title={
         !graveBlocked && (
           <span
@@ -196,7 +181,7 @@ const CardModalShell: React.FC<{
           </div>
         </div>
       )}
-    </Drawer>
+    </NativeDuelDrawer>
   );
 };
 

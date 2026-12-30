@@ -1,4 +1,5 @@
 .banner {
+  contain: layout style paint;
   position: fixed;
   z-index: 900;
   top: 42%;
@@ -18,6 +19,17 @@
   user-select: none;
   animation: appear ease-in-out both;
 
+  &[hidden] {
+    display: none;
+    animation: none;
+  }
+  &:not([hidden]) {
+    will-change: opacity;
+  }
+  &[data-alternate] {
+    animation-name: alternate;
+  }
+
   strong {
     color: #dfea53;
     font-size: clamp(24px, 4vw, 36px);
@@ -30,7 +42,7 @@
   }
 }
 
-@keyframes appear {
+@mixin frames {
   0%,
   100% {
     opacity: 0;
@@ -39,4 +51,10 @@
   80% {
     opacity: 1;
   }
+}
+@keyframes appear {
+  @include frames;
+}
+@keyframes alternate {
+  @include frames;
 }

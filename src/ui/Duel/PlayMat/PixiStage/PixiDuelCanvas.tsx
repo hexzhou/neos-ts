@@ -61,6 +61,7 @@ export const PixiDuelCanvas: React.FC<PixiDuelCanvasProps> = ({
         host.clientHeight || window.innerHeight || 720,
       );
       const scale = readAdaptiveScale();
+      animator.cacheStageFrame(host.getBoundingClientRect(), width, height);
       if (
         viewport?.width === width &&
         viewport.height === height &&
@@ -107,9 +108,18 @@ export const PixiDuelCanvas: React.FC<PixiDuelCanvasProps> = ({
       measureAndSync();
     });
     resizeObserver.observe(host);
+    const onTransitionEnd = (event: TransitionEvent) => {
+      if (
+        event.target === host &&
+        (event.propertyName === "transform" ||
+          event.propertyName === "translate")
+      )
+        scheduleMeasure();
+    };
+    host.addEventListener("transitionend", onTransitionEnd);
 
     const unsubscribeViewport = subscribeAdaptiveViewport(() => {
-      if (readAdaptiveScale() !== viewport?.scale) scheduleMeasure();
+      scheduleMeasure();
     });
 
     window.addEventListener("resize", scheduleMeasure);
@@ -119,6 +129,7 @@ export const PixiDuelCanvas: React.FC<PixiDuelCanvasProps> = ({
       disposed = true;
       if (measureFrame !== undefined) cancelAnimationFrame(measureFrame);
       resizeObserver.disconnect();
+      host.removeEventListener("transitionend", onTransitionEnd);
       unsubscribeViewport();
       window.removeEventListener("resize", scheduleMeasure);
       window.visualViewport?.removeEventListener("resize", scheduleMeasure);

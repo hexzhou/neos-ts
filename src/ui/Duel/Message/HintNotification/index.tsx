@@ -1,6 +1,6 @@
 import { LoadingOutlined, MessageOutlined } from "@ant-design/icons";
-import React, { useEffect } from "react";
-import { useSnapshot } from "valtio";
+import React, { useEffect, useSyncExternalStore } from "react";
+import { snapshot } from "valtio";
 import { subscribeKey } from "valtio/utils";
 
 import { fetchStrings, Region } from "@/api";
@@ -12,13 +12,32 @@ import i18next from "@/ui/I18N/resources";
 
 import { duelChatLog } from "../../duelChat";
 import { useDuelOverlayFlag } from "../../duelOverlayFlags";
+import { stableView, watchFields } from "../../PlayMat/publishedDuel";
+import { useTouchDuelLayout } from "../../useDecisionPriority";
 import styles from "./index.module.scss";
 
 const NeosConfig = useConfig();
 
+const noticeFields = [
+  "hint",
+  "tossResult",
+  "handResults",
+  "error",
+  "waitingForPlayer",
+] as const;
+const watchNotices = (notify: () => void) =>
+  watchFields(matStore, noticeFields, notify);
+const readNotices = stableView(() => ({
+  message: matStore.hint.msg,
+  tossResult: matStore.tossResult,
+  handResults: snapshot(matStore.handResults),
+  error: matStore.error,
+  waitingForPlayer: matStore.waitingForPlayer,
+}));
+
 export const HintNotification = () => {
-  const matSnap = useSnapshot(matStore);
-  const hintState = matSnap.hint;
+  const matSnap = useSyncExternalStore(watchNotices, readNotices);
+  const message = matSnap.message;
   const toss = matSnap.tossResult;
   const handResults = matSnap.handResults;
   const error = matSnap.error;
@@ -27,7 +46,8 @@ export const HintNotification = () => {
   const [notiApi, notiContextHolder] = useNotices(NeosConfig.ui.hint.maxCount);
   useDuelOverlayFlag(
     "data-duel-notice-open",
-    !!(matSnap.waitingForPlayer || msgContextHolder || notiContextHolder),
+    useTouchDuelLayout() !== null &&
+      !!(matSnap.waitingForPlayer || msgContextHolder || notiContextHolder),
   );
   useEffect(
     () =>
@@ -38,10 +58,10 @@ export const HintNotification = () => {
     [msgApi, notiApi],
   );
   useEffect(() => {
-    if (hintState && hintState.msg) {
-      msgApi.info(`${hintState.msg}`);
+    if (message) {
+      msgApi.info(`${message}`);
     }
-  }, [hintState.msg]);
+  }, [message]);
 
   useEffect(() => {
     if (toss) {

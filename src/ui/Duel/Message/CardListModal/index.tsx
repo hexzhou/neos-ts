@@ -1,17 +1,15 @@
-import { memo } from "react";
-import { proxy, useSnapshot } from "valtio";
+import { memo, useMemo, useSyncExternalStore } from "react";
+import { proxy, snapshot, subscribe, useSnapshot } from "valtio";
 
 import { fetchCardReadonly, getCardDisplayName, ygopro } from "@/api";
-import type { CardType } from "@/stores";
+import { cardStore, type CardType } from "@/stores";
 import { registerDuelDialogReset } from "@/stores/duelDialogs";
-import { Drawer } from "@/ui/controls";
+import { NativeDuelDrawer } from "@/ui/controls/NativeDuelDrawer";
 import i18next from "@/ui/I18N/resources";
 import { YgoCard } from "@/ui/Shared";
 
-import { cancelOnRightClick } from "../../cancelOnRightClick";
 import { useDuelOverlayFlag } from "../../duelOverlayFlags";
-import { focusReader } from "../../useDecisionPriority";
-import { useDuelDrawerPresence } from "../../useDuelDrawerPresence";
+import { focusReader, useTouchDuelLayout } from "../../useDecisionPriority";
 import { CardHints, useChainHintIndex } from "../CardHints";
 import { showCardModal } from "../CardModal";
 import {
@@ -35,38 +33,28 @@ registerDuelDialogReset(() => Object.assign(store, defaultStore));
 
 export const CardListModal = () => {
   const { isOpen, isZone } = useSnapshot(store);
-  useDuelOverlayFlag("data-duel-inspection-list-open", isOpen);
-  const { present, afterOpenChange } = useDuelDrawerPresence(isOpen);
-  if (!present) return null;
+  useDuelOverlayFlag(
+    "data-duel-inspection-list-open",
+    useTouchDuelLayout() !== null && isOpen,
+  );
+  if (!isOpen) return null;
   const handleOkOrCancel = () => {
     store.isOpen = false;
   };
 
   return (
-    <Drawer
+    <NativeDuelDrawer
       rootClassName={`duel-side-drawer duel-translucent-drawer duel-inspection-list ${styles.drawer}`}
       data-testid="duel-card-list-drawer"
-      open={isOpen}
-      deferFocus
-      afterOpenChange={afterOpenChange}
+      open
       onClose={handleOkOrCancel}
-      drawerRender={(node) => (
-        <div
-          style={{ display: "contents" }}
-          onContextMenu={cancelOnRightClick(handleOkOrCancel)}
-        >
-          {node}
-        </div>
-      )}
       title={
         isZone ? i18next.t("Duel:ZoneCards") : i18next.t("Menu:HistoryMaterial")
       }
       width={DRAWER_WIDTH}
-      style={{ maxHeight: "100%" }}
-      mask={false}
     >
       <CardListModalContent />
-    </Drawer>
+    </NativeDuelDrawer>
   );
 };
 
@@ -74,6 +62,8 @@ const noChainHints = [] as const;
 type ChainHints = NonNullable<
   React.ComponentProps<typeof CardHints>["chainHints"]
 >;
+
+const watchEntries = (notify: () => void) => subscribe(cardStore, notify);
 
 const CardListModalContent = () => {
   const hints = useChainHintIndex();
@@ -86,16 +76,31 @@ const CardListModalContent = () => {
     location?.sequence,
   );
 
+  // 一个订阅保留实时改名、指示物和目标标记；快照未变化的行沿用原引用。
+  const readEntries = useMemo(() => {
+    let last: readonly CardType[] = [];
+    return () => {
+      const next = cardList.map((card) => snapshot(card) as CardType);
+      if (
+        last.length !== next.length ||
+        next.some((entry, i) => entry !== last[i])
+      )
+        last = next;
+      return last;
+    };
+  }, [cardList]);
+  const entries = useSyncExternalStore(watchEntries, readEntries);
   return graveBlocked ? (
     <p data-testid="grave-inspection-blocked">
       {i18next.t("Duel:GraveBlocked")}
     </p>
   ) : (
     <div className={styles.entries}>
-      {cardList.map((card) => (
+      {entries.map((card, index) => (
         <CardListEntry
           key={card.uuid}
           card={card}
+          lazy={index >= 16}
           chainHints={hints?.get(card.uuid) ?? noChainHints}
         />
       ))}
@@ -104,13 +109,14 @@ const CardListModalContent = () => {
 };
 
 const CardListEntry = memo(function CardListEntry({
-  card,
+  card: view,
+  lazy,
   chainHints,
 }: {
   card: CardType;
+  lazy: boolean;
   chainHints: ChainHints;
 }) {
-  const view = useSnapshot(card) as CardType;
   const meta =
     view.meta.text.name || !view.code
       ? view.meta
@@ -122,9 +128,14 @@ const CardListEntry = memo(function CardListEntry({
       className={styles.card}
       data-testid="duel-card-list-entry"
       data-card-uuid={view.uuid}
-      onClick={() => showCardModal(view)}
+      onClick={() => showCardModal(cardStore.byUuid(view.uuid) ?? view)}
     >
-      <YgoCard code={view.code} targeted={view.targeted} width="100%" />
+      <YgoCard
+        loading={lazy ? "lazy" : undefined}
+        code={view.code}
+        targeted={view.targeted}
+        width="100%"
+      />
       {view.code > 0 && (
         <>
           <span className={styles.name}>{meta.text.name}</span>

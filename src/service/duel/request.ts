@@ -27,11 +27,13 @@ export function captureRequest(container: Container) {
     currentUIContainer() === owner;
 }
 
-export function retireRequest(container: Container) {
+export function retireRequest(container: Container, replacingActions = false) {
   if (currentUIContainer() !== container) return;
   generation++;
   const { matStore } = container.context;
-  if (!runDuelCleanup(() => matStore.clearPhaseCommands()))
+  if (replacingActions)
+    runDuelCleanup(() => matStore.activeActions.reset(true));
+  else if (!runDuelCleanup(() => matStore.clearPhaseCommands()))
     runDuelCleanup(() => matStore.activeActions.reset());
   runDuelCleanup(resetPlacement);
   runDuelCleanup(resetCounters);

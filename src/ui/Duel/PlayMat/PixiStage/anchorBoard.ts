@@ -121,7 +121,7 @@ export function createAnchorBoard() {
 
   return createReplayFrameSource({
     read: readBoard,
-    isRestoring: isRestoringReplayBoard,
+    isRestoring: () => !!replayStore.batching || isRestoringReplayBoard(),
     watch(notify) {
       const offCards = subscribe(cardStore, (ops) => {
         indexDirty ||= ops.some(
@@ -164,6 +164,7 @@ export function createAnchorBoard() {
         if (
           ops.some(
             ([, [field]]) =>
+              field === "batching" ||
               field === "renderPending" ||
               field === "seeking" ||
               field === "isReplay" ||

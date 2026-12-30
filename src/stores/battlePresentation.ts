@@ -41,6 +41,10 @@ export class BattlePresentation {
     await hit;
   }
 
+  get active() {
+    return !!this.pending;
+  }
+
   async beforeMessage(transparent: boolean, damage: boolean): Promise<void> {
     const pending = this.pending;
     if (!pending || transparent) return;

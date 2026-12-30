@@ -24,19 +24,18 @@ async function loadFromNet(name: string) {
   if (!response.ok) {
     throw new Error(`音频资源加载失败：${name} (HTTP ${response.status})`);
   }
-  const fileBlob = await response.arrayBuffer();
-  // 拷贝副本写入 IndexedDB，避免后续 decodeAudioData 分离原始缓冲。
-  cacheResource(name, fileBlob.slice(0));
-  return fileBlob;
+  // Blob 可直接存入 IndexedDB，只有解码器取得的 ArrayBuffer 会被分离。
+  const blob = await response.blob();
+  cacheResource(name, blob);
+  return blob.arrayBuffer();
 }
 
-/** 从缓存中加载音频资源 */
+/** 兼容旧版已存入的 ArrayBuffer，IndexedDB 每次读取均返回独立副本。 */
 function loadFromCache(name: string) {
-  return get<ArrayBuffer>(name, sourceDb);
+  return get<ArrayBuffer | Blob>(name, sourceDb);
 }
 
-/** 缓存资源 */
-function cacheResource(name: string, fileBlob: ArrayBuffer) {
+function cacheResource(name: string, fileBlob: Blob) {
   void set(name, fileBlob, sourceDb).catch(() => {
     // IndexedDB 不可用时不影响当前会话播放。
   });
@@ -44,15 +43,10 @@ function cacheResource(name: string, fileBlob: ArrayBuffer) {
 
 /** 加载音频资源 */
 export async function loadAudio(name: string) {
-  // 从缓存资源获取
-  const cachedFile = await loadFromCache(name);
-  if (cachedFile) {
-    return cachedFile;
-  }
-
-  // 从网络获取
-  const fileBlob = await loadFromNet(name);
-  return fileBlob;
+  const cached = await loadFromCache(name).catch(() => undefined);
+  if (cached instanceof ArrayBuffer) return cached;
+  if (cached) return cached.arrayBuffer();
+  return loadFromNet(name);
 }
 
 /** 移除音频资源 */

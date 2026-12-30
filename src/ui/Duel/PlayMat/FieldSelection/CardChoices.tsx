@@ -11,9 +11,10 @@ import type {
 } from "@/stores/cardSelectionTypes";
 import { duelSelection } from "@/stores/duelSelection";
 import { fieldSelection } from "@/stores/fieldSelection";
-import { Button, Tooltip } from "@/ui/controls";
+import { Button } from "@/ui/controls";
 import { YgoCard } from "@/ui/Shared";
 
+import { CardEffectTip } from "../../Message/CardEffectTip";
 import { showCardModal } from "../../Message/CardModal";
 import { useDisplayedSelectionControls } from "../../useDisplayedSelectionControls";
 import styles from "./index.module.scss";
@@ -144,6 +145,7 @@ export function CardChoices({ kind, hidden = false }: CardChoicesProps) {
           );
         })}
       </div>
+      {!hidden && <CardEffectTip key={"tip-" + state.id} panel={choices} />}
       {gallery && (
         <div
           ref={track}
@@ -177,6 +179,7 @@ const MandatoryChoice = memo(function MandatoryChoice({
     <Button
       data-testid="duel-select-card-mandatory-option"
       data-card-code={card.meta.id}
+      data-card-effect={card.effectDesc}
       data-card-response={card.response}
       aria-label={label}
       onClick={() => showCardModal(card)}
@@ -231,19 +234,24 @@ const ChoiceOption = memo(function ChoiceOption({
   const location = describeLocation(card.location, true);
   const name = card.meta.text.name || t("UnknownCard");
   const undo = card.selected && t("Undoable");
-  const label = choiceLabel(
-    location,
-    t("Candidate", { name, index: index + 1 }),
-    card.effectDesc,
-    undo,
+  const label = useMemo(
+    () =>
+      choiceLabel(
+        location,
+        t("Candidate", { name, index: index + 1 }),
+        card.effectDesc,
+        undo,
+      ),
+    [card, index, location, name, t, undo],
   );
-  const option = (
+  return (
     <Button
       ref={picked}
       data-testid={
         activeCardOption ? "duel-select-card-option" : "field-selection-target"
       }
       data-active-effect={inSlot || undefined}
+      data-card-effect={card.effectDesc}
       data-card-response={card.response}
       data-card-code={card.meta.id}
       data-card-controller={card.location?.controller}
@@ -275,7 +283,7 @@ const ChoiceOption = memo(function ChoiceOption({
           code={card.meta.id}
           targeted={card.targeted}
           disabled={card.disabled}
-          loading="lazy"
+          loading={index >= 12 ? "lazy" : undefined}
         />
       )}
       {gallery && selected && (
@@ -301,12 +309,5 @@ const ChoiceOption = memo(function ChoiceOption({
           : choiceLabel(effect, card.effectDesc, undo)}
       </span>
     </Button>
-  );
-  return dialog && card.effectDesc ? (
-    <Tooltip destroyOnHide title={card.effectDesc} placement="bottom">
-      {option}
-    </Tooltip>
-  ) : (
-    option
   );
 });

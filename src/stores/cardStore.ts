@@ -1,6 +1,6 @@
 import { proxy } from "valtio";
 
-import { CardData, CardMeta, fetchCard, ygopro } from "@/api";
+import { CardData, CardMeta, fetchCardReadonly, ygopro } from "@/api";
 import {
   STATUS_DISABLED,
   STATUS_FORBIDDEN,
@@ -152,10 +152,13 @@ export class CardStore implements NeosStore {
     for (const card of this.inner) {
       if (card.uuid === uuid || card.equipTarget === uuid)
         card.equipTarget = undefined;
-      card.effectTargets =
-        card.uuid === uuid
-          ? []
-          : card.effectTargets?.filter((target) => target !== uuid);
+      if (card.uuid === uuid) {
+        if (card.effectTargets?.length) card.effectTargets = [];
+      } else if (card.effectTargets?.includes(uuid)) {
+        card.effectTargets = card.effectTargets.filter(
+          (target) => target !== uuid,
+        );
+      }
     }
   }
 
@@ -163,11 +166,11 @@ export class CardStore implements NeosStore {
   resetFieldState(card: CardType): void {
     // 只清除无效标记对应的状态位，其他协议状态仍由后端维护。
     card.status &= ~(STATUS_DISABLED | STATUS_FORBIDDEN);
-    card.counters = {};
+    if (Object.keys(card.counters).length) card.counters = {};
     card.targeted = false;
     card.hint = undefined;
     this.clearRelations(card.uuid);
-    const data = fetchCard(card.code || card.meta.id).data;
+    const data = fetchCardReadonly(card.code || card.meta.id).data;
     // 卡片资料缺失时，保留已有的原始数据作为恢复依据。
     card.meta.data = {
       ...(data.type !== undefined ? data : card.originalData),

@@ -6,6 +6,7 @@ import {
   UserOutlined,
 } from "@ant-design/icons";
 
+import { useRootClass } from "@/hook/useRootClass";
 import { LiveCaseButton } from "@/ui/Shared/Diagnostics";
 import HandType = ygopro.HandType;
 import {
@@ -67,6 +68,7 @@ export const loader: LoaderFunction = async () => {
 };
 
 export function Component() {
+  useRootClass(styles.viewport);
   const { t } = useTranslation("WaitRoom");
   const navigate = useNavigate();
   return (

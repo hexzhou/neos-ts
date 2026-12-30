@@ -1,10 +1,11 @@
-import { fetchCard, ygopro } from "@/api";
+import { fetchCardReadonly, ygopro } from "@/api";
 import { Container } from "@/container";
 import { AudioActionType, playEffect } from "@/infra/audio";
 import { callCardConfirm } from "@/infra/duelPresentationBus";
 import { type CardType, replayStore } from "@/stores";
 import { registerDuelDialogReset } from "@/stores/duelDialogs";
 
+import { setKnownCardIdentity } from "../utils/genCard";
 import { offerFor } from "./agent/bridge";
 import { displayConfirmCardsModal } from "./decisions";
 import { captureRequest, retireRequest } from "./request";
@@ -52,8 +53,8 @@ export default async (
     if (card.code !== 0) {
       if (target.location.zone === ygopro.CardZone.HAND)
         target.handCode = card.code;
-      target.code = card.code;
-      if (target.meta.id !== card.code) target.meta = fetchCard(card.code);
+      if (target.code !== card.code || target.meta.id !== card.code)
+        setKnownCardIdentity(target, card.code, fetchCardReadonly(card.code));
     }
     targets.push(target);
     context.historyStore.putConfirmed(context, target.meta.id, target.location);

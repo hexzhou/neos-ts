@@ -11,7 +11,7 @@ export default async (
   selectTribute: MsgSelectTribute,
 ) => {
   const offer = offerFor(container, selectTribute.player);
-  const { mustSelects, selectables } = await fetchCheckCardMeta(
+  const { mustSelects, selectables } = fetchCheckCardMeta(
     container.context,
     selectTribute.selectable_cards.map((card) => ({
       code: card.code,

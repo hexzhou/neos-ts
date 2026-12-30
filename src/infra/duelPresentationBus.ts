@@ -237,3 +237,21 @@ export const getDuelAgentResult: DuelAgentBridgeHandlers["getDuelResult"] =
 
 export const stopDuelAgent: DuelAgentBridgeHandlers["stopAgent"] = () =>
   agentBridge.stopAgent();
+
+/** 由已挂载的决斗 UI 持有展示函数。协议层不加载 React 或舞台模块。 */
+interface FieldEffects {
+  phase: (phase: ygopro.StocGameMessage.MsgNewPhase.PhaseType) => Promise<void>;
+  summon: (
+    location: ygopro.CardLocation,
+    type: number,
+    kind: "normal" | "special" | "flip",
+  ) => Promise<void>;
+}
+let fieldEffects: FieldEffects | undefined;
+export function registerFieldEffects(effects: FieldEffects) {
+  fieldEffects = effects;
+  return () => {
+    if (fieldEffects === effects) fieldEffects = undefined;
+  };
+}
+export const currentFieldEffects = () => fieldEffects;

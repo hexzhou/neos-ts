@@ -1,5 +1,11 @@
 import classNames from "classnames";
-import { CSSProperties, SyntheticEvent, useEffect, useState } from "react";
+import {
+  CSSProperties,
+  memo,
+  SyntheticEvent,
+  useEffect,
+  useState,
+} from "react";
 
 import { getCardImgUrl } from "@/api";
 import { useConfig } from "@/config";
@@ -30,7 +36,7 @@ interface Props {
   onError?: () => void;
 }
 
-export const YgoCard: React.FC<Props> = ({
+export const YgoCard = memo(function YgoCard({
   className,
   code = 0,
   isBack = false,
@@ -44,7 +50,7 @@ export const YgoCard: React.FC<Props> = ({
   onClick,
   onLoad,
   onError,
-}) => {
+}: Props) {
   const showingBack = isBack || code === 0;
   const [failedBackSrc, setFailedBackSrc] = useState<string | null>(null);
   const fullSrc =
@@ -70,6 +76,7 @@ export const YgoCard: React.FC<Props> = ({
   const shouldProgressiveUpgrade =
     !showingBack &&
     !thumbnail &&
+    loading !== "lazy" &&
     !isFullReady &&
     Boolean(usableThumb) &&
     decodedFullSrc !== fullSrc;
@@ -178,4 +185,4 @@ export const YgoCard: React.FC<Props> = ({
       )}
     </div>
   );
-};
+});

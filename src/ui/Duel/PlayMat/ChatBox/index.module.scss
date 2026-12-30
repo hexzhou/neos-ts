@@ -43,6 +43,13 @@
 }
 
 .dialogs {
+  height: 100%;
+  box-sizing: border-box;
+  contain: layout style paint;
+  overflow-y: auto !important;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -52,6 +59,8 @@
   gap: 2px;
 
   .item {
+    flex: none;
+    contain: layout style paint;
     vertical-align: baseline;
     .name,
     .content {

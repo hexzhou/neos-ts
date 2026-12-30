@@ -27,7 +27,7 @@ interface ActionAdapter<T> {
     signal: AbortSignal,
   ) => Promise<number | undefined>;
   confirmSingleAction?: (action: ActiveAction<T>) => boolean;
-  clear: () => void;
+  clear: (replacing: boolean) => void;
 }
 interface CurrentRequest<T> extends ActionRequest<T> {
   id: number;
@@ -42,7 +42,7 @@ export class ActiveActionProcess<T> {
   private current?: CurrentRequest<T>;
 
   open(request: ActionRequest<T>, adapter: ActionAdapter<T>) {
-    this.reset();
+    this.reset(true);
     this.current = {
       ...request,
       actions: request.actions.map((action) => ({ ...action })),
@@ -116,11 +116,11 @@ export class ActiveActionProcess<T> {
     return response !== undefined && this.submit(request, response, initiator);
   }
 
-  reset() {
+  reset(replacing = false) {
     const request = this.current;
     this.current = undefined;
     request?.controller.abort();
-    request?.adapter.clear();
+    request?.adapter.clear(replacing);
   }
 
   private isCurrent(request: CurrentRequest<T>) {

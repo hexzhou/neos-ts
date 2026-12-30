@@ -132,7 +132,18 @@ export default async function handleGameMsg(
       msg.gameMsg,
       msg.gameMsg === "win" ? msg.win.win_player : undefined,
     );
-    retireRequest(container);
+    // 只在本次同步分发必定接管操作时保留旧数组，等待演出或旁观时照常清理。
+    const replacingActions =
+      (msg.gameMsg === "select_idle_cmd" ||
+        msg.gameMsg === "select_battle_cmd") &&
+      !msg.duelEvent &&
+      isLivePlayer &&
+      !mat.battlePresentation.active &&
+      !mat.duelEnd &&
+      !container.conn.cancelled &&
+      !container.conn.isClosed() &&
+      !receivedDuelEnd(container.conn);
+    retireRequest(container, replacingActions);
   }
   const current = captureRequest(container);
   if (msg.gameMsg === "retry") {
@@ -149,13 +160,14 @@ export default async function handleGameMsg(
     )
   )
     mat.clearAttack();
-  await mat.battlePresentation.beforeMessage(
-    msg.gameMsg === "update_data",
-    msg.gameMsg === "update_hp" &&
-      !msg.hpSource &&
-      msg.update_hp.type_ ===
-        ygopro.StocGameMessage.MsgUpdateHp.ActionType.DAMAGE,
-  );
+  if (mat.battlePresentation.active)
+    await mat.battlePresentation.beforeMessage(
+      msg.gameMsg === "update_data",
+      msg.gameMsg === "update_hp" &&
+        !msg.hpSource &&
+        msg.update_hp.type_ ===
+          ygopro.StocGameMessage.MsgUpdateHp.ActionType.DAMAGE,
+    );
   if (
     container.conn.cancelled ||
     ((interactive || msg.gameMsg === "confirm_cards") && !current())

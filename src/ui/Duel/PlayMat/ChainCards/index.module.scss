@@ -2,7 +2,7 @@
 @use "/src/styles/utils.scss";
 
 .panel {
-  contain: layout style;
+  contain: layout style paint;
   position: fixed;
   right: max(12px, env(safe-area-inset-right));
   top: 50%;
@@ -40,6 +40,7 @@
 }
 
 .card {
+  contain: layout style paint;
   position: relative;
   display: flex;
   align-items: flex-start;

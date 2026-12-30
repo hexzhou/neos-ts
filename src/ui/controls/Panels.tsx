@@ -11,9 +11,11 @@ import React, {
   type ReactNode,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 
 import i18next from "@/ui/I18N/resources";
 
@@ -303,7 +305,126 @@ export function Dropdown({
   );
 }
 
+// Text inputs and restored focus can both match :focus-visible. Only Tab navigation
+// should open a reader tooltip without a hover.
+function ToolbarTooltip({
+  children,
+  overlay,
+  overlayClassName,
+  placement = "top",
+  getTooltipContainer,
+}: ComponentProps<typeof RcTooltip> & {
+  children: ReactElement<React.HTMLAttributes<HTMLElement>>;
+}) {
+  const tabbing = useRef(false);
+  const anchorRef = useRef<HTMLElement | null>(null);
+  const tipRef = useRef<HTMLDivElement | null>(null);
+  const [focused, setFocused] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const open = hovered || focused;
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      tabbing.current = event.type === "keydown" && event.key === "Tab";
+    };
+    document.addEventListener("keydown", key, true);
+    document.addEventListener("keyup", key, true);
+    return () => {
+      document.removeEventListener("keydown", key, true);
+      document.removeEventListener("keyup", key, true);
+    };
+  }, []);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const anchor = anchorRef.current;
+    const tip = tipRef.current;
+    if (!anchor || !tip) return;
+    const rect = anchor.getBoundingClientRect();
+    const tipRect = tip.getBoundingClientRect();
+    const margin = 8;
+    const maxX = Math.max(margin, window.innerWidth - tipRect.width - margin);
+    const x = Math.min(
+      Math.max(margin, rect.left + (rect.width - tipRect.width) / 2),
+      maxX,
+    );
+    const above = rect.top - tipRect.height - 6;
+    const y =
+      placement === "bottom" || above < margin
+        ? Math.min(
+            window.innerHeight - tipRect.height - margin,
+            rect.bottom + 6,
+          )
+        : above;
+    tip.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(
+      y,
+    )}px, 0)`;
+    tip.style.visibility = "visible";
+  }, [open, overlay, placement]);
+  const content = typeof overlay === "function" ? overlay() : overlay;
+  const container =
+    open && anchorRef.current
+      ? getTooltipContainer?.(anchorRef.current) ?? getPortalRoot()
+      : open
+      ? getPortalRoot()
+      : null;
+  return (
+    <>
+      {React.cloneElement(children, {
+        onMouseEnter(event: React.MouseEvent<HTMLElement>) {
+          anchorRef.current = event.currentTarget;
+          setHovered(true);
+          children.props.onMouseEnter?.(event);
+        },
+        onMouseLeave(event: React.MouseEvent<HTMLElement>) {
+          setHovered(false);
+          children.props.onMouseLeave?.(event);
+        },
+        onFocus(event: React.FocusEvent<HTMLElement>) {
+          anchorRef.current = event.currentTarget;
+          setFocused(
+            tabbing.current && event.currentTarget.matches(":focus-visible"),
+          );
+          children.props.onFocus?.(event);
+        },
+        onBlur(event: React.FocusEvent<HTMLElement>) {
+          setFocused(false);
+          children.props.onBlur?.(event);
+        },
+        onClick(event: React.MouseEvent<HTMLElement>) {
+          setFocused(false);
+          setHovered(false);
+          children.props.onClick?.(event);
+        },
+      })}
+      {open &&
+        container &&
+        createPortal(
+          <div
+            ref={tipRef}
+            role="tooltip"
+            className={cx(
+              "neos-tooltip",
+              `neos-tooltip-placement-${placement}`,
+              overlayClassName,
+            )}
+            style={{
+              position: "fixed",
+              left: 0,
+              top: 0,
+              visibility: "hidden",
+            }}
+          >
+            <div className="neos-tooltip-content">
+              <div className="neos-tooltip-inner">{content}</div>
+            </div>
+          </div>,
+          container,
+        )}
+    </>
+  );
+}
+
 export function Tooltip({
+  toolbar,
   rootClassName,
   title,
   children,
@@ -311,6 +432,7 @@ export function Tooltip({
   destroyOnHide,
   getPopupContainer = getPortalRoot,
 }: {
+  toolbar?: boolean;
   title?: ReactNode;
   rootClassName?: string;
   children: ReactElement;
@@ -319,8 +441,9 @@ export function Tooltip({
   getPopupContainer?: ComponentProps<typeof RcTooltip>["getTooltipContainer"];
 }) {
   if (!title) return children;
+  const Trigger = toolbar ? ToolbarTooltip : RcTooltip;
   return (
-    <RcTooltip
+    <Trigger
       prefixCls="neos-tooltip"
       overlayClassName={rootClassName}
       placement={placement}
@@ -331,7 +454,7 @@ export function Tooltip({
       mouseEnterDelay={0.35}
     >
       {children}
-    </RcTooltip>
+    </Trigger>
   );
 }
 

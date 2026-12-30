@@ -16,6 +16,7 @@ export interface FastMenuItem {
 
 export function FastMenuOverlay({
   anchor,
+  getAnchorBounds,
   keyboard,
   items,
   onClose,
@@ -25,6 +26,9 @@ export function FastMenuOverlay({
   keepOpenOnPointerDown,
 }: {
   anchor: HTMLElement;
+  getAnchorBounds?: () =>
+    | Pick<DOMRect, "left" | "right" | "top" | "bottom">
+    | undefined;
   keyboard: boolean;
   items: readonly FastMenuItem[];
   onClose: () => void;
@@ -36,6 +40,8 @@ export function FastMenuOverlay({
   const popup = useRef<HTMLDivElement>(null);
   const rows = useRef<(HTMLLIElement | null)[]>([]);
   const active = useRef(-1);
+  const latest = useRef({ items, keepOpenOnPointerDown, getAnchorBounds });
+  latest.current = { items, keepOpenOnPointerDown, getAnchorBounds };
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
 
@@ -61,7 +67,8 @@ export function FastMenuOverlay({
     const visual = window.visualViewport;
     const align = () => {
       if (!anchor.isConnected) return closeRef.current();
-      const trigger = anchor.getBoundingClientRect();
+      const trigger =
+        latest.current.getAnchorBounds?.() ?? anchor.getBoundingClientRect();
       const { width, height } = node.getBoundingClientRect();
       const body = document.documentElement.hasAttribute("data-duel-landscape")
         ? document.body.getBoundingClientRect()
@@ -101,7 +108,21 @@ export function FastMenuOverlay({
       node.style.visibility = "visible";
     };
     align();
-    const first = items.findIndex((item) => !item.disabled);
+    // 首次回调只记录初始尺寸，后续仅在菜单内容重排时再对齐。
+    let previousSize: ResizeObserverSize | undefined;
+    const observer = new ResizeObserver(([entry]) => {
+      const size = entry.borderBoxSize?.[0];
+      if (!size) return;
+      if (
+        previousSize &&
+        (previousSize.inlineSize !== size.inlineSize ||
+          previousSize.blockSize !== size.blockSize)
+      )
+        align();
+      previousSize = size;
+    });
+    observer.observe(node);
+    const first = latest.current.items.findIndex((item) => !item.disabled);
     const focusFrame =
       keyboard && first !== -1
         ? requestAnimationFrame(() => {
@@ -116,12 +137,13 @@ export function FastMenuOverlay({
         !anchor.contains(event.target) &&
         !(
           event.target instanceof Element &&
-          keepOpenOnPointerDown?.(event.target)
+          latest.current.keepOpenOnPointerDown?.(event.target)
         )
       )
         dismiss(false);
     };
     const keys = (event: KeyboardEvent) => {
+      const { items } = latest.current;
       const focused = document.activeElement;
       if (event.key === "Escape") {
         event.preventDefault();
@@ -172,13 +194,14 @@ export function FastMenuOverlay({
     window.addEventListener("resize", align);
     visual?.addEventListener("resize", align);
     return () => {
+      observer.disconnect();
       if (focusFrame !== undefined) cancelAnimationFrame(focusFrame);
       document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("keydown", keys, true);
       window.removeEventListener("resize", align);
       visual?.removeEventListener("resize", align);
     };
-  }, [anchor, gap, items, keyboard, keepOpenOnPointerDown]);
+  }, [anchor, gap, keyboard]);
 
   return createPortal(
     <div

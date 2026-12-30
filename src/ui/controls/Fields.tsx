@@ -14,6 +14,8 @@ import {
   forwardRef,
   type InputHTMLAttributes,
   type ReactNode,
+  useLayoutEffect,
+  useRef,
 } from "react";
 
 import i18next from "@/ui/I18N/resources";
@@ -118,25 +120,27 @@ export function ChatInput(props: React.ComponentProps<typeof TextArea>) {
 }
 
 // rc-input-number labels its step buttons in English and only exposes the inner nodes.
-function stepHandler(symbol: string, label: string) {
-  return (
-    <span
-      ref={(node) => node?.parentElement?.setAttribute("aria-label", label)}
-    >
-      {symbol}
-    </span>
-  );
+function StepLabel({ symbol, label }: { symbol: string; label: string }) {
+  const element = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const step = element.current?.parentElement;
+    if (step && step.getAttribute("aria-label") !== label)
+      step.setAttribute("aria-label", label);
+  }, [label]);
+  return <span ref={element}>{symbol}</span>;
 }
 
 export function InputNumber<T extends number | string>(
   props: InputNumberProps<T>,
 ) {
+  const up = i18next.t("Controls:Increase");
+  const down = i18next.t("Controls:Decrease");
   return (
     <RcNumber
       {...props}
       prefixCls="neos-number"
-      upHandler={stepHandler("+", i18next.t("Controls:Increase"))}
-      downHandler={stepHandler("−", i18next.t("Controls:Decrease"))}
+      upHandler={<StepLabel symbol="+" label={up} />}
+      downHandler={<StepLabel symbol="−" label={down} />}
     />
   );
 }

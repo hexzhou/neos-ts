@@ -1,12 +1,6 @@
 import { MinusOutlined, UpOutlined } from "@ant-design/icons";
 import classNames from "classnames";
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import i18next from "@/ui/I18N/resources";
 import { LobbyDialog } from "@/ui/Shared/LobbyDialog";
@@ -123,18 +117,6 @@ export const NeosModal: React.FC<
     };
   }, [movable, props.open, resetPosition]);
 
-  // rc-dialog always sets aria-modal. A touch dock leaves the rest of the
-  // duel available, including when rotating into or out of a tablet layout.
-  useLayoutEffect(() => {
-    if (!dock || !surface || !props.open) return;
-    const dialog = surface.closest('[role="dialog"]');
-    if (!dialog) return;
-    dialog.setAttribute("aria-modal", String(!touch));
-    return () => {
-      dialog.setAttribute("aria-modal", "true");
-    };
-  }, [dock, surface, props.open, touch]);
-
   const cancel =
     props.open && !props.cancelButtonProps?.disabled
       ? onRightClickCancel
@@ -164,6 +146,8 @@ export const NeosModal: React.FC<
 
   return (
     <LobbyDialog
+      nativeDuel
+      docked={dock && touch}
       centered
       transitionName=""
       maskTransitionName=""
@@ -179,7 +163,6 @@ export const NeosModal: React.FC<
       {...props}
       rootClassName={classNames(props.rootClassName, {
         "duel-docked": dock && props.open,
-        [styles.closingDock]: dock && !props.open,
       })}
       wrapProps={{
         ...props.wrapProps,

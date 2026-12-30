@@ -159,7 +159,7 @@ const LifeBarItem = memo(function LifeBarItem({
     isMe && Boolean(permission),
   );
   const lifeValueRef = React.useRef<HTMLDivElement>(null);
-  const animatedLife = useAnimatedLifeNumber(life, lifeValueRef);
+  useAnimatedLifeNumber(life, lifeValueRef);
   return (
     <div
       ref={setPlayer}
@@ -193,9 +193,7 @@ const LifeBarItem = memo(function LifeBarItem({
           data-testid="duel-player-life-value"
           data-player={isMe ? "me" : "op"}
           data-target-life={life}
-        >
-          {animatedLife}
-        </div>
+        />
       </div>
       {lifeBar && totalTime > 0 && timeLimit >= 0 && (
         <PlayerCountdown
@@ -267,17 +265,32 @@ const useAnimatedLifeNumber = (
   nodeRef: React.RefObject<HTMLDivElement>,
 ) => {
   const { enabled, speed } = useSnapshot(settingStore.animation);
-  const [settledLife, setSettledLife] = useState(life);
+  const textRef = React.useRef<Text>();
   const displayLifeRef = React.useRef(life);
 
   const { layoutRevision } = useSnapshot(connectionStore);
   const appliedRevision = React.useRef(layoutRevision);
   useLayoutEffect(() => {
+    const el = nodeRef.current;
+    if (!el) return;
+    let text = textRef.current;
+    if (!text || text.parentNode !== el) {
+      text = document.createTextNode(String(displayLifeRef.current));
+      el.appendChild(text);
+      textRef.current = text;
+    }
+    // strict 会忽略文字的固有宽度；只在位数变化时调整窄屏网格的保留空间。
+    const reserveDigits = (digits: number) => {
+      const width = digits > 4 ? digits + "ch" : "";
+      if (el.style.minWidth !== width) el.style.minWidth = width;
+    };
+    reserveDigits(text.length);
     const syncNode = (value: number) => {
+      if (displayLifeRef.current === value) return;
       displayLifeRef.current = value;
-      if (nodeRef.current) {
-        nodeRef.current.textContent = String(value);
-      }
+      const next = String(value);
+      if (next.length !== text.length) reserveDigits(next.length);
+      text.nodeValue = next;
     };
 
     const caughtUp = appliedRevision.current !== layoutRevision;
@@ -285,13 +298,7 @@ const useAnimatedLifeNumber = (
     const from = displayLifeRef.current;
     const to = life;
 
-    if (from === to) {
-      if (nodeRef.current && nodeRef.current.textContent !== String(to)) {
-        nodeRef.current.textContent = String(to);
-      }
-      setSettledLife(to);
-      return;
-    }
+    if (from === to) return;
     if (
       caughtUp ||
       document.hidden ||
@@ -300,7 +307,6 @@ const useAnimatedLifeNumber = (
       isSettlingReplayPresentation()
     ) {
       syncNode(to);
-      setSettledLife(to);
       return;
     }
 
@@ -312,7 +318,6 @@ const useAnimatedLifeNumber = (
       unregisterSettlement();
       cancelAnimationFrame(frame);
       syncNode(to);
-      setSettledLife(to);
     };
     const finishWhenHidden = () => {
       if (document.hidden) finish();
@@ -345,6 +350,4 @@ const useAnimatedLifeNumber = (
       document.removeEventListener("visibilitychange", finishWhenHidden);
     };
   }, [life, enabled, speed, layoutRevision, nodeRef]);
-
-  return settledLife;
 };

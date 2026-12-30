@@ -1,30 +1,20 @@
 import { DownOutlined } from "@ant-design/icons";
-import type {
-  OverlayScrollbarsComponentProps,
-  OverlayScrollbarsComponentRef,
-} from "overlayscrollbars-react";
 import React, {
   memo,
   type RefObject,
   useCallback,
-  useId,
   useLayoutEffect,
-  useMemo,
   useRef,
 } from "react";
-import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { proxy, useSnapshot } from "valtio";
 
 import { Button } from "@/ui/controls";
-import { getPortalRoot } from "@/ui/controls/portalRoot";
-import { useOverlayFocus } from "@/ui/controls/useOverlayFocus";
-import { IconFont, ScrollableArea } from "@/ui/Shared";
+import { NativeDuelDrawer } from "@/ui/controls/NativeDuelDrawer";
+import { IconFont } from "@/ui/Shared";
 import { sendChatLine } from "@/ui/Shared/chatHook";
 
-import { cancelOnRightClick } from "../../cancelOnRightClick";
 import { duelChatDraft, duelChatLog } from "../../duelChat";
-import { useDuelOverlayFlag } from "../../duelOverlayFlags";
 import { focusReader, isTouchDuel } from "../../useDecisionPriority";
 import styles from "./index.module.scss";
 
@@ -37,7 +27,6 @@ interface ChatItem {
 
 export const ChatBox: React.FC = () => {
   const { open } = useSnapshot(store);
-  useDuelOverlayFlag("data-duel-chat-open", open);
   const scroll = useRef({ count: -1, top: 0 });
   return open ? <OpenChatDrawer scroll={scroll} /> : null;
 };
@@ -45,66 +34,34 @@ export const ChatBox: React.FC = () => {
 const closeChat = () => {
   store.open = false;
 };
-const closeChatOnRightClick = cancelOnRightClick(closeChat);
-const chatDrawerSize = { height: 378 };
-
 function OpenChatDrawer({
   scroll,
 }: {
   scroll: React.MutableRefObject<{ count: number; top: number }>;
 }) {
   const { t } = useTranslation("Chat");
-  const title = useId();
-  const panel = useRef<HTMLDivElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
-  useOverlayFocus(panel, textarea);
-  return createPortal(
-    <div
-      className="neos-drawer neos-drawer-bottom neos-drawer-open duel-translucent-drawer duel-chat"
-      onKeyDown={(event) => {
-        if (event.key !== "Escape" || event.defaultPrevented) return;
-        event.preventDefault();
-        event.stopPropagation();
-        closeChat();
-      }}
+  return (
+    <NativeDuelDrawer
+      open
+      placement="bottom"
+      height={378}
+      rootClassName="duel-translucent-drawer duel-chat"
+      className={styles.chatbox}
+      title={t("ChatRoom", { ns: "Menu" })}
+      closeIcon={<DownOutlined aria-hidden />}
+      onClose={closeChat}
+      initialFocus={textarea}
     >
-      <div className="neos-drawer-content-wrapper" style={chatDrawerSize}>
-        <div
-          ref={panel}
-          className={"neos-drawer-content " + styles.chatbox}
-          role="dialog"
-          aria-modal="false"
-          aria-labelledby={title}
-          tabIndex={-1}
-          onContextMenu={closeChatOnRightClick}
-        >
-          <header className="neos-drawer-header">
-            <div className="neos-drawer-header-title">
-              <button
-                type="button"
-                className="neos-drawer-close"
-                aria-label={t("Controls:Close")}
-                onClick={closeChat}
-              >
-                <DownOutlined aria-hidden />
-              </button>
-              <div className="neos-drawer-title" id={title}>
-                {t("ChatRoom", { ns: "Menu" })}
-              </div>
-            </div>
-          </header>
-          <div className="neos-drawer-body">
-            <div className={styles.container}>
-              <ChatMessages scroll={scroll} />
-              <ChatComposer textarea={textarea} />
-            </div>
-          </div>
-        </div>
+      <div className={styles.container}>
+        <ChatMessages scroll={scroll} />
+        <ChatComposer textarea={textarea} />
       </div>
-    </div>,
-    getPortalRoot(),
+    </NativeDuelDrawer>
   );
 }
+
+let lastLineWidth = 420;
 
 const ChatComposer = memo(function ChatComposer({
   textarea,
@@ -113,7 +70,7 @@ const ChatComposer = memo(function ChatComposer({
 }) {
   const { text } = useSnapshot(duelChatDraft);
   const { t } = useTranslation("Chat");
-  const lineWidth = useRef(0);
+  const lineWidth = useRef(lastLineWidth);
   const expanded = useRef(false);
   const resize = useCallback(() => {
     const input = textarea.current;
@@ -141,7 +98,8 @@ const ChatComposer = memo(function ChatComposer({
       const width =
         entry.contentBoxSize?.[0]?.inlineSize ?? entry.contentRect.width;
       if (width === lineWidth.current) return;
-      lineWidth.current = width;
+      if (width <= 0) return;
+      lineWidth.current = lastLineWidth = width;
       resize();
     });
     observer.observe(input);
@@ -196,57 +154,45 @@ const ChatMessages = memo(function ChatMessages({
   scroll: React.MutableRefObject<{ count: number; top: number }>;
 }) {
   const { messages: dialogs } = useSnapshot(duelChatLog);
-  const ref = useRef<OverlayScrollbarsComponentRef<"div">>(null);
-  const count = useRef(dialogs.length);
-  const restoreScroll = useCallback(
-    (viewport: HTMLElement) => {
-      const top =
-        scroll.current.count === count.current
-          ? scroll.current.top
-          : viewport.scrollHeight;
-      scroll.current = { count: count.current, top };
-      viewport.scrollTop = top;
-    },
-    [scroll],
-  );
-  const scrollProps = useMemo<OverlayScrollbarsComponentProps>(
-    () => ({
-      // Deferred initialization emits this event before the React ref is ready.
-      events: {
-        initialized: (instance) => restoreScroll(instance.elements().viewport),
-      },
-      onScrollCapture: (event: React.UIEvent<HTMLElement>) => {
-        const target = event.target;
-        if (
-          target instanceof HTMLElement &&
-          target === ref.current?.osInstance()?.elements().viewport
-        ) {
-          scroll.current.top = target.scrollTop;
-        }
-      },
-    }),
-    [restoreScroll, scroll],
-  );
+  const count = dialogs.length;
+  const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    count.current = dialogs.length;
     const frame = requestAnimationFrame(() => {
-      const viewport = ref.current?.osInstance()?.elements().viewport;
-      if (viewport) restoreScroll(viewport);
+      const viewport = ref.current;
+      if (!viewport) return;
+      const saved = scroll.current;
+      // 原生滚动会钳制超出范围的值，避免在挂载时强制测量消息高度。
+      viewport.scrollTop = saved.count === count ? saved.top : 1_000_000_000;
+      saved.count = count;
     });
     return () => cancelAnimationFrame(frame);
-  }, [dialogs.length, restoreScroll]);
+  }, [count, scroll]);
 
   return (
-    <ScrollableArea
-      mode="native"
-      className={styles.dialogs}
-      ref={ref}
-      scrollProps={scrollProps}
+    <div
+      data-overlayscrollbars="native"
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        flex: 1,
+        minHeight: 0,
+        overflow: "hidden",
+      }}
     >
-      {dialogs.map((item, idx) => (
-        <DialogItem key={idx} {...item} />
-      ))}
-    </ScrollableArea>
+      <div
+        data-overlayscrollbars-viewport="native"
+        className={styles.dialogs}
+        style={{ flex: 1, minHeight: 0, overflowY: "auto" }}
+        ref={ref}
+        onScroll={(event) => {
+          scroll.current.top = event.currentTarget.scrollTop;
+        }}
+      >
+        {dialogs.map((item, idx) => (
+          <DialogItem key={idx} {...item} />
+        ))}
+      </div>
+    </div>
   );
 });
 

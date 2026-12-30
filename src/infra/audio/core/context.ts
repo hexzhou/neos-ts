@@ -56,6 +56,8 @@ function getDocumentTarget(): DocumentLike | undefined {
 }
 
 const EFFECT_UNLOCK_WINDOW_MS = 600;
+const EFFECT_COOLDOWN_MS = 40;
+const MAX_EFFECT_SOURCES = 8;
 
 function isPausedState(state: string | undefined): boolean {
   return state === "suspended" || state === "interrupted";
@@ -82,6 +84,7 @@ export class SharedAudioEngine {
   >();
   private effectBufferCache = new Map<string, AudioBuffer>();
   private pendingDecodes = new Map<string, Promise<AudioBuffer>>();
+  private lastEffectStart = new WeakMap<AudioBuffer, number>();
   private activeEffectSources = new Set<AudioBufferSourceNode>();
   private resumeHooks = new Map<() => void, () => boolean>();
   private unlockHolders = new Set<symbol>();
@@ -226,8 +229,8 @@ export class SharedAudioEngine {
 
     const task = (async () => {
       const raw = await loader();
-      // decodeAudioData 可能分离 ArrayBuffer，传入独立副本保护原缓存。
-      const decoded = await ctx.decodeAudioData(cloneArrayBuffer(raw));
+      // loader 返回独占缓冲区，解码后可分离。
+      const decoded = await ctx.decodeAudioData(raw);
       if (this.ctx === ctx && ctx.state !== "closed") {
         this.effectBufferCache.set(name, decoded);
       }
@@ -242,6 +245,10 @@ export class SharedAudioEngine {
         this.pendingDecodes.delete(name);
       }
     }
+  }
+
+  public cachedEffect(name: string) {
+    return this.effectBufferCache.get(name);
   }
 
   public hasCachedEffectBuffer(name: string) {
@@ -310,6 +317,12 @@ export class SharedAudioEngine {
     const ctx = this.ctx;
     const gain = this.effectGainNode;
     if (!ctx || ctx.state !== "running" || !gain) return null;
+    const now = performance.now();
+    if (
+      this.activeEffectSources.size >= MAX_EFFECT_SOURCES ||
+      now - (this.lastEffectStart.get(buffer) ?? -Infinity) < EFFECT_COOLDOWN_MS
+    )
+      return null;
     const source = ctx.createBufferSource();
     source.buffer = buffer;
     source.connect?.(gain);
@@ -325,7 +338,13 @@ export class SharedAudioEngine {
       }
     };
     source.addEventListener?.("ended", handleEnded);
-    source.start?.();
+    try {
+      source.start?.();
+      this.lastEffectStart.set(buffer, now);
+    } catch (error) {
+      handleEnded();
+      throw error;
+    }
     return source;
   }
 
@@ -346,6 +365,7 @@ export class SharedAudioEngine {
       }
     }
     this.activeEffectSources.clear();
+    this.lastEffectStart = new WeakMap();
   }
 
   /**

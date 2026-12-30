@@ -1,7 +1,7 @@
 import { CheckOutlined, LockOutlined } from "@ant-design/icons";
 import classnames from "classnames";
 import type { OverlayScrollbarsComponentProps } from "overlayscrollbars-react";
-import { memo, useMemo } from "react";
+import { memo, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useSnapshot } from "valtio";
 
@@ -14,7 +14,7 @@ import type {
   CardSelectionRequest,
 } from "@/stores/cardSelectionTypes";
 import { tributeContribution } from "@/stores/selectionRules";
-import { Button, Space, Tooltip } from "@/ui/controls";
+import { Button, Space } from "@/ui/controls";
 import i18next from "@/ui/I18N/resources";
 
 export type { CardSelectionOption as Option } from "@/stores/cardSelectionTypes";
@@ -30,6 +30,7 @@ import {
 } from "../../useDecisionPriority";
 import { useDisplayedSelectionControls } from "../../useDisplayedSelectionControls";
 import { groupBy } from "../../utils";
+import { CardEffectTip } from "../CardEffectTip";
 import { showCardModal } from "../CardModal";
 import { NeosModal } from "../NeosModal";
 import styles from "./index.module.scss";
@@ -49,6 +50,7 @@ const rowScrollProps: OverlayScrollbarsComponentProps = {
 type DisplayOption = Omit<Option, "card">;
 
 function useGroupedCards(
+  language: string,
   request?: Pick<
     CardSelectionRequest<DisplayOption>,
     "horizontal" | "selectables"
@@ -56,11 +58,21 @@ function useGroupedCards(
 ) {
   return useMemo(() => {
     if (!request || request.horizontal) return [];
+    const t = i18next.getFixedT(language, "Duel");
     return groupBy(
-      request.selectables.map((card, index) => ({ card, index })),
+      request.selectables.map((card, index) => ({
+        card,
+        index,
+        label: `${t("Candidate", {
+          name: card.meta.text.name || t("UnknownCard"),
+          index: index + 1,
+        })}${card.effectDesc ? `，${card.effectDesc}` : ""}${
+          card.selected ? t("Undo") : ""
+        }`,
+      })),
       ({ card }) => card.location?.zone!,
     );
-  }, [request]);
+  }, [request, language]);
 }
 
 function selectedTribute(
@@ -73,29 +85,35 @@ function selectedTribute(
 export const SelectCardsModal: React.FC<SelectCardsModalProps> = ({
   process,
 }) => {
+  const pickerPanel = useRef<HTMLDivElement>(null);
   const state = useSnapshot(process.state);
   useDecisionPriority(state.request);
   const hint = useSnapshot(matStore.hint);
   const { t: i18n, i18n: translator } = useTranslation("SelectCardModal");
   const { request, id: requestId } = state;
-  const portrait = useTouchDuelLayout() === "portrait";
+  const layout = useTouchDuelLayout();
+  const portrait = layout === "portrait";
   useDuelOverlayFlag(
     "data-duel-choice-gallery",
-    !!(state.active && request?.horizontal),
+    layout !== null && !!(state.active && request?.horizontal),
   );
   useDuelOverlayFlag(
     "data-duel-picker-centered",
     portrait && !!(state.active && request?.horizontal),
   );
   const controls = useDisplayedSelectionControls(process, requestId, request);
-  const grouped = useGroupedCards(request);
   const resourceLanguage = translator.language;
+  const grouped = useGroupedCards(resourceLanguage, request);
   const zoneTitles = useMemo(() => {
     void resourceLanguage;
     return new Map(
       grouped.map(([zone]) => [zone, fetchStrings(Region.System, zone + 1000)]),
     );
   }, [grouped, resourceLanguage]);
+  const [submitText, finishText, cancelText] = useMemo(() => {
+    void resourceLanguage;
+    return [1211, 1296, 1295].map((id) => fetchStrings(Region.System, id));
+  }, [resourceLanguage]);
   if (!state.active || !request) return null;
   const selected = new Set(state.selected);
   const {
@@ -147,41 +165,33 @@ export const SelectCardsModal: React.FC<SelectCardsModalProps> = ({
       </h3>
       <div className={styles["check-group"]}>
         {selecteds.map((card, i) => (
-          <Tooltip
-            destroyOnHide
-            title={card.effectDesc}
-            placement="bottom"
+          <button
             key={grouped.length + i}
+            data-card-effect={card.effectDesc}
+            type="button"
+            className={styles.option}
+            data-testid="duel-select-card-selected-option"
+            data-card-code={card.meta.id}
+            data-card-response={card.response}
+            aria-label={i18next.t("Duel:SelectedDetails", {
+              name: card.meta.text.name || i18next.t("Duel:UnknownCard"),
+            })}
+            onClick={() => showCardModal(card)}
           >
-            <button
-              type="button"
-              className={styles.option}
-              data-testid="duel-select-card-selected-option"
-              data-card-code={card.meta.id}
-              data-card-response={card.response}
-              aria-label={i18next.t("Duel:SelectedDetails", {
-                name: card.meta.text.name || i18next.t("Duel:UnknownCard"),
-              })}
-              onClick={() => showCardModal(card)}
-            >
-              <span
-                className={classnames(styles["check-card"], styles.selected)}
-              >
-                <YgoCard
-                  code={card.meta.id}
-                  targeted={card.targeted}
-                  className={styles.card}
-                />
-              </span>
-            </button>
-          </Tooltip>
+            <span className={classnames(styles["check-card"], styles.selected)}>
+              <YgoCard
+                loading={i >= 12 ? "lazy" : undefined}
+                code={card.meta.id}
+                targeted={card.targeted}
+                className={styles.card}
+              />
+            </span>
+          </button>
         ))}
       </div>
     </section>
   );
-  const [submitText, finishText, cancelText] = [1211, 1296, 1295].map((n) =>
-    fetchStrings(Region.System, n),
-  );
+
   return (
     <NeosModal
       movable
@@ -264,6 +274,7 @@ export const SelectCardsModal: React.FC<SelectCardsModalProps> = ({
         </Space>
       ) : (
         <div
+          ref={pickerPanel}
           className={styles.picker}
           data-testid="duel-select-cards-modal"
           data-select-min={min}
@@ -285,46 +296,41 @@ export const SelectCardsModal: React.FC<SelectCardsModalProps> = ({
                 </h3>
                 <div className={styles["check-group"]}>
                   {mustSelects.map((card, i) => (
-                    <Tooltip
-                      destroyOnHide
-                      title={card.effectDesc}
-                      placement="bottom"
+                    <button
                       key={i}
+                      data-card-effect={card.effectDesc}
+                      type="button"
+                      className={classnames(
+                        styles.option,
+                        styles["mandatory-card"],
+                      )}
+                      data-testid="duel-select-card-mandatory-option"
+                      data-card-code={card.meta.id}
+                      data-card-response={card.response}
+                      aria-label={i18next.t("Duel:RequiredDetails", {
+                        name:
+                          card.meta.text.name || i18next.t("Duel:UnknownCard"),
+                      })}
+                      onClick={() => showCardModal(card)}
                     >
-                      <button
-                        type="button"
+                      <span
                         className={classnames(
-                          styles.option,
-                          styles["mandatory-card"],
+                          styles["check-card"],
+                          "neos-choice neos-choice-checked",
                         )}
-                        data-testid="duel-select-card-mandatory-option"
-                        data-card-code={card.meta.id}
-                        data-card-response={card.response}
-                        aria-label={i18next.t("Duel:RequiredDetails", {
-                          name:
-                            card.meta.text.name ||
-                            i18next.t("Duel:UnknownCard"),
-                        })}
-                        onClick={() => showCardModal(card)}
                       >
-                        <span
-                          className={classnames(
-                            styles["check-card"],
-                            "neos-choice neos-choice-checked",
-                          )}
-                        >
-                          <YgoCard
-                            code={card.meta.id}
-                            targeted={card.targeted}
-                            className={styles.card}
-                          />
-                        </span>
-                        <LockOutlined
-                          className={styles["mandatory-lock"]}
-                          aria-hidden
+                        <YgoCard
+                          loading={i >= 12 ? "lazy" : undefined}
+                          code={card.meta.id}
+                          targeted={card.targeted}
+                          className={styles.card}
                         />
-                      </button>
-                    </Tooltip>
+                      </span>
+                      <LockOutlined
+                        className={styles["mandatory-lock"]}
+                        aria-hidden
+                      />
+                    </button>
                   ))}
                 </div>
               </section>
@@ -341,8 +347,9 @@ export const SelectCardsModal: React.FC<SelectCardsModalProps> = ({
                     [styles["horizontal-group"]]: multipleZones,
                   })}
                 >
-                  {cards.map(({ card, index }) => (
+                  {cards.map(({ card, index, label }) => (
                     <SelectableCard
+                      label={label}
                       key={index}
                       index={index}
                       card={card}
@@ -357,74 +364,72 @@ export const SelectCardsModal: React.FC<SelectCardsModalProps> = ({
           </div>
         </div>
       )}
+      {!horizontal && <CardEffectTip key={requestId} panel={pickerPanel} />}
     </NeosModal>
   );
 };
 
 const SelectableCard = memo(function SelectableCard({
+  label,
   card,
   index,
   checked,
   controls,
 }: {
   card: DisplayOption;
+  label: string;
   index: number;
   checked: boolean;
   controls: ReturnType<CardSelectionProcess<Option>["controls"]>;
 }) {
   return (
-    <Tooltip destroyOnHide title={card.effectDesc} placement="bottom">
-      <button
-        type="button"
-        className={styles.option}
-        data-testid="duel-select-card-option"
-        aria-label={`${i18next.t("Duel:Candidate", {
-          name: card.meta.text.name || i18next.t("Duel:UnknownCard"),
-          index: index + 1,
-        })}${card.effectDesc ? `，${card.effectDesc}` : ""}${
-          card.selected ? i18next.t("Duel:Undo") : ""
-        }`}
-        aria-pressed={checked}
-        data-card-code={card.meta.id}
-        data-card-controller={card.location?.controller}
-        data-card-zone={
-          card.location?.zone === undefined
-            ? undefined
-            : ygopro.CardZone[card.location.zone]
-        }
-        data-card-zone-value={card.location?.zone}
-        data-card-sequence={card.location?.sequence}
-        data-card-response={card.response}
-        onDoubleClick={() => controls.quick(index)}
-        onClick={() => {
-          showCardModal(card);
-          controls.toggle(index);
-        }}
+    <button
+      data-card-effect={card.effectDesc}
+      type="button"
+      className={styles.option}
+      data-testid="duel-select-card-option"
+      aria-label={label}
+      aria-pressed={checked}
+      data-card-code={card.meta.id}
+      data-card-controller={card.location?.controller}
+      data-card-zone={
+        card.location?.zone === undefined
+          ? undefined
+          : ygopro.CardZone[card.location.zone]
+      }
+      data-card-zone-value={card.location?.zone}
+      data-card-sequence={card.location?.sequence}
+      data-card-response={card.response}
+      onDoubleClick={() => controls.quick(index)}
+      onClick={() => {
+        showCardModal(card);
+        controls.toggle(index);
+      }}
+    >
+      <span
+        className={classnames(styles["check-card"], "neos-choice", {
+          [styles.selected]: card.selected,
+          "neos-choice-checked": checked,
+        })}
       >
+        <YgoCard
+          loading={index >= 12 ? "lazy" : undefined}
+          code={card.meta.id}
+          targeted={card.targeted}
+          disabled={card.disabled}
+          className={styles.card}
+        />
+      </span>
+      {(checked || card.selected) && (
         <span
-          className={classnames(styles["check-card"], "neos-choice", {
-            [styles.selected]: card.selected,
-            "neos-choice-checked": checked,
-          })}
+          data-testid="duel-select-card-mark"
+          className={styles["selection-badge"]}
+          aria-hidden="true"
         >
-          <YgoCard
-            code={card.meta.id}
-            targeted={card.targeted}
-            disabled={card.disabled}
-            className={styles.card}
-          />
+          {checked ? <CheckOutlined aria-hidden /> : "↶"}
         </span>
-        {(checked || card.selected) && (
-          <span
-            data-testid="duel-select-card-mark"
-            className={styles["selection-badge"]}
-            aria-hidden="true"
-          >
-            {checked ? <CheckOutlined aria-hidden /> : "↶"}
-          </span>
-        )}
-      </button>
-    </Tooltip>
+      )}
+    </button>
   );
 });
 

@@ -12,7 +12,6 @@ import { receivedDuelEnd } from "@/middleware/socket";
 import { type CardType, InteractType, replayStore } from "@/stores";
 import type { ActiveAction } from "@/stores/activeActionProcess";
 import { connectionStore } from "@/stores/connectionStore";
-import { runDuelCleanup } from "@/stores/duelDialogs";
 import { fieldInteraction } from "@/stores/fieldCards";
 
 import { chooseOption } from "./decisions";
@@ -30,7 +29,6 @@ export function openActiveActions(
   const { matStore, cardStore } = container.context;
   const { conn } = container;
   const { player } = input.message;
-  runDuelCleanup(() => matStore.clearPhaseCommands());
   const actions: ActiveAction<CardType>[] = [];
   const add = (
     interactType: InteractType | undefined,
@@ -168,7 +166,8 @@ export function openActiveActions(
           signal,
         );
       },
-      clear: () => {
+      clear: (replacing) => {
+        if (replacing) return;
         if (matStore.phase.command?.id === id) matStore.phase.command = null;
         for (const card of cardStore.inner)
           if (card.idleInteractivities.length) card.idleInteractivities = [];
@@ -183,8 +182,24 @@ export function openActiveActions(
   }
   for (const card of cardStore.inner) {
     const offered = byCard.get(card);
-    if (offered) card.idleInteractivities = offered;
-    else if (card.idleInteractivities.length) card.idleInteractivities = [];
+    if (offered) {
+      const old = card.idleInteractivities;
+      if (
+        old.length !== offered.length ||
+        offered.some((action, i) => {
+          const prev = old[i];
+          return (
+            prev.interactType !== action.interactType ||
+            prev.response !== action.response ||
+            prev.responseSource !== action.responseSource ||
+            prev.activateIndex !== action.activateIndex ||
+            prev.directAttackAble !== action.directAttackAble ||
+            prev.offeredCode !== action.offeredCode
+          );
+        })
+      )
+        card.idleInteractivities = offered;
+    } else if (card.idleInteractivities.length) card.idleInteractivities = [];
   }
   matStore.phase.command = { id, type: input.source, player };
   matStore.phase.enableBp = phases.battle !== undefined;

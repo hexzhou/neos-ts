@@ -44,7 +44,7 @@ export default async (container: Container, selectCard: MsgSelectCard) => {
     return;
   }
 
-  const { mustSelects, selectables } = await fetchCheckCardMeta(context, cards);
+  const { mustSelects, selectables } = fetchCheckCardMeta(context, cards);
   if (container.conn.cancelled) return;
   await selectCards(
     container,

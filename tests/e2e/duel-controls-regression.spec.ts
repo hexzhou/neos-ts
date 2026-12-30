@@ -667,6 +667,14 @@ test("duel drawers and toolbars release closed popups while chat keeps its messa
   await page.mouse.move(0, 0);
   await expect(tooltips).toHaveCount(0);
 
+  await chatButton.focus();
+  await expect(tooltips).toHaveCount(0);
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await expect(chatButton).toBeFocused();
+  await expect(tooltips).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(tooltips).toHaveCount(0);
   const chainSetting = page.getByTestId("duel-chain-setting");
   const menus = page.locator(".neos-dropdown");
   await chainSetting.click();
@@ -704,6 +712,8 @@ test("duel drawers and toolbars release closed popups while chat keeps its messa
   for (let i = 0; i < 3; i++) {
     await chatDrawer.getByRole("button", { name: "閉じる" }).click();
     await expect(chatDrawer).toHaveCount(0);
+    await expect(chatButton).toBeFocused();
+    await expect(tooltips).toHaveCount(0);
     await page.evaluate(async (index) => {
       const { chatStore } = await import("/src/stores/index.ts");
       chatStore.receive(8, "closed message " + index);

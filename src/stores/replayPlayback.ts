@@ -100,6 +100,8 @@ const GAME_MSG_ADVANCE_FLAGS: Record<string, number> = {
 export interface ReplayPlaybackState {
   isReplay: boolean;
   paused: boolean;
+  /** 单步中的连续数据同步共用一次牌面发布。 */
+  batching?: boolean;
   waiting: boolean;
   /** 当前正在执行或已完成的消息索引；-1 表示尚未执行消息。 */
   currentIndex: number;
@@ -175,6 +177,7 @@ export class ReplayPlayback {
   private delay: (duration: number) => Promise<void>;
   private session?: PlaybackSession;
   private activeAdvanceMask?: number;
+  private batchSize = 0;
   private advanceResolvers: (() => void)[] = [];
   private renderWait?: {
     revision: number;
@@ -272,6 +275,7 @@ export class ReplayPlayback {
     this.state.revision += 1;
     this.dispatchRevision++;
     this.activeAdvanceMask = undefined;
+    this.finishBatch();
     const promise = new Promise<boolean>((resolve) => {
       // 定位状态先交给界面提交，快照恢复仍须等待当前消息处理完成。
       const beforeRestore = inspection ? undefined : this.delay(0);
@@ -359,6 +363,7 @@ export class ReplayPlayback {
     this.presentation.seeking = false;
     this.presentation.settling = false;
     this.activeAdvanceMask = undefined;
+    this.finishBatch();
     this.releaseAll();
     this.setSpeed(1);
   }
@@ -375,6 +380,7 @@ export class ReplayPlayback {
     this.state.paused = false;
     this.presentation.settling = false;
     this.activeAdvanceMask = undefined;
+    this.finishBatch();
     this.releaseAll();
   }
 
@@ -401,18 +407,50 @@ export class ReplayPlayback {
     isCancelled = () => false,
   ) {
     const revision = this.dispatchRevision;
-    await this.waitForAdvance();
+    if (
+      this.state.paused &&
+      this.activeAdvanceMask === undefined &&
+      !this.state.seeking
+    )
+      await this.waitForAdvance();
     if (isCancelled() || revision !== this.dispatchRevision) return false;
     // 动画开始前记录进度，上一步才能退到屏幕上当前动作之前。
-    this.state.currentIndex += 1;
-    await handler();
-    if (isCancelled() || revision !== this.dispatchRevision) return false;
+    const mask = this.activeAdvanceMask;
+    // 只合并无需展示的中间包，动画开始前必须发布同步后的牌面。
+    if (
+      this.state.paused &&
+      !this.state.seeking &&
+      mask !== undefined &&
+      gameMsg &&
+      !matchesAdvanceMask(mask, gameMsg) &&
+      BATCHABLE.has(gameMsg)
+    ) {
+      if (!this.batchSize) this.state.batching = true;
+      this.batchSize++;
+    } else this.finishBatch();
+    this.state.currentIndex++;
+    try {
+      await handler();
+    } catch (error) {
+      if (revision === this.dispatchRevision) this.finishBatch();
+      throw error;
+    }
+    if (isCancelled() || revision !== this.dispatchRevision) {
+      if (revision === this.dispatchRevision) this.finishBatch();
+      return false;
+    }
     if (
       this.activeAdvanceMask !== undefined &&
       matchesAdvanceMask(this.activeAdvanceMask, gameMsg)
     )
       this.activeAdvanceMask = undefined;
     return true;
+  }
+
+  private finishBatch() {
+    if (!this.batchSize) return;
+    this.batchSize = 0;
+    this.state.batching = false;
   }
 
   private canSeek() {
@@ -552,6 +590,7 @@ export class ReplayPlayback {
           continue;
         }
         if (session.cursor >= this.state.total) {
+          this.finishBatch();
           // 文件结束后保留牌面和输入会话，等待回退、重新播放或关闭。
           this.state.ended = true;
           this.state.paused = true;
@@ -562,7 +601,12 @@ export class ReplayPlayback {
           session.wake = undefined;
           continue;
         }
-        await this.delay(10 / this.state.speed);
+        // 连续播放保留原有节奏。单步不插入包间定时器，长段每 64 包让出一次事件循环。
+        if (!this.state.paused) await this.delay(10 / this.state.speed);
+        else if (this.batchSize >= 64) {
+          this.finishBatch();
+          await this.delay(0);
+        }
         if (this.session !== session || session.closed || session.seek)
           continue;
         const dispatchedIndex = session.cursor;
@@ -594,6 +638,24 @@ export class ReplayPlayback {
     this.state.waiting = false;
   }
 }
+
+const BATCHABLE = new Set([
+  "update_data",
+  "update_card",
+  "hint",
+  "time_limit",
+  "reset_time",
+  "wait",
+  "card_hint",
+  "player_hint",
+  "field_disabled",
+  "chain_solving",
+  "chain_disabled",
+  "chain_negated",
+  "chain_end",
+  "update_counter",
+  "show_hint",
+]);
 
 const matchesAdvanceMask = (advanceMask: number, gameMsg?: string) => {
   if (!gameMsg) return false;

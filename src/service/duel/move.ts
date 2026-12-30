@@ -1,6 +1,6 @@
 import { v4 as v4uuid } from "uuid";
 
-import { fetchCard, ygopro } from "@/api";
+import { fetchCardReadonly, ygopro } from "@/api";
 import { Container } from "@/container";
 import { AudioActionType, playEffect } from "@/infra/audio";
 import { callCardMove } from "@/infra/duelPresentationBus";
@@ -8,6 +8,8 @@ import { CardType } from "@/stores";
 
 import { REASON_DESTROY, TYPE_TOKEN } from "../../common";
 import { genCard } from "../utils";
+
+const NO_MATERIALS: readonly CardType[] = [];
 
 type MsgMove = ygopro.StocGameMessage.MsgMove;
 const { EMPTY, HAND, GRAVE, REMOVED, DECK, EXTRA, MZONE, SZONE, TZONE } =
@@ -30,7 +32,7 @@ export default async (container: Container, move: MsgMove) => {
   const context = container.context;
   const code = move.code;
   const reason = move.reason;
-  const meta = fetchCard(code);
+  const meta = fetchCardReadonly(code);
   const isToken = ((meta.data.type ?? 0) & TYPE_TOKEN) > 0;
   const normalize = (location: ygopro.CardLocation) =>
     isToken && location.zone === DECK
@@ -40,15 +42,6 @@ export default async (container: Container, move: MsgMove) => {
   let to = normalize(move.to);
   const fromEmpty = from.zone === EMPTY;
   const toEmpty = to.zone === EMPTY;
-
-  // log出来看看
-  console.color("green")(
-    `${meta.text.name} ${ygopro.CardZone[from.zone]}:${from.sequence}${
-      from.is_overlay ? ":" + from.overlay_sequence : ""
-    } → ${ygopro.CardZone[to.zone]}:${to.sequence}${
-      to.is_overlay ? ":" + to.overlay_sequence : ""
-    }`,
-  );
 
   let target: CardType;
 
@@ -110,29 +103,36 @@ export default async (container: Container, move: MsgMove) => {
     context.matStore.clearAttackPresentation();
 
   // 在更新目标位置前确定附属素材，避免将刚叠放的卡自身误认为附属素材。
+  // 额外卡组中的宿主在召唤前也可能带有素材，按旧序号分组，避免为每张移位卡扫描全盘。
+  let extraMaterials: Map<number, CardType[]> | undefined;
+  const materialsAt = ({ zone, controller, sequence }: ygopro.CardLocation) => {
+    if (zone === MZONE || zone === SZONE)
+      return context.cardStore.findOverlay(zone, controller, sequence);
+    if (zone !== EXTRA) return NO_MATERIALS;
+    if (!extraMaterials) {
+      extraMaterials = new Map();
+      for (const card of context.cardStore.inner) {
+        const loc = card.location;
+        if (
+          loc.zone !== EXTRA ||
+          loc.controller !== controller ||
+          !loc.is_overlay
+        )
+          continue;
+        const group = extraMaterials.get(loc.sequence);
+        if (group) group.push(card);
+        else extraMaterials.set(loc.sequence, [card]);
+      }
+    }
+    return extraMaterials.get(sequence) ?? NO_MATERIALS;
+  };
   const attachedMaterials =
-    !fromEmpty && !from.is_overlay && !to.is_overlay
-      ? context.cardStore.findOverlay(from.zone, from.controller, from.sequence)
-      : [];
+    !fromEmpty && !from.is_overlay && !to.is_overlay ? materialsAt(from) : [];
 
-  // 维护sequence
-  const fromCards = fromEmpty
-    ? []
-    : context.cardStore.at(from.zone, from.controller);
-  const toCards = toEmpty ? [] : context.cardStore.at(to.zone, to.controller);
-
-  // 卡组等区域的序号变化也会改变仍在该区域的宿主地址。
+  // 随额外卡组中宿主的序号同步更新召唤前素材。
   const shiftSequences = (cards: CardType[], delta: number) => {
-    // 先按旧地址收集所有素材，再统一移动，避免新旧序号重合时匹配到错误宿主。
-    const groups = cards.map((card) => ({
-      card,
-      materials: context.cardStore.findOverlay(
-        card.location.zone,
-        card.location.controller,
-        card.location.sequence,
-      ),
-    }));
-    for (const { card, materials } of groups) {
+    for (const card of cards) {
+      const materials = materialsAt(card.location);
       const nextSequence = card.location.sequence + delta;
       card.location = new ygopro.CardLocation({
         ...card.location,
@@ -145,6 +145,7 @@ export default async (container: Container, move: MsgMove) => {
         });
       }
     }
+    extraMaterials = undefined;
   };
   if (
     !fromEmpty &&
@@ -152,7 +153,9 @@ export default async (container: Container, move: MsgMove) => {
     !from.is_overlay
   )
     shiftSequences(
-      fromCards.filter((c) => c.location.sequence > from.sequence),
+      context.cardStore
+        .at(from.zone, from.controller)
+        .filter((c) => c.location.sequence > from.sequence),
       -1,
     );
   if (
@@ -161,17 +164,15 @@ export default async (container: Container, move: MsgMove) => {
     [HAND, GRAVE, REMOVED, DECK, EXTRA, TZONE].includes(to.zone)
   )
     shiftSequences(
-      toCards.filter((c) => c !== target && c.location.sequence >= to.sequence),
+      context.cardStore
+        .at(to.zone, to.controller)
+        .filter((c) => c !== target && c.location.sequence >= to.sequence),
       1,
     );
   if (!fromEmpty && from.is_overlay) {
     // 超量素材的序号也需要维护
     const overlay_sequence = from.overlay_sequence;
-    for (const overlay of context.cardStore.findOverlay(
-      from.zone,
-      from.controller,
-      from.sequence,
-    )) {
+    for (const overlay of materialsAt(from)) {
       if (overlay.location.overlay_sequence > overlay_sequence) {
         overlay.location = new ygopro.CardLocation({
           ...overlay.location,

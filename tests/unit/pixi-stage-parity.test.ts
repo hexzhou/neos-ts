@@ -601,6 +601,7 @@ function setup(
   });
   stage["pool"] = pool;
   const draw = () => {
+    pool.commitPendingFronts(() => new Set<string>());
     stage["syncSceneGraph"](clock.now, pool);
     if (stage["hasContinuousVisuals"])
       stage["updateContinuousVisuals"](clock.now);
@@ -834,10 +835,12 @@ it("正面图失败后可从共享池恢复，宽图等比居中填入深色槽�
   const { pool, failed, draws, fills } = setup([]);
   const pinned = () => new Set<string>();
   failed.add("front");
-  assert.equal(pool.getFrontTexture("front", pinned), null);
+  assert.equal(pool.getFrontTexture("front"), null);
   await drain();
   failed.delete("front");
-  assert.ok(pool.getFrontTexture("front", pinned));
+  assert.equal(pool.getFrontTexture("front"), null);
+  pool.commitPendingFronts(pinned);
+  assert.ok(pool.getFrontTexture("front"));
   assert.equal(fills.at(-1), "#313746");
   assert.deepEqual(draws.at(-1), [0, 122.5, 256, 128]);
 });
@@ -853,6 +856,106 @@ function anchorFor(
   animator.registerDomAnchor(card.uuid, anchor);
   return anchor.dataset;
 }
+
+it("可见卡提级，每帧最多提交三张，丢失上下文时清除余队", (t) => {
+  const { pool, draws } = setup([]);
+  const pinned = () => new Set<string>();
+  t.mock.method(performance, "now", () => 0);
+  for (let i = 0; i < 10; i++) pool.preloadFrontTexture(String(i));
+  pool.getFrontTexture("9");
+  const before = draws.length;
+  pool.commitPendingFronts(pinned);
+  assert.equal(draws.length - before, 3);
+  assert.ok(pool.getFrontTexture("9"));
+  assert.equal(pool.getFrontTexture("2"), null);
+  assert.equal(pool.hasPendingFronts, true);
+  pool.handleContextLost();
+  assert.equal(pool.hasPendingFronts, false);
+  assert.equal(pool.commitPendingFronts(pinned), false);
+});
+
+it("提交达到 2ms 时让出本帧，队列排空后不再绘制", (t) => {
+  const { pool, stage, replayStore, animation } = setup([]);
+  animation.enabled = false;
+  Object.assign(replayStore, { isReplay: true, paused: true });
+  const render = t.mock.fn();
+  stage["app"] = {
+    render,
+    ticker: { minFPS: 20, started: true },
+  } as unknown as pixi.Application;
+  let now = 0;
+  t.mock.method(performance, "now", () => (now += 2));
+  for (let i = 0; i < 4; i++) pool.getFrontTexture(String(i));
+  stage["renderFrame"](0);
+  assert.equal(pool["frontTextures"].size, 1);
+  assert.equal(pool.hasPendingFronts, true);
+  for (let i = 1; i <= 4; i++) stage["renderFrame"](i * 10);
+  assert.equal(pool["frontTextures"].size, 4);
+  assert.equal(render.mock.callCount(), 4);
+  assert.equal(pool.hasPendingFronts, false);
+  const calls = render.mock.callCount();
+  stage["renderFrame"](840);
+  assert.equal(render.mock.callCount(), calls);
+  assert.equal(stage["sceneDirty"], false);
+});
+
+it("图集初次上传整页，后续只提交新增槽位，异常恢复绑定并回退整页", (t) => {
+  const { pool } = setup([]);
+  const pinned = () => new Set<string>();
+  const add = (url: string) => {
+    pool.getFrontTexture(url);
+    pool.commitPendingFronts(pinned);
+  };
+  add("one");
+  const page = pool["pages"][0];
+  const update = t.mock.method(page.source, "update");
+  const previous = {};
+  const bindTexture = t.mock.fn();
+  const texSubImage2D = t.mock.fn();
+  const gl = {
+    TEXTURE_2D: 1,
+    TEXTURE_BINDING_2D: 2,
+    RGBA: 3,
+    UNSIGNED_BYTE: 4,
+    NO_ERROR: 0,
+    isContextLost: () => false,
+    isTexture: () => true,
+    getParameter: (key: number) => (key === 2 ? previous : false),
+    bindTexture,
+    pixelStorei() {},
+    texSubImage2D,
+    getError: () => 0,
+  };
+  const renderer = { uid: 1, gl } as unknown as pixi.Renderer;
+  pool.flushUpdates(renderer);
+  assert.equal(update.mock.callCount(), 1);
+  Object.assign(page.source._gpuData, {
+    1: {
+      texture: {},
+      width: 2048,
+      height: 2048,
+      target: 1,
+      format: 3,
+      type: 4,
+    },
+  });
+  add("two");
+  pool.flushUpdates(renderer);
+  assert.equal(update.mock.callCount(), 1);
+  assert.deepEqual(
+    texSubImage2D.mock.calls[0].arguments.slice(0, 6),
+    [1, 0, 256, 0, 3, 4],
+  );
+  texSubImage2D.mock.mockImplementation(() => {
+    throw new Error("upload");
+  });
+  add("three");
+  pool.flushUpdates(renderer);
+  assert.equal(update.mock.callCount(), 2);
+  assert.deepEqual(bindTexture.mock.calls.at(-1)?.arguments, [1, previous]);
+  pool.flushUpdates(renderer);
+  assert.equal(update.mock.callCount(), 2);
+});
 
 it("回放定位的移动在目标帧统一落位，重复同步不再写入样式", async () => {
   const card = testCard(MZONE);
@@ -1172,6 +1275,7 @@ it("可操作盘面的盖卡预览按原时长呼吸，随反面网格收窄，�
   card.selectInfo.selectable = true;
   const { animator, animation, draw, stage, tick } = setup([card]);
   await tick(300);
+  draw();
   const [slot] = draw();
   assert.equal(slot.previewSprite.alpha, 0.5);
   await tick(1570);
@@ -1283,6 +1387,7 @@ it("菜单上浮只计一次，确认和聚焦结束后恢复静止坐标，移�
 
 it("手牌上浮只更新自己的卡槽，保持纹理缓存和静止卡位姿", (t) => {
   const hand = testCard(HAND);
+  hand.targeted = true;
   const other = testCard(MZONE, 2);
   const { stage, animator, pool, clock } = setup([hand, other]);
   const render = t.mock.fn();
@@ -1294,20 +1399,26 @@ it("手牌上浮只更新自己的卡槽，保持纹理缓存和静止卡位姿"
   stage["syncSceneGraph"] = rebuild;
   const textures = t.mock.method(pool, "getFrontTexture");
   stage["renderFrame"](0);
+  stage["renderFrame"](1);
   const slot = stage["cardSlotByUuid"].get(hand.uuid)!;
   const stationary = stage["cardSlotByUuid"].get(other.uuid)!;
   const originalY = slot.sprite.y;
   const originalDepth = slot.root.zIndex;
   const stationaryY = stationary.sprite.y;
   const queries = textures.mock.callCount();
+  const edge = slot.quad!.tl.y;
   animator.setHoveredCard(hand.uuid, false);
   for (let frame = 1; frame <= 12; frame++) {
     clock.now = frame * 16;
     stage["renderFrame"](clock.now);
   }
-  assert.equal(rebuild.mock.callCount(), 1);
+  assert.equal(rebuild.mock.callCount(), 2);
   assert.equal(textures.mock.callCount(), queries);
   assert.ok(slot.sprite.y < originalY);
+  assert.ok(slot.quad!.tl.y < edge);
+  assert.ok(
+    stage["streamingBatches"].some((batch) => batch.streamSlots.includes(slot)),
+  );
   assert.ok(slot.root.zIndex > originalDepth);
   assert.equal(stationary.sprite.y, stationaryY);
   assert.equal(stage["cardSlotByUuid"].get(hand.uuid), slot);
@@ -1315,7 +1426,7 @@ it("手牌上浮只更新自己的卡槽，保持纹理缓存和静止卡位姿"
   stage["renderFrame"](clock.now + 16);
   assert.equal(slot.sprite.y, originalY);
   assert.equal(slot.root.zIndex, originalDepth);
-  assert.equal(rebuild.mock.callCount(), 1);
+  assert.equal(rebuild.mock.callCount(), 2);
 });
 
 it("普通检查卡不唤醒画布，但切换到关联端点和离开端点都重绘", () => {
@@ -1375,6 +1486,8 @@ it("呼吸帧跳过投影与纹理查询，暂停回放或仅展示盖卡时停�
     render,
     ticker: { minFPS: 20, started: true },
   } as unknown as pixi.Application;
+  stage["renderFrame"](-1);
+  render.mock.resetCalls();
   const step = t.mock.method(animator, "step");
   const getTexture = t.mock.method(pool, "getFrontTexture");
 
@@ -1532,6 +1645,26 @@ it("场上卡变换直接写入实际热区和徽章，重复同步无样式写�
     assert.equal(writes.length, 1);
   }
 
+  // 卡片旋转 90 度后，热区的局部纵向偏移成为屏幕横向偏移。
+  const frame = { left: 13.5, top: 37.25, width: 1000, height: 640 } as DOMRect;
+  const initial = animator.getViewport();
+  animator.cacheStageFrame(frame, initial.width, initial.height);
+  const menu = animator.cardMenuBounds(card.uuid, surface.node)!;
+  const centerX =
+    frame.left +
+    (initial.width / 2 + (120 - (Number(offset) * 100) / 120) * initial.scale) *
+      (frame.width / initial.width);
+  const centerY = frame.top + frame.height / 2;
+  assert.ok(Math.abs((menu.left + menu.right) / 2 - centerX) < 0.5);
+  assert.ok(Math.abs((menu.top + menu.bottom) / 2 - centerY) < 0.5);
+  assert.ok(
+    Math.abs(
+      menu.right -
+        menu.left -
+        (96 * Number(scale) * initial.scale * frame.width) / initial.width,
+    ) < 0.5,
+  );
+  assert.equal(animator.cardMenuBounds(card.uuid, root.node), undefined);
   const quad = animator.getVisualProjection(card, pose);
   const originalX = quad.center.u;
   const viewport = { ...animator.getViewport(), scale: 0.8, planeRotateX: 10 };

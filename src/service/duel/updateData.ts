@@ -1,9 +1,14 @@
 import { v4 as uuid } from "uuid";
 
-import { fetchCard, ygopro } from "@/api";
+import { fetchCardReadonly, ygopro } from "@/api";
 import { callCardMove } from "@/infra/duelPresentationBus";
 
-import { genCard } from "../utils";
+import {
+  genCard,
+  indexCardLocations,
+  locationKey,
+  setKnownCardIdentity,
+} from "../utils";
 import MsgUpdateData = ygopro.StocGameMessage.MsgUpdateData;
 import {
   QUERY_ATTACK,
@@ -27,26 +32,27 @@ const facedownPositions = [
 export default async (container: Container, updateData: MsgUpdateData) => {
   const { player: controller, zone, actions } = updateData;
   if (controller !== undefined && zone !== undefined && actions !== undefined) {
-    const field = container.context.cardStore.at(zone, controller);
+    const store = container.context.cardStore;
+    const field = indexCardLocations(store.inner);
+    const find = (location: ygopro.CardLocation) =>
+      field.get(locationKey(location));
     for (const action of actions) {
       const sequence = action.location?.sequence;
       if (typeof sequence !== "undefined") {
-        const target = field
-          .filter((card) => card.location.sequence === sequence)
-          .at(0);
+        const target = field.get(locationKey({ controller, zone, sequence }));
         if (target) {
-          const store = container.context.cardStore;
           if (action.relationUpdate) {
             const { kind, target: location } = action.relationUpdate;
-            const related = location ? store.find(location)?.uuid : undefined;
+            const related = location ? find(location)?.uuid : undefined;
             if (kind === "equip" || kind === "unequip")
               target.equipTarget = related;
             else if (related) {
               const previous = target.effectTargets ?? [];
-              target.effectTargets =
-                kind === "target"
-                  ? [...new Set([...previous, related])]
-                  : previous.filter((uuid) => uuid !== related);
+              if (previous.includes(related) !== (kind === "target"))
+                target.effectTargets =
+                  kind === "target"
+                    ? [...previous, related]
+                    : previous.filter((uuid) => uuid !== related);
             }
             continue;
           }
@@ -64,47 +70,46 @@ export default async (container: Container, updateData: MsgUpdateData) => {
               target.meta = { id: 0, data: {}, text: {} };
               target.originalData = undefined;
             }
-            target.meta.data = {};
-            target.counters = {};
+            if (Object.keys(target.meta.data).length) target.meta.data = {};
+            if (Object.keys(target.counters).length) target.counters = {};
             target.status = 0;
             target.isToken = false;
             if (action.clear) continue;
           }
           if ((action.queryFlags ?? 0) & QUERY_OVERLAY_CARD) {
             action.overlay_cards.forEach((code, i) => {
-              const material = store.at(zone, controller, sequence, i);
+              const location = new ygopro.CardLocation({
+                controller,
+                zone,
+                sequence,
+                is_overlay: true,
+                overlay_sequence: i,
+              });
+              const material = find(location);
               if (material) material.code = code;
-              else
-                store.inner.push(
-                  genCard({
-                    uuid: uuid(),
-                    code,
-                    meta: fetchCard(code),
-                    location: new ygopro.CardLocation({
-                      controller,
-                      zone,
-                      sequence,
-                      is_overlay: true,
-                      overlay_sequence: i,
-                    }),
-                    counters: {},
-                    idleInteractivities: [],
-                    isToken: false,
-                    targeted: false,
-                    selectInfo: { selectable: false, selected: false },
-                    status: 0,
-                  }),
-                );
+              else {
+                const added = genCard({
+                  uuid: uuid(),
+                  code,
+                  meta: fetchCardReadonly(code),
+                  location,
+                  counters: {},
+                  idleInteractivities: [],
+                  isToken: false,
+                  targeted: false,
+                  selectInfo: { selectable: false, selected: false },
+                  status: 0,
+                });
+                store.inner.push(added);
+                field.set(locationKey(location), added);
+              }
             });
           }
           if (
             action?.code > 0 &&
             (target.code !== action.code || target.meta.id === 0)
           ) {
-            const newMeta = fetchCard(action.code);
-            target.code = action.code;
-            target.meta = newMeta;
-            target.originalData = { ...newMeta.data };
+            setKnownCardIdentity(target, action.code);
           }
 
           if (action.updatesPosition && action.location !== undefined) {
@@ -151,15 +156,20 @@ export default async (container: Container, updateData: MsgUpdateData) => {
           // 查询标志区分未提供该字段与明确清空关系，空数组也要覆盖旧对象。
           if ((action.queryFlags ?? 0) & QUERY_EQUIP_CARD)
             target.equipTarget = action.equip_card
-              ? store.find(action.equip_card)?.uuid
+              ? find(action.equip_card)?.uuid
               : undefined;
-          if ((action.queryFlags ?? 0) & QUERY_TARGET_CARD)
-            target.effectTargets = (action.target_cards ?? []).flatMap(
-              (location) => {
-                const found = store.find(location);
-                return found ? [found.uuid] : [];
-              },
-            );
+          if ((action.queryFlags ?? 0) & QUERY_TARGET_CARD) {
+            const next = (action.target_cards ?? []).flatMap((location) => {
+              const found = find(location);
+              return found ? [found.uuid] : [];
+            });
+            const old = target.effectTargets ?? [];
+            if (
+              next.length !== old.length ||
+              next.some((id, i) => id !== old[i])
+            )
+              target.effectTargets = next;
+          }
           if (
             action.base_attack >= 0 ||
             (action.queryFlags ?? 0) & QUERY_BASE_ATTACK
@@ -190,13 +200,26 @@ export default async (container: Container, updateData: MsgUpdateData) => {
             target.status = action.status;
           }
           if ((action.queryFlags ?? 0) & QUERY_COUNTERS) {
-            target.counters = Object.fromEntries(action.counters ?? []);
+            const counters = action.counters;
+            const size = Object.keys(target.counters).length;
+            if (!counters?.size) {
+              if (size) target.counters = {};
+            } else {
+              let changed = size !== counters.size;
+              if (!changed)
+                for (const [type, count] of counters) {
+                  if (target.counters[type] !== count) {
+                    changed = true;
+                    break;
+                  }
+                }
+              if (changed) target.counters = Object.fromEntries(counters);
+            }
           }
         } else {
           console.warn(
             `<UpdateData>target from zone=${zone}, controller=${controller}, sequence=${sequence} is null`,
           );
-          console.info(field);
         }
       }
     }

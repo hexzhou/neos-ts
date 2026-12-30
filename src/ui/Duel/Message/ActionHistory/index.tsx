@@ -1,30 +1,32 @@
 import { RightOutlined } from "@ant-design/icons";
-import { useVirtualizer } from "@tanstack/react-virtual";
-import type { OverlayScrollbarsComponentRef } from "overlayscrollbars-react";
-import React, { memo, useCallback, useLayoutEffect, useRef } from "react";
+import React, {
+  memo,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useTranslation } from "react-i18next";
-import { proxy, useSnapshot } from "valtio";
+import { proxy, snapshot, useSnapshot } from "valtio";
 
 import { fetchStrings, Region, ygopro } from "@/api";
 import { useConfig } from "@/config";
 import { HistoryOp, historyStore, isMe, matStore } from "@/stores";
 import { registerDuelDialogReset } from "@/stores/duelDialogs";
-import { Drawer } from "@/ui/controls";
+import { NativeDuelDrawer } from "@/ui/controls/NativeDuelDrawer";
 import i18next from "@/ui/I18N/resources";
-import { ScrollableArea, YgoCard } from "@/ui/Shared";
+import { YgoCard } from "@/ui/Shared";
+import scrollStyles from "@/ui/Shared/Scrollbar/index.module.scss";
+import { NativeScrollRail } from "@/ui/Shared/Scrollbar/NativeScrollRail";
 
-import { cancelOnRightClick } from "../../cancelOnRightClick";
-import { useDuelOverlayFlag } from "../../duelOverlayFlags";
+import { watchFields } from "../../PlayMat/publishedDuel";
 import { focusReader } from "../../useDecisionPriority";
+import { createHistoryLayout } from "./historyLayout";
 import styles from "./index.module.scss";
 
 const { assetsPath } = useConfig();
 
-const MAX_INLINE_HISTORY = 25;
-const HISTORY_VIEWPORT = { width: 320, height: 560 };
-const HISTORY_GAP = 8;
-const HISTORY_ACTION_HEIGHT = 84;
-const HISTORY_HINT_ESTIMATE = 44;
 const SLOT_INDICES = {
   2: [0, 1],
   5: [0, 1, 2, 3, 4],
@@ -39,7 +41,6 @@ registerDuelDialogReset(() => Object.assign(store, defaultStore));
 
 export const ActionHistory: React.FC = () => {
   const { isOpen } = useSnapshot(store);
-  useDuelOverlayFlag("data-duel-history-open", isOpen);
   return isOpen ? <HistoryDrawer /> : null;
 };
 
@@ -47,98 +48,98 @@ function HistoryDrawer() {
   const { t, i18n } = useTranslation("Menu");
 
   return (
-    <Drawer
+    <NativeDuelDrawer
       open
-      deferFocus
-      destroyOnClose
       placement="right"
       width="min(340px, calc(100vw - 24px))"
       rootClassName={`${styles.root} duel-side-drawer duel-translucent-drawer duel-history`}
       data-testid="duel-history-drawer"
       className={styles.drawer}
-      mask={false}
       closeIcon={<RightOutlined />}
       onClose={() => (store.isOpen = false)}
-      drawerRender={(node) => (
-        <div
-          style={{ display: "contents" }}
-          onContextMenu={cancelOnRightClick(() => (store.isOpen = false))}
-        >
-          {node}
-        </div>
-      )}
       title={t("History")}
     >
       <ActionHistoryContent language={i18n.language} />
-    </Drawer>
+    </NativeDuelDrawer>
   );
 }
 
-function ActionHistoryContent({ language }: { language: string }) {
-  const { historys } = useSnapshot(historyStore);
-  const view = useSnapshot(matStore);
-  const viewingPlayer = isMe(0, view) ? 0 : 1;
-  const scrollRef = useRef<OverlayScrollbarsComponentRef<"div">>(null);
-  const getScrollElement = useCallback(
-    () => scrollRef.current?.osInstance()?.elements().viewport ?? null,
-    [],
-  );
-  const length = historys.length;
-  const useVirtualRows = length > MAX_INLINE_HISTORY;
-  const virtual = useVirtualizer({
-    count: length,
-    enabled: useVirtualRows,
-    getScrollElement,
-    initialRect: HISTORY_VIEWPORT,
-    initialOffset: () =>
-      Math.max(
-        0,
-        historys.reduce(
-          (size, entry) =>
-            size +
-            (entry.operation === HistoryOp.HINT
-              ? HISTORY_HINT_ESTIMATE
-              : HISTORY_ACTION_HEIGHT) +
-            HISTORY_GAP,
-          -HISTORY_GAP,
-        ) - HISTORY_VIEWPORT.height,
-      ),
-    useAnimationFrameWithResizeObserver: true,
-    estimateSize: (index) =>
-      historys[index].operation === HistoryOp.HINT
-        ? HISTORY_HINT_ESTIMATE
-        : HISTORY_ACTION_HEIGHT,
-    overscan: 6,
-    gap: HISTORY_GAP,
-  });
-  useLayoutEffect(() => {
-    const frame = requestAnimationFrame(() => {
-      const viewport = getScrollElement();
-      if (!viewport) return;
-      if (useVirtualRows) virtual.scrollToIndex(length - 1, { align: "end" });
-      viewport.scrollTop = viewport.scrollHeight;
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [length, useVirtualRows, virtual, getScrollElement]);
+const watchHistory = (notify: () => void) =>
+  watchFields(historyStore, ["historys"], notify);
+const readHistory = () => snapshot(historyStore.historys);
+const watchViewer = (notify: () => void) =>
+  watchFields(matStore, ["selfType", "observerSide"], notify);
+const getViewer = () => (isMe(0, matStore) ? 0 : 1);
 
+function ActionHistoryContent({ language }: { language: string }) {
+  const historys = useSyncExternalStore(watchHistory, readHistory);
+  const viewingPlayer = useSyncExternalStore(watchViewer, getViewer);
+  const viewport = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ width: 320, height: 560 });
+  const [scroll, setScroll] = useState<{
+    source: ReturnType<typeof createHistoryLayout>;
+    top: number;
+  }>();
+  const layout = useMemo(
+    () => createHistoryLayout(historys, HistoryOp.HINT, size.width),
+    [historys, size.width],
+  );
+  useLayoutEffect(() => {
+    const el = viewport.current;
+    if (!el) return;
+    const observer = new ResizeObserver(([entry]) => {
+      const box = entry.contentBoxSize?.[0];
+      if (!box?.blockSize || !box.inlineSize) return;
+      const width = Math.floor(box.inlineSize);
+      const height = Math.ceil(box.blockSize);
+      setSize((previous) =>
+        previous.height === height && previous.width === width
+          ? previous
+          : { width, height },
+      );
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    const el = viewport.current;
+    if (!el) return;
+    el.scrollTop = layout.virtual ? layout.total : Number.MAX_SAFE_INTEGER;
+  }, [layout]);
   const labels = historyLabels(language);
+  const { start, end } = layout.window(
+    scroll?.source === layout ? scroll.top : undefined,
+    size.height,
+  );
   return (
-    <ScrollableArea
-      mode="native"
-      nativeRail="y"
-      ref={scrollRef}
+    <div
+      data-overlayscrollbars="native"
+      data-native-rail="y"
       className={styles.container}
     >
-      {useVirtualRows ? (
+      <div
+        className={scrollStyles.native}
+        data-overlayscrollbars-viewport="native"
+        data-native-overflow-x="hidden"
+        data-native-overflow-y="auto"
+        ref={viewport}
+        onScroll={(event) => {
+          if (!layout.virtual) return;
+          const next = event.currentTarget.scrollTop;
+          const range = layout.window(next, size.height);
+          if (range.start !== start || range.end !== end)
+            setScroll({ source: layout, top: next });
+        }}
+      >
         <div
+          ref={content}
           className={styles.timeline}
-          data-virtual-history
-          style={{ height: virtual.getTotalSize() }}
+          data-virtual-history={layout.virtual || undefined}
+          style={layout.virtual ? { height: layout.total } : undefined}
         >
-          {virtual.getVirtualItems().map(({ index, start }) => {
-            // Measure and render the row from the same history snapshot.
-            // eslint-disable-next-line valtio/state-snapshot-rule
-            const entry = historys[index];
+          {historys.slice(start, end).map((entry, i) => {
+            const index = start + i;
             return (
               <HistoryItem
                 key={index}
@@ -146,29 +147,15 @@ function ActionHistoryContent({ language }: { language: string }) {
                 labels={labels}
                 viewingPlayer={viewingPlayer}
                 index={index}
-                start={start}
-                measure={
-                  entry.operation === HistoryOp.HINT
-                    ? virtual.measureElement
-                    : undefined
-                }
+                start={layout.offsets[index]}
+                height={layout.heights[index]}
               />
             );
           })}
         </div>
-      ) : (
-        <div className={styles.timeline}>
-          {historys.map((history, index) => (
-            <HistoryItem
-              key={index}
-              {...history}
-              labels={labels}
-              viewingPlayer={viewingPlayer}
-            />
-          ))}
-        </div>
-      )}
-    </ScrollableArea>
+      </div>
+      <NativeScrollRail axis="y" viewportRef={viewport} contentRef={content} />
+    </div>
   );
 }
 
@@ -178,7 +165,7 @@ const HistoryItem: React.FC<
     labels: ReturnType<typeof historyLabels>;
     index?: number;
     start?: number;
-    measure?: (element: HTMLElement | null) => void;
+    height?: number;
   }
 > = memo(
   ({
@@ -193,23 +180,20 @@ const HistoryItem: React.FC<
     labels,
     index,
     start,
-    measure,
+    height,
   }) => {
     const placement =
       start === undefined
         ? undefined
         : {
             transform: "translateY(" + start + "px)",
-            ...(operation !== HistoryOp.HINT && {
-              height: HISTORY_ACTION_HEIGHT,
-              boxSizing: "border-box" as const,
-            }),
+            height,
+            boxSizing: "border-box" as const,
           };
     return operation === HistoryOp.HINT ? (
       <div
         className={styles.note}
         data-testid="duel-history-hint"
-        ref={measure}
         data-index={index}
         style={placement}
       >

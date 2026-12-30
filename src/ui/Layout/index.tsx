@@ -26,6 +26,7 @@ import { CookieKeys, getSSOSignOutUrl, removeCookie } from "@/api";
 import { useConfig } from "@/config";
 import { useAdaptiveViewportScale } from "@/hook";
 import { useLobbyMotion } from "@/hook/useLobbyMotion";
+import { useRootClass } from "@/hook/useRootClass";
 import { DUEL_DESIGN_HEIGHT } from "@/hook/viewportScale";
 import { routeCategory } from "@/infra/diagnostics/cases";
 import { accountStore, initStore } from "@/stores";
@@ -149,7 +150,10 @@ export const Component = () => {
   useAdaptiveViewportScale(
     /^\/duel\/?$/.test(pathname) ? DUEL_VIEWPORT_SCALE : DEFAULT_VIEWPORT_SCALE,
   );
-  const pathnamesHideHeader = ["/waitroom", "/duel", "/duel/", "/side"];
+  const showHeader = !["/waitroom", "/duel", "/duel/", "/side"].includes(
+    pathname,
+  );
+  useRootClass(showHeader ? styles.viewport : undefined);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const callbackUrl = `${location.origin}/match/`;
@@ -267,7 +271,7 @@ export const Component = () => {
           <ShutterEmblem />
         </div>
       )}
-      {!pathnamesHideHeader.includes(pathname) && (
+      {showHeader && (
         <nav
           className={styles.lobbyNav}
           data-compact={compact}

@@ -4,7 +4,6 @@ import { getPortalRoot } from "@/ui/controls/portalRoot";
 
 type DuelOverlayFlag =
   | "data-duel-chain-open"
-  | "data-duel-chat-open"
   | "data-duel-choice-gallery"
   | "data-duel-choice-mask"
   | "data-duel-confirm-inspecting"
@@ -12,7 +11,6 @@ type DuelOverlayFlag =
   | "data-duel-dock-open"
   | "data-duel-field-gallery"
   | "data-duel-field-prompt"
-  | "data-duel-history-open"
   | "data-duel-inspection-detail-open"
   | "data-duel-inspection-list-open"
   | "data-duel-mascot-open"

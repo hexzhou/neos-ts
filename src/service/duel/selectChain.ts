@@ -43,7 +43,7 @@ export default async (container: Container, selectChain: MsgSelectChain) => {
     return;
 
   fetchSelectHintMeta({ selectHintData: 203 });
-  const { selectables } = await fetchCheckCardMeta(context, chains);
+  const { selectables } = fetchCheckCardMeta(context, chains);
   await selectCards(
     container,
     {

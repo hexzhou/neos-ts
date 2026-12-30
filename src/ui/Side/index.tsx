@@ -10,6 +10,7 @@ import { useSnapshot } from "valtio";
 import { CardMeta, fetchCard, sendUpdateDeck } from "@/api";
 import { isExtraDeckCard } from "@/common";
 import { getUIContainer } from "@/container/compat";
+import { useRootClass } from "@/hook/useRootClass";
 import { AudioActionType, changeScene } from "@/infra/audio";
 import { warmDuelDeckSession } from "@/infra/duelImageWarmup";
 import { IDeck, roomStore, SideStage, sideStore } from "@/stores";
@@ -56,6 +57,7 @@ export const loader: LoaderFunction = async () => {
 };
 
 export const Component: React.FC = () => {
+  useRootClass(styles.viewport);
   const { t } = useTranslation("BuildDeck");
   const container = getUIContainer();
   const { message } = useFeedback();

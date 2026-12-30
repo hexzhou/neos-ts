@@ -951,19 +951,16 @@ export class PixiDuelStageRenderer {
   private bindStoreSubscriptions(): void {
     const markCardsDirty = () => {
       this.pinnedFrontUrlsDirty = true;
-      this.wake();
+      if (!replayStore.batching) this.wake();
     };
     const markDirty = () => {
-      this.wake();
+      if (!replayStore.batching) this.wake();
     };
 
     this.animator.setWakeListener(() => this.ensureFrame());
     this.animator.setPreloadListener((code) => {
       if (code > 0 && this.pool) {
-        this.pool.preloadFrontTexture(
-          getCardImgUrl(code),
-          this.getPinnedFrontUrlsBound,
-        );
+        this.pool.preloadFrontTexture(getCardImgUrl(code));
       }
     });
 
@@ -1001,6 +998,7 @@ export class PixiDuelStageRenderer {
       subscribe(placeStore, markDirty),
       subscribe(fieldInspection, () => this.updateInspection()),
       subscribe(replayStore, (ops) => {
+        if (replayStore.batching) return;
         // 增量重放只更新协议状态，等牌面落位后再提交画布。
         if (this.isRestoringReplay()) {
           this.app?.ticker.stop();
@@ -1009,6 +1007,7 @@ export class PixiDuelStageRenderer {
         }
         for (const [, [field]] of ops) {
           if (
+            field === "batching" ||
             field === "renderPending" ||
             field === "seeking" ||
             field === "isReplay" ||
@@ -1222,6 +1221,8 @@ export class PixiDuelStageRenderer {
     const pool = this.pool;
     const app = this.app;
     if (!pool || !app) return;
+    if (pool.commitPendingFronts(this.getPinnedFrontUrlsBound))
+      this.sceneDirty = true;
     let drewScene = false;
     if (
       this.sceneDirty ||
@@ -1250,6 +1251,7 @@ export class PixiDuelStageRenderer {
     }
     if (this.hasContinuousVisuals) this.updateContinuousVisuals(nowMs);
     if (drewScene || this.hasContinuousVisuals) app.render();
+    if (pool.hasPendingFronts) this.wake();
   }
 
   private syncMovingCardsOnly(
@@ -1257,6 +1259,7 @@ export class PixiDuelStageRenderer {
     pool: PixiCardTexturePool,
   ): boolean {
     const moved = this.animator.getMovedUuids();
+    let redrawTargets = false;
     const viewport = this.animator.getViewport();
     for (const uuid of moved) {
       const slot = this.cardSlotByUuid.get(uuid);
@@ -1266,7 +1269,7 @@ export class PixiDuelStageRenderer {
         !card ||
         !slot.root.visible ||
         slot.underlayCount ||
-        slot.graphicEffects
+        slot.graphicEffects & ~CARD_TARGETED
       )
         return false;
       const flags = this.animator.getFlags(uuid);
@@ -1287,7 +1290,10 @@ export class PixiDuelStageRenderer {
         pose,
         this.animator.isHandCardLifted(uuid),
       );
-      if (card.targeted || (quad.needsPerspectiveMesh && effects)) return false;
+      if (quad.needsPerspectiveMesh && effects) return false;
+      if (card.targeted !== Boolean(slot.graphicEffects & CARD_TARGETED))
+        return false;
+      if (card.targeted) redrawTargets = true;
       if (this.graphicSlots.length) {
         // A Graphics batch can be covered by a plain card entering its bounds.
         const nextPadding = Math.max(
@@ -1300,6 +1306,7 @@ export class PixiDuelStageRenderer {
           ),
         );
         for (const graphic of this.graphicSlots) {
+          if (graphic === slot) continue;
           if (
             boundsOverlap(
               slot.drawnBounds,
@@ -1340,6 +1347,11 @@ export class PixiDuelStageRenderer {
       depthChanged ||= oldDepth !== slot.root.zIndex;
     }
     if (depthChanged) this.cardLayer.sortChildren();
+    if (redrawTargets) {
+      // 重算遮挡顺序与标线批次，复用未移动卡片的投影和纹理。
+      this.streamingBatches.length = 0;
+      this.renderCardOverlays(true, viewport, this.animatePhase);
+    }
     this.updatePhaseAvailability();
     return true;
   }
@@ -1375,7 +1387,7 @@ export class PixiDuelStageRenderer {
     if (this.pinnedFrontUrlsDirty) {
       this.refreshPinnedFrontUrls(cards, piles);
       for (const pinnedUrl of this.currentPinnedFrontUrls) {
-        pool.preloadFrontTexture(pinnedUrl, this.getPinnedFrontUrlsBound);
+        pool.preloadFrontTexture(pinnedUrl);
       }
     }
 
@@ -1405,8 +1417,8 @@ export class PixiDuelStageRenderer {
     // 7. 绘制单批次多边形破坏破碎粒子
     this.renderDestructions(viewport, pool);
 
-    // 8. 按帧合并上传所有脏图集页（每页每帧至多调用 1 次 page.source.update()）
-    pool.flushUpdates();
+    // 8. 首次使用上传整页，已初始化的 WebGL 纹理按脏槽上传。
+    pool.flushUpdates(this.app?.renderer);
 
     this.updatePhaseAvailability();
     this.animator.clearDirtyFlag();
@@ -2106,16 +2118,13 @@ export class PixiDuelStageRenderer {
       slot.backTexture = pool.getSleeveTexture(this.resolveCardSleeveUrl(card));
       const frontCode = card.code || card.meta.id;
       slot.knownFront = frontCode > 0;
+      const quad = this.animator.getVisualProjection(card, visualPose);
       slot.frontTexture = slot.knownFront
-        ? pool.getFrontTexture(
-            getCardImgUrl(frontCode),
-            this.getPinnedFrontUrlsBound,
-          )
+        ? pool.getFrontTexture(getCardImgUrl(frontCode), quad.facingFront)
         : null;
       slot.disabledTexture = isCardDisabled(card)
         ? pool.getUiIconTexture(this.disabledIconUrl)
         : null;
-      const quad = this.animator.getVisualProjection(card, visualPose);
       const effects = this.cardEffects(
         card,
         flags,
@@ -3061,7 +3070,7 @@ export class PixiDuelStageRenderer {
         const unit = scale * center.k;
         const slot = this.acquireShardMesh(usedShardMeshes++);
         slot.mesh.texture = item.faceup
-          ? pool.getFrontTexture(item.imageUrl, this.getPinnedFrontUrlsBound) ??
+          ? pool.getFrontTexture(item.imageUrl) ??
             pool.getFallbackFrontTexture()
           : pool.getSleeveTexture(item.imageUrl);
         slot.mesh.alpha = p < 0.35 ? 1 : Math.max(0, 1 - (p - 0.35) / 0.65);

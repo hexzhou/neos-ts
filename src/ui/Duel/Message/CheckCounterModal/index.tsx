@@ -1,6 +1,6 @@
 import { useSnapshot } from "valtio";
 
-import { fetchCard, fetchStrings, Region } from "@/api";
+import { fetchCardReadonly, fetchStrings, Region } from "@/api";
 import { counterState } from "@/service/duel/counters";
 import { validCounterPayment } from "@/stores/counterPayment";
 import { Button, InputNumber } from "@/ui/controls";
@@ -75,7 +75,7 @@ export const CheckCounterModal = () => {
                 }}
               >
                 {describeLocation(options[i].location)} ·{" "}
-                {fetchCard(options[i].code).text.name ||
+                {fetchCardReadonly(options[i].code).text.name ||
                   i18next.t("Duel:UnknownCard")}
               </Button>
             ))}

@@ -1,5 +1,5 @@
 @use "/src/styles/glass";
-:global(#root):has(.lobbyNav) {
+:global(#root).viewport {
   --lobby-rail: clamp(62px, 4.7vw, 84px);
 }
 .lobbyNav {
@@ -254,7 +254,7 @@
   @include glass.scenery;
 }
 @media (max-width: 767px) {
-  :global(#root):has(.lobbyNav) {
+  :global(#root).viewport {
     width: 100%;
     height: 100%;
     transform: translate(-50%, -50%);

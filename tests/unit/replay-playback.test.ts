@@ -168,6 +168,46 @@ test("seeking cancels an active presentation before rebuilding and keeps battle 
   await running;
 });
 
+test("单步更新包合批，动作前发布，正常播放保留每包间隔", async (t) => {
+  const packets = ["update_data", "hint", "time_limit", "draw", "update_data"];
+  const f = fixture(t, packets);
+  const calls = t.mock.method(
+    f.playback as unknown as { delay: (ms: number) => Promise<void> },
+    "delay",
+    async (_ms: number) => {},
+  );
+  f.playback.pause();
+  const observed: boolean[] = [];
+  const running = f.execute(async () => {
+    observed.push(!!f.state.batching);
+  });
+  await until(() => f.state.waiting);
+  f.playback.advance(ReplayAdvanceFlag.DRAW);
+  await until(() => f.state.waiting && f.state.currentIndex === 3);
+  assert.deepEqual(observed, [true, true, true, false]);
+  assert.equal(calls.mock.callCount(), 0);
+  f.playback.resume();
+  await until(() => f.state.ended);
+  assert.equal(f.state.batching, false);
+  assert.deepEqual(f.board, [0, 1, 2, 3, 4]);
+  f.session.close();
+  await running;
+  const normal = fixture(t, ["hint", "update_data", "draw"]);
+  const times = t.mock.method(
+    normal.playback as unknown as { delay: (ms: number) => Promise<void> },
+    "delay",
+    async (_ms: number) => {},
+  );
+  const auto = normal.execute();
+  await until(() => normal.state.ended);
+  assert.deepEqual(
+    times.mock.calls.map((call) => call.arguments[0]),
+    [10, 10, 10],
+  );
+  normal.session.close();
+  await auto;
+});
+
 test("paused advancement executes through the requested key message and then waits", async (t) => {
   const { playback, state, execute, board, session } = fixture(t, [
     "start",

@@ -13,6 +13,7 @@ import { ChainIcon, YgoCard } from "@/ui/Shared";
 
 import { useDuelOverlayFlag } from "../../duelOverlayFlags";
 import { showCardModal } from "../../Message/CardModal";
+import { useTouchDuelLayout } from "../../useDecisionPriority";
 import { faceupField } from "../fieldGeometry";
 import {
   createPublishedDuelSource,
@@ -34,7 +35,10 @@ const chainView = createPublishedDuelSource(
 export const ChainCards = memo(function ChainCards() {
   const view = useSyncExternalStore(chainView.subscribe, chainView.getSnapshot);
   const { chainCards } = view;
-  useDuelOverlayFlag("data-duel-chain-open", chainCards.length > 0);
+  useDuelOverlayFlag(
+    "data-duel-chain-open",
+    useTouchDuelLayout() !== null && chainCards.length > 0,
+  );
   if (!chainCards.length) return null;
 
   return (

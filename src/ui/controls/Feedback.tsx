@@ -21,6 +21,7 @@ import i18next from "@/ui/I18N/resources";
 
 import { Button } from "./Fields";
 import { Modal, type ModalProps } from "./Panels";
+import { getPortalRoot } from "./portalRoot";
 
 interface AlertProps {
   type: "info" | "error" | "warning";
@@ -125,9 +126,16 @@ export function useNotices(maxCount: number) {
   const [list, setList] = useState<Notice[]>([]);
   const counter = useRef(0);
   const api = useMemo(() => {
+    const pending: Notice[] = [];
+    const publish = () => {
+      if (!pending.length) return;
+      const batch = pending.splice(0);
+      setList((prev) => [...prev, ...batch].slice(-maxCount));
+    };
     const add = (notice: Omit<Notice, "id">) => {
       const item = { ...notice, id: ++counter.current };
-      setList((prev) => [...prev, item].slice(-maxCount));
+      pending.push(item);
+      if (pending.length === 1) queueMicrotask(publish);
     };
     return {
       info: (message: ReactNode) => add({ type: "info", message }),
@@ -137,7 +145,10 @@ export function useNotices(maxCount: number) {
         add({ ...notice, type: "chat" }),
       remove: (id: number) =>
         setList((prev) => prev.filter((item) => item.id !== id)),
-      destroy: () => setList([]),
+      destroy: () => {
+        pending.length = 0;
+        setList([]);
+      },
     };
   }, [maxCount]);
   const content = list.length ? (
@@ -250,7 +261,7 @@ export function FeedbackProvider({ children }: PropsWithChildren) {
   return (
     <Context.Provider value={api}>
       <div className="neos-app">{children}</div>
-      {createPortal(notices, document.body)}
+      {notices && createPortal(notices, getPortalRoot())}
       {prompts}
     </Context.Provider>
   );

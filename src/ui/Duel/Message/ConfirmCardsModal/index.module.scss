@@ -10,6 +10,7 @@
 }
 
 .cards {
+  contain: layout style paint;
   --columns: 5;
   --card-limit: 96px;
   --gap: 8px;

@@ -17,7 +17,7 @@
 }
 
 .life-bar {
-  contain: layout style;
+  contain: layout style paint;
   position: relative;
   overflow: hidden;
   width: 100%;
@@ -43,6 +43,9 @@
     white-space: nowrap;
   }
   .life {
+    height: 1em;
+    contain: strict;
+    min-width: 4ch;
     font-size: clamp(20px, 2vw, 28px);
     font-variant-numeric: tabular-nums;
     line-height: 1;

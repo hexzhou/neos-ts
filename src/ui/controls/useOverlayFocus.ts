@@ -4,24 +4,30 @@ import { type RefObject, useLayoutEffect } from "react";
 export function useOverlayFocus(
   panel: RefObject<HTMLElement>,
   initialFocus?: RefObject<HTMLElement>,
+  enabled = true,
+  restore = true,
 ) {
   useLayoutEffect(() => {
+    if (!enabled) return;
     const opener = document.activeElement;
-    let closed = false;
-    queueMicrotask(() => {
-      if (!closed && document.activeElement === opener)
+    const frame = requestAnimationFrame(() => {
+      if (document.activeElement === opener)
         (initialFocus?.current ?? panel.current)?.focus({
           preventScroll: true,
         });
     });
     return () => {
-      closed = true;
-      if (opener instanceof HTMLElement && opener !== document.body) {
+      cancelAnimationFrame(frame);
+      if (
+        restore &&
+        opener instanceof HTMLElement &&
+        opener !== document.body
+      ) {
         queueMicrotask(() => {
           if (document.activeElement === document.body && opener.isConnected)
             opener.focus({ preventScroll: true });
         });
       }
     };
-  }, [initialFocus, panel]);
+  }, [enabled, initialFocus, panel, restore]);
 }

@@ -22,6 +22,9 @@ interface CardMenu {
   uuid: string;
   location: CardType["location"];
   anchor: HTMLDivElement;
+  getAnchorBounds: () =>
+    | Pick<DOMRect, "left" | "right" | "top" | "bottom">
+    | undefined;
   keyboard: boolean;
   items: FastMenuItem[];
 }
@@ -93,6 +96,7 @@ export function createCardActionMenu(animator: PixiDuelAnimator) {
       publish({
         uuid,
         anchor,
+        getAnchorBounds: () => animator.cardMenuBounds(uuid, anchor),
         keyboard,
         location: { ...card.location },
         items,
@@ -151,6 +155,7 @@ export const CardActionMenuOverlay = memo(function CardActionMenuOverlay({
   return (
     <FastMenuOverlay
       anchor={menu.anchor}
+      getAnchorBounds={menu.getAnchorBounds}
       keyboard={menu.keyboard}
       items={menu.items}
       onClose={() => store.close(menu)}

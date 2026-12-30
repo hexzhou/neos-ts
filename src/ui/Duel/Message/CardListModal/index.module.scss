@@ -5,6 +5,7 @@
 }
 
 .entries {
+  contain: layout style paint;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -12,7 +13,7 @@
 }
 
 .card {
-  contain: layout style;
+  contain: layout style paint;
   display: flex;
   flex-direction: column;
   flex: none;

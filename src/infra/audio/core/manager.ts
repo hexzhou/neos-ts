@@ -287,16 +287,56 @@ export class AudioManager {
     }
   }
 
-  public async playEffect(effect: AudioActionType, volume: number) {
+  public async warmEffect(effect: AudioActionType) {
+    const name = getEffectName(effect);
+    if (
+      !name ||
+      !this.effectsEnabled ||
+      !this.effectVolume ||
+      (typeof navigator !== "undefined" && navigator.onLine === false) ||
+      this.engine.hasCachedEffectBuffer(name)
+    )
+      return;
+    try {
+      await this.engine.getOrDecodeEffectBuffer(name, () =>
+        this.loadEffectResource(name),
+      );
+    } catch {
+      // 预热失败时由首次实际播放重试。
+    }
+  }
+
+  public playEffect(
+    effect: AudioActionType,
+    volume: number,
+  ): Promise<void> | undefined {
     const name = getEffectName(effect);
     if (!name || !this.effectsEnabled) return;
-
-    this.effectVolume = clampAudioVolume(volume);
+    const next = clampAudioVolume(volume);
+    if (!next) {
+      if (this.effectVolume) this.updateEffects(true, 0);
+      return;
+    }
     const ctx = this.engine.getContext();
     if (!ctx) return;
+    if (this.effectVolume !== next) {
+      this.effectVolume = next;
+      this.engine.setEffectVolume(next);
+    }
+    const cached = this.engine.cachedEffect(name);
+    if (ctx.state === "running" && cached) {
+      this.engine.playEffectBuffer(cached);
+      return;
+    }
     this.engine.setEffectsActive(true);
-    this.engine.setEffectVolume(this.effectVolume);
     const request = this.engine.beginEffect();
+    return this.loadAndPlayEffect(name, request);
+  }
+
+  private async loadAndPlayEffect(
+    name: string,
+    request: ReturnType<SharedAudioEngine["beginEffect"]>,
+  ) {
     const generation = this.effectGeneration;
     let buffer: AudioBuffer | undefined;
     try {

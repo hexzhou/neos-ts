@@ -4,7 +4,7 @@ import { useLayoutEffect, useState } from "react";
 import { useConfig } from "@/config";
 import { useLobbyMotion } from "@/hook/useLobbyMotion";
 import { Modal, type ModalProps } from "@/ui/controls";
-import { NativePhaseDialog } from "@/ui/controls/NativePhaseDialog";
+import { NativeDuelDialog } from "@/ui/controls/NativeDuelDialog";
 
 import styles from "./index.module.scss";
 
@@ -21,48 +21,38 @@ export function LobbyDialog({
   showEmblem = true,
   animateEntry: allowEntry = true,
   nativePhase = false,
+  nativeDuel = false,
+  docked = false,
   ...modal
 }: ModalProps & {
   flush?: boolean;
   showEmblem?: boolean;
   animateEntry?: boolean;
   nativePhase?: boolean;
+  nativeDuel?: boolean;
+  docked?: boolean;
 }) {
   const motion = useLobbyMotion() && allowEntry;
   const duel = /^\/duel\/?$/.test(window.location.pathname);
   const animate = motion && !duel;
   const [animateEntry, setAnimateEntry] = useState(motion);
-  const restoreFocus = modal.focusTriggerAfterClose !== false;
-  useLayoutEffect(() => {
-    if (!duel || nativePhase || !modal.open || !restoreFocus) return;
-    const opener = document.activeElement;
-    if (!(opener instanceof HTMLElement) || opener === document.body) return;
-    return () => {
-      // Duel prompts can unmount immediately. Don't steal focus from a replacement prompt.
-      queueMicrotask(() => {
-        if (document.activeElement === document.body && opener.isConnected)
-          opener.focus({ preventScroll: true });
-      });
-    };
-  }, [modal.open, duel, nativePhase, restoreFocus]);
+  const native = nativePhase || nativeDuel || duel;
   useLayoutEffect(() => {
     // Once motion stops, re-arm the entrance only after this opening closes.
     if (!motion || !modal.open) setAnimateEntry(motion);
   }, [motion, modal.open]);
 
-  // rc-dialog focuses and restores its own panel. Keep the visual entrance
-  // independent of that lifecycle so focus does not wait for animationend.
   const enter =
     animateEntry && animate && modal.open && modal.transitionName === undefined;
   const duelEnter = duel && animateEntry && motion && modal.open;
   const { assetsPath } = useConfig();
-  const Shell = nativePhase ? NativePhaseDialog : Modal;
+  const Shell = native ? NativeDuelDialog : Modal;
   return (
     <Shell
       centered
       width={600}
       {...modal}
-      focusTriggerAfterClose={duel ? false : modal.focusTriggerAfterClose}
+      {...(native ? { docked } : {})}
       transitionName={
         animate ? modal.transitionName ?? (modal.open ? "" : "neos-dialog") : ""
       }

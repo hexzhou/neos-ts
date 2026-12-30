@@ -21,12 +21,14 @@ export function createPublishedDuelSource<T>(
 ) {
   return createReplayFrameSource({
     read,
-    isRestoring: () => replayStore.seeking && !replayStore.renderPending,
+    isRestoring: () =>
+      !!replayStore.batching ||
+      (replayStore.seeking && !replayStore.renderPending),
     watch(notify) {
       const offView = watch(notify);
       const offReplay = watchFields(
         replayStore,
-        ["seeking", "renderPending", "isReplay"],
+        ["batching", "seeking", "renderPending", "isReplay"],
         notify,
       );
       return () => {

@@ -1,11 +1,12 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { LoaderFunction, useNavigate, useSearchParams } from "react-router-dom";
 import { useSnapshot } from "valtio";
 
 import { ygopro } from "@/api";
 import { useEnv } from "@/hook";
-import { AudioActionType, changeScene } from "@/infra/audio";
+import { AudioActionType, changeScene, warmDuelEffects } from "@/infra/audio";
+import { registerFieldEffects } from "@/infra/duelPresentationBus";
 import { withSocketRuntime } from "@/service/onSocketMessage";
 import {
   matStore,
@@ -44,8 +45,9 @@ import { ChatBox, LifeBar, Mat, Menu, Underlying } from "./PlayMat";
 import { ChainCards } from "./PlayMat/ChainCards";
 import { FieldSelection } from "./PlayMat/FieldSelection";
 import { LifeChange } from "./PlayMat/LifeChange";
-import { PhaseBanner } from "./PlayMat/PhaseBanner";
+import { displayPhaseBanner, PhaseBanner } from "./PlayMat/PhaseBanner";
 import { resolveMatRendererMode } from "./PlayMat/PixiStage/rendererMode";
+import { displaySummonEffect } from "./PlayMat/SummonEffect";
 import { RematchDialog } from "./RematchDialog";
 
 export const loader: LoaderFunction = withSocketRuntime(async () => {
@@ -58,6 +60,15 @@ export const loader: LoaderFunction = withSocketRuntime(async () => {
 });
 
 export const Component: React.FC = () => {
+  useLayoutEffect(
+    () =>
+      registerFieldEffects({
+        phase: displayPhaseBanner,
+        summon: displaySummonEffect,
+      }),
+    [],
+  );
+  useEffect(warmDuelEffects, []);
   const [room, setRoom] = useState<RoomResult>();
   const { generation } = useSnapshot(connectionStore);
   const { stage } = useSnapshot(sideStore);

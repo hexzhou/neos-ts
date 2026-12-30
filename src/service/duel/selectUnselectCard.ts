@@ -22,8 +22,8 @@ export default async (
     selectable_cards: selectableCards,
     selected_cards: selectedCards,
   } = selectUnselectCards;
-  const candidates = await fetchCheckCardMeta(context, selectableCards);
-  const chosen = await fetchCheckCardMeta(context, selectedCards, true);
+  const candidates = fetchCheckCardMeta(context, selectableCards);
+  const chosen = fetchCheckCardMeta(context, selectedCards, true);
   await selectCards(
     container,
     {

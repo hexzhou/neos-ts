@@ -11,6 +11,7 @@ import {
 } from "@/infra/replayPresentation";
 import { createDuelDialog } from "@/stores/duelDialogs";
 import { settingStore } from "@/stores/settingStore";
+import { getPortalRoot } from "@/ui/controls/portalRoot";
 
 import {
   battlePhase,
@@ -34,7 +35,10 @@ const phases: Partial<Record<PhaseType, [string, string]>> = {
 };
 
 export const PHASE_BANNER_DURATION = duelAnimation.phase;
-const state = proxy<{ phase: PhaseType | null }>({ phase: null });
+const state = proxy<{ phase: PhaseType | null; alternate: boolean }>({
+  phase: null,
+  alternate: false,
+});
 let timer: ReturnType<typeof setTimeout> | undefined;
 const dialog = createDuelDialog(() => {
   clearTimeout(timer);
@@ -53,6 +57,7 @@ export function displayPhaseBanner(phase: PhaseType): Promise<void> {
   )
     return Promise.resolve();
   state.phase = phase;
+  state.alternate = !state.alternate;
   const finished = dialog.wait();
   timer = setTimeout(
     () => dialog.finish(),
@@ -63,7 +68,7 @@ export function displayPhaseBanner(phase: PhaseType): Promise<void> {
 
 export const PhaseBanner = () => {
   useSnapshot(settingStore.animation);
-  const { phase } = useSnapshot(state);
+  const { phase, alternate } = useSnapshot(state);
   useEffect(() => {
     const skip = () => {
       if (document.hidden || !settingStore.animation.enabled) dialog.finish();
@@ -79,21 +84,22 @@ export const PhaseBanner = () => {
     };
   }, []);
   const label = phase === null ? undefined : phases[phase];
-  if (!label) return null;
+  // 连续阶段间保留同一节点，换阶段时替换动画名，不触发布局查询。
   return createPortal(
     <div
-      key={phase}
       role="status"
-      data-testid="duel-phase-banner"
-      data-phase={label[0]}
+      hidden={!label}
+      data-testid={label ? "duel-phase-banner" : undefined}
+      data-phase={label?.[0]}
       className={styles.banner}
+      data-alternate={alternate || undefined}
       style={{
         animationDuration: `${presentationDuration(PHASE_BANNER_DURATION)}ms`,
       }}
     >
-      <strong>{label[0]}</strong>
-      <span>{label[1]}</span>
+      <strong>{label?.[0]}</strong>
+      <span>{label?.[1]}</span>
     </div>,
-    document.body,
+    getPortalRoot(),
   );
 };

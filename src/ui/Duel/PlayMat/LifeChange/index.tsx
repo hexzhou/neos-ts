@@ -8,6 +8,7 @@ import {
   lifeChange,
   mountLifeChange,
 } from "@/infra/lifeChangePresentation";
+import { getPortalRoot } from "@/ui/controls/portalRoot";
 
 import styles from "./index.module.scss";
 
@@ -54,6 +55,6 @@ export const LifeChange = () => {
         </strong>
       </div>
     </div>,
-    document.body,
+    getPortalRoot(),
   );
 };

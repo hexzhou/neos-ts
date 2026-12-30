@@ -174,6 +174,23 @@ export interface DomAnchorParts {
 
 interface DomAnchor extends DomAnchorParts {
   element: HTMLElement;
+  x?: number;
+  y?: number;
+  hitX?: number;
+  hitY?: number;
+  hitScale?: number;
+  height?: number;
+  angle?: number;
+  infoAngle?: number;
+  infoHeight?: number;
+  depth?: number;
+  flip?: number;
+  facing?: string;
+  hovered?: boolean;
+  // 与渲染器复用同一份投影，停留帧无需生成任何 DOM 样式字符串。
+  projection?: CardProjectionCache;
+  projectionVersion?: number;
+  zIndex?: number;
 }
 
 interface RestingCardPose {
@@ -192,6 +209,7 @@ interface RestingCardPose {
 
 /** 卡面和热区共用一次投影，动画器与渲染器可读取同一帧的结果。 */
 class CardProjectionCache {
+  version = 0;
   readonly canvas = createProjectedCardQuad();
   readonly anchor = createProjectedCardQuad();
   private readonly pose = createCardPose3D();
@@ -221,6 +239,7 @@ class CardProjectionCache {
     )
       return;
 
+    this.version++;
     this.viewport = viewport;
     this.sequence = sequence;
     Object.assign(previous, pose);
@@ -917,6 +936,7 @@ export class PixiDuelAnimator {
     const anchor = this.domAnchors.get(uuid);
     if (!anchor || anchor.chainMarkers === markers) return;
     anchor.chainMarkers = markers;
+    anchor.infoHeight = undefined;
     if (!markers) return;
     const entry = this.entries.get(uuid);
     if (entry) this.applyDomAnchorTransform(uuid, entry);
@@ -1864,7 +1884,7 @@ export class PixiDuelAnimator {
     focusJob?: FocusJob,
   ): Promise<void> {
     if (!this.attached) return;
-    const card = cardStore.byUuid(uuid);
+    const card = this.entries.get(uuid)?.card ?? cardStore.byUuid(uuid);
     if (!card) return;
     this.maybePreloadCard(card, true);
     const entry = this.ensureEntry(card);
@@ -1877,9 +1897,9 @@ export class PixiDuelAnimator {
       options?.signal,
       async (controller, current) => {
         if (focusJob) focusJob.started = true;
-        const liveCard = cardStore.byUuid(uuid);
-        if (!liveCard) return;
-        this.maybePreloadCard(liveCard, true);
+        if (!this.isCurrent(entry)) return;
+        const liveCard = entry.card;
+        if (liveCard !== card) this.maybePreloadCard(liveCard, true);
         const resting = {
           ...current,
           ry: this.computeRestingPose(liveCard).ry,
@@ -1925,10 +1945,13 @@ export class PixiDuelAnimator {
           : { y: current.y + (mine ? -1 : 1) * distance, z: current.z + 18 };
 
         try {
-          this.setPoseImmediate(entry, { zIndex: 100 });
-          // A face-up pile card makes a full turn, then returns face-up.
-          if (spread && current.ry === 0)
-            this.setPoseImmediate(entry, { ry: 360 });
+          // 公开和提层共用一次位姿提交，表侧卡先完整翻转。
+          this.setPoseImmediate(
+            entry,
+            spread && current.ry === 0
+              ? { zIndex: 100, ry: 360 }
+              : { zIndex: 100 },
+          );
           await this.tweenPose(
             entry,
             { ...raised, ry: 0 },
@@ -2516,6 +2539,59 @@ export class PixiDuelAnimator {
 
   // >>> DOM 锚点零重渲染直写 >>>
 
+  private hostFrame?: { left: number; top: number; sx: number; sy: number };
+
+  cacheStageFrame(
+    frame: Pick<DOMRect, "left" | "top" | "width" | "height">,
+    width: number,
+    height: number,
+  ) {
+    this.hostFrame =
+      frame.width && frame.height
+        ? {
+            left: frame.left,
+            top: frame.top,
+            sx: frame.width / width,
+            sy: frame.height / height,
+          }
+        : undefined;
+  }
+
+  /** 与 .cardOrigin、.cardAnchor 和内缩 2% 的 .hitSurface 使用同一个变换。 */
+  cardMenuBounds(uuid: string, element: HTMLElement) {
+    const anchor = this.domAnchors.get(uuid);
+    const frame = this.hostFrame;
+    if (
+      !anchor ||
+      !frame ||
+      anchor.hitSurface !== element ||
+      anchor.height === undefined ||
+      anchor.hitScale === undefined
+    )
+      return;
+    const angle = ((anchor.angle ?? 0) * Math.PI) / 180;
+    const sin = Math.sin(angle),
+      cos = Math.cos(angle);
+    const { scale, width, height } = this.viewport;
+    const h = anchor.height * scale;
+    const hitX = ((anchor.hitX ?? 0) * h) / MAT_METRICS.DECK_CARD_HEIGHT;
+    const hitY = ((anchor.hitY ?? 0) * h) / MAT_METRICS.DECK_CARD_HEIGHT;
+    const centerX =
+      width / 2 + (anchor.x ?? 0) * scale + hitX * cos - hitY * sin;
+    const centerY =
+      height / 2 + (anchor.y ?? 0) * scale + hitX * sin + hitY * cos;
+    const cardHeight = h * 0.96 * anchor.hitScale;
+    const cardWidth = cardHeight * MAT_METRICS.CARD_RATIO;
+    const w = Math.abs(cos) * cardWidth + Math.abs(sin) * cardHeight;
+    const hBox = Math.abs(cos) * cardHeight + Math.abs(sin) * cardWidth;
+    return {
+      left: frame.left + (centerX - w / 2) * frame.sx,
+      right: frame.left + (centerX + w / 2) * frame.sx,
+      top: frame.top + (centerY - hBox / 2) * frame.sy,
+      bottom: frame.top + (centerY + hBox / 2) * frame.sy,
+    };
+  }
+
   private syncAllDomAnchors(): void {
     for (const uuid of this.domAnchors.keys()) {
       const entry = this.entries.get(uuid);
@@ -2570,11 +2646,21 @@ export class PixiDuelAnimator {
     const { element, hitSurface, linkArrows, chainMarkers, fieldInfo } = anchor;
     const { sequence } = card.location;
     const visualPose = this.writeVisualPose(this.anchorPose, card, pose, entry);
-    const visualQuad = this.projectVisualPose(
-      visualPose,
-      sequence,
-      entry,
-    ).anchor;
+    const projection = this.projectVisualPose(visualPose, sequence, entry);
+    if (
+      anchor.projection === projection &&
+      anchor.projectionVersion === projection.version &&
+      anchor.zIndex === pose.zIndex &&
+      anchor.hovered === liftedHand &&
+      anchor.infoHeight !== undefined
+    )
+      return;
+    if (!hoverOnly) {
+      anchor.projection = projection;
+      anchor.projectionVersion = projection.version;
+      anchor.zIndex = pose.zIndex;
+    }
+    const visualQuad = projection.anchor;
     if (!hoverOnly) {
       const scale = Math.max(0, pose.height / MAT_METRICS.DECK_CARD_HEIGHT);
       const cutX = pose.deckCut
@@ -2583,11 +2669,22 @@ export class PixiDuelAnimator {
       const tx = pose.x + pose.hitX + cutX;
       const ty = pose.y + pose.hitY;
       const applied = this.anchorStyle(element);
-      this.applyTransform(
-        element,
-        `translate(${tx}px, ${ty}px) rotateZ(${pose.rz}deg) scale(${scale})`,
-        applied,
-      );
+      if (
+        anchor.x !== tx ||
+        anchor.y !== ty ||
+        anchor.angle !== pose.rz ||
+        anchor.height !== pose.height
+      ) {
+        anchor.x = tx;
+        anchor.y = ty;
+        anchor.angle = pose.rz;
+        anchor.height = pose.height;
+        this.applyTransform(
+          element,
+          `translate(${tx}px, ${ty}px) rotateZ(${pose.rz}deg) scale(${scale})`,
+          applied,
+        );
+      }
       const zIndex = Math.round(pose.zIndex);
       if (applied.zIndex !== zIndex)
         element.style.zIndex = String((applied.zIndex = zIndex));
@@ -2603,35 +2700,52 @@ export class PixiDuelAnimator {
       );
       const hitTx = Math.abs(hit.hitTx) < 0.01 ? 0 : hit.hitTx;
       const hitTy = Math.abs(hit.hitTy) < 0.01 ? 0 : hit.hitTy;
-      const translate = `translate(${hitTx}px, ${hitTy}px)`;
-      if (hitSurface || linkArrows) {
-        const hitScale = Math.abs(hit.hitScale - 1) < 0.0005 ? 1 : hit.hitScale;
-        const transform = `${translate} scale(${hitScale})`;
-        if (hitSurface) this.applyTransform(hitSurface, transform);
-        if (linkArrows) this.applyTransform(linkArrows, transform);
-      }
-      if (chainMarkers || fieldInfo) {
-        const transform = `${translate} translate(-50%, -50%) rotateZ(${-pose.rz}deg)`;
-        if (chainMarkers) this.applyTransform(chainMarkers, transform);
-        if (fieldInfo) {
-          const inverseScale =
-            MAT_METRICS.DECK_CARD_HEIGHT / Math.max(pose.height, 1);
-          this.applyTransform(fieldInfo, `${transform} scale(${inverseScale})`);
+      const scale = Math.abs(hit.hitScale - 1) < 0.0005 ? 1 : hit.hitScale;
+      if (
+        hitTx !== anchor.hitX ||
+        hitTy !== anchor.hitY ||
+        scale !== anchor.hitScale ||
+        anchor.infoAngle !== pose.rz ||
+        anchor.infoHeight !== pose.height
+      ) {
+        anchor.hitX = hitTx;
+        anchor.hitY = hitTy;
+        anchor.hitScale = scale;
+        anchor.infoAngle = pose.rz;
+        anchor.infoHeight = pose.height;
+        const translate = `translate(${hitTx}px, ${hitTy}px)`;
+        if (hitSurface || linkArrows) {
+          const transform = `${translate} scale(${scale})`;
+          if (hitSurface) this.applyTransform(hitSurface, transform);
+          if (linkArrows) this.applyTransform(linkArrows, transform);
+        }
+        if (chainMarkers || fieldInfo) {
+          const transform = `${translate} translate(-50%, -50%) rotateZ(${-pose.rz}deg)`;
+          if (chainMarkers) this.applyTransform(chainMarkers, transform);
+          if (fieldInfo) {
+            const inverseScale =
+              MAT_METRICS.DECK_CARD_HEIGHT / Math.max(pose.height, 1);
+            this.applyTransform(
+              fieldInfo,
+              `${transform} scale(${inverseScale})`,
+            );
+          }
         }
       }
     }
-
-    const hovered = liftedHand ? "true" : "false";
-    if (element.dataset.cardHovered !== hovered)
-      element.dataset.cardHovered = hovered;
+    if (anchor.hovered !== liftedHand) {
+      anchor.hovered = liftedHand;
+      element.dataset.cardHovered = liftedHand ? "true" : "false";
+    }
     if (hoverOnly) return;
     const facing = visualQuad.facingFront ? "front" : "back";
-    const ry = String(visualPose.ry);
-    const depth = String(pose.z + Math.min(pose.subZ, 100 - pose.subZ) * 4);
-    if (element.dataset.cardFacing !== facing)
-      element.dataset.cardFacing = facing;
-    if (element.dataset.cardRy !== ry) element.dataset.cardRy = ry;
-    if (element.dataset.cardDepth !== depth) element.dataset.cardDepth = depth;
+    const depth = pose.z + Math.min(pose.subZ, 100 - pose.subZ) * 4;
+    if (anchor.facing !== facing)
+      element.dataset.cardFacing = anchor.facing = facing;
+    if (anchor.flip !== visualPose.ry)
+      element.dataset.cardRy = String((anchor.flip = visualPose.ry));
+    if (anchor.depth !== depth)
+      element.dataset.cardDepth = String((anchor.depth = depth));
   }
 
   private emitActiveSetChange(): void {

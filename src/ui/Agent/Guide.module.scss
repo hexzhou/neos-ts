@@ -1,5 +1,5 @@
 // The lobby can leave a scaled viewport behind after navigation.
-:global(#root):has(.guide) {
+:global(#root).viewport {
   --neos-adaptive-height: 100dvh;
   --neos-adaptive-width: 100vw;
   --neos-adaptive-scale: 1;

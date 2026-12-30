@@ -271,6 +271,7 @@ export const Menu = () => {
         </>
       )}
       <Tooltip
+        toolbar
         destroyOnHide
         title={i18n("History")}
         rootClassName={styles.readerTip}
@@ -283,6 +284,7 @@ export const Menu = () => {
         />
       </Tooltip>
       <Tooltip
+        toolbar
         destroyOnHide
         title={i18n("ChatRoom")}
         rootClassName={styles.readerTip}

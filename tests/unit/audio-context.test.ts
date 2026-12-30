@@ -312,8 +312,19 @@ test("effects reuse a single lazy AudioContext, cache AudioBuffers, and respond 
   // 尚未播放任何声音前，绝不提前创建 AudioContext。
   assert.equal(env.createdContexts.length, 0);
 
-  await manager.playEffect(AudioActionType.SOUND_SUMMON, 0.8);
-  await manager.playEffect(AudioActionType.SOUND_SUMMON, 0.8);
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  await manager.warmEffect(AudioActionType.SOUND_SUMMON);
+  assert.equal(env.createdSources.length, 0);
+  const first = manager.playEffect(AudioActionType.SOUND_SUMMON, 0.8);
+  assert.equal(first, undefined);
+  assert.equal(env.createdSources.length, 1);
+  now += 39;
+  void manager.playEffect(AudioActionType.SOUND_SUMMON, 0.8);
+  assert.equal(env.createdSources.length, 1);
+  now++;
+  void manager.playEffect(AudioActionType.SOUND_SUMMON, 0.8);
+  assert.equal(env.createdSources.length, 2);
   await manager.playEffect(AudioActionType.SOUND_DRAW, 0.6);
 
   // 全局唯一 AudioContext；同音效二次播放命中 AudioBuffer 缓存，仅解码一次。
@@ -333,6 +344,17 @@ test("effects reuse a single lazy AudioContext, cache AudioBuffers, and respond 
   for (const source of env.createdSources) {
     assert.equal(source.stop.mock.callCount(), 1);
   }
+});
+
+test("短音效只分配八个活跃节点，结束后释放名额", (t) => {
+  const { createdSources } = setupAudioEnv(t, { initialState: "running" });
+  const engine = new SharedAudioEngine();
+  t.after(() => engine.reset());
+  for (let i = 0; i < 12; i++) engine.playEffectBuffer({} as AudioBuffer);
+  assert.equal(createdSources.length, 8);
+  createdSources[0].dispatchEvent(new Event("ended"));
+  engine.playEffectBuffer({} as AudioBuffer);
+  assert.equal(createdSources.length, 9);
 });
 
 test("in-flight effect decode does not start playback after effects are disabled", async (t) => {

@@ -1,5 +1,6 @@
 :global(.neos-notification-notice-wrapper)
   .chat:global(.neos-notification-notice) {
+  contain: layout style paint;
   position: relative;
   padding: 0;
   border: 1px solid #52676a;
@@ -124,6 +125,7 @@
 }
 
 .waiting {
+  contain: layout style paint;
   position: fixed;
   z-index: 999;
   top: 52px;
@@ -169,6 +171,7 @@
     order: 1;
   }
   .chat:global(.neos-notification-notice) {
+  contain: layout style paint;
     padding: 0;
     display: flex;
     align-items: center;

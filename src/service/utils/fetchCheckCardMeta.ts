@@ -1,102 +1,66 @@
 import type { ygopro } from "@/api";
-import { fetchCard } from "@/api/cards";
+import { fetchCardReadonly } from "@/api/cards";
 import { getStrings } from "@/api/strings";
-import { Context } from "@/container";
-import { isCardDisabled } from "@/stores";
+import type { Context } from "@/container";
+import { type CardType, isCardDisabled } from "@/stores";
 import type { CardSelectionOption as Option } from "@/stores/cardSelectionTypes";
 
-const helper = async (
-  context: Context,
-  {
-    code,
-    location,
-    tributeValue,
-    level1,
-    level2,
-    response,
-    effect_description,
-  }: {
-    code: number;
-    location: ygopro.CardLocation;
-    tributeValue?: number;
-    level1?: number;
-    level2?: number;
-    response: number;
-    effect_description?: number;
-  },
-  selecteds: Option[],
-  mustSelects: Option[],
-  selectables: Option[],
-  selected?: boolean,
-  mustSelect?: boolean,
-) => {
-  const target = context.cardStore.find(location);
+interface Candidate {
+  code: number;
+  location: ygopro.CardLocation;
+  tributeValue?: number;
+  level1?: number;
+  level2?: number;
+  response: number;
+  effect_description?: number;
+}
 
-  // 选卡消息的卡号优先于场上缓存；未提供卡号时使用当前已知身份，未知卡保持 0。
-  const newID =
-    code !== 0
-      ? code
-      : target !== undefined
-      ? target.code !== 0
-        ? target.code
-        : target.meta.id
-      : 0;
-  const meta = fetchCard(newID);
+type Address = Pick<ygopro.CardLocation, "controller" | "zone" | "sequence"> &
+  Partial<Pick<ygopro.CardLocation, "is_overlay" | "overlay_sequence">>;
 
-  // 完整描述编号包含效果来源卡号；被赋予的效果可能来自另一张卡。
-  const effectDesc = effect_description
-    ? getStrings(effect_description)
-    : undefined;
-  const newOption: Option = {
-    offeredCode: code,
-    meta,
-    location,
-    tributeValue,
-    level1,
-    level2,
-    effectDesc,
-    response,
-    selected: !!selected,
-    targeted: target?.targeted,
-    disabled: target ? isCardDisabled(target) : false,
-  };
+/** 同一位置下，宿主与第 0 张超量素材必须使用不同键。 */
+export function locationKey(loc: Address) {
+  const host = [loc.controller, loc.zone, loc.sequence].join(":");
+  return loc.is_overlay ? host + ":" + loc.overlay_sequence : host;
+}
 
-  if (selected) {
-    selecteds.push(newOption);
-  } else if (mustSelect) {
-    mustSelects.push(newOption);
-  } else {
-    selectables.push(newOption);
+export function indexCardLocations(cards: readonly CardType[]) {
+  const byLocation = new Map<string, CardType>();
+  for (const card of cards) {
+    if (!card) continue;
+    const key = locationKey(card.location);
+    if (!byLocation.has(key)) byLocation.set(key, card);
   }
-};
+  return byLocation;
+}
 
-export const fetchCheckCardMeta = async (
+export function fetchCheckCardMeta(
   context: Context,
-  cards: {
-    code: number;
-    location: ygopro.CardLocation;
-    tributeValue?: number;
-    level1?: number;
-    level2?: number;
-    response: number;
-    effect_description?: number;
-  }[],
-  selected?: boolean,
-  mustSelect?: boolean,
-) => {
+  cards: Candidate[],
+  selected = false,
+  mustSelect = false,
+) {
   const selecteds: Option[] = [];
   const mustSelects: Option[] = [];
   const selectables: Option[] = [];
-  for (const card of cards) {
-    await helper(
-      context,
-      card,
-      selecteds,
-      mustSelects,
-      selectables,
+  const options = selected ? selecteds : mustSelect ? mustSelects : selectables;
+  if (!cards.length) return { selecteds, mustSelects, selectables };
+  const byLocation = indexCardLocations(context.cardStore.inner);
+  for (const { code, location, effect_description, ...values } of cards) {
+    const target = byLocation.get(locationKey(location));
+    // 协议披露的卡号优先；效果描述可能来自另一张卡。
+    options.push({
+      ...values,
+      location,
+      offeredCode: code,
+      meta: fetchCardReadonly(code || target?.code || target?.meta.id || 0),
+      effectDesc: effect_description
+        ? getStrings(effect_description)
+        : undefined,
       selected,
-      mustSelect,
-    ); // TODO: 研究下改成并行
+      targeted: target?.targeted,
+      disabled: target ? isCardDisabled(target) : false,
+    });
   }
   return { selecteds, mustSelects, selectables };
-};
+}

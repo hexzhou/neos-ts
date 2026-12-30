@@ -442,6 +442,8 @@ const { outputFiles: liveTimingBundle } = await build({
       export { default as onMsgSwap } from "@/service/duel/swap";
       export { default as onMsgSwapGraveDeck } from "@/service/duel/swapGraveDeck";
       export { default as handleTimeLimit } from "@/service/duel/timeLimit";
+      export { fetchCheckCardMeta } from "@/service/utils/fetchCheckCardMeta";
+      export { QUERY_COUNTERS, QUERY_TARGET_CARD } from "@/common";
       export { default as onMsgUpdateData } from "@/service/duel/updateData";
       export {
         cardStore,
@@ -750,6 +752,9 @@ const {
   onMsgSwapGraveDeck,
   handleTimeLimit,
   onMsgUpdateData,
+  fetchCheckCardMeta,
+  QUERY_COUNTERS,
+  QUERY_TARGET_CARD,
   cardStore,
   decodeStartSelfType,
   matStore,
@@ -822,6 +827,9 @@ const {
     swapGraveDeck: import("../../src/api/ocgcore/protocol.ts").ygopro.StocGameMessage.MsgSwapGraveDeck,
   ) => Promise<void>;
   handleTimeLimit: typeof import("../../src/service/duel/timeLimit.ts").default;
+  fetchCheckCardMeta: typeof import("../../src/service/utils/fetchCheckCardMeta.ts").fetchCheckCardMeta;
+  QUERY_COUNTERS: number;
+  QUERY_TARGET_CARD: number;
   onMsgUpdateData: (
     container: unknown,
     updateData: import("../../src/api/ocgcore/protocol.ts").ygopro.StocGameMessage.MsgUpdateData,
@@ -1049,6 +1057,123 @@ test("精确命中第 64 帧的卡片提示恢复详情，增量到胜负帧只�
   );
 });
 
+test("40 张候选同步匹配协议位置、素材序号及公开卡号，重复指令不替换数组", async (t) => {
+  openLive(t);
+  const { MZONE, DECK } = ygopro.CardZone;
+  const container = getUIContainer();
+  const location = new ygopro.CardLocation({
+    controller: 0,
+    zone: MZONE,
+    sequence: 0,
+  });
+  cardStore.inner = [
+    {
+      uuid: "selection-host",
+      code: 1000002,
+      location,
+      meta: {
+        id: 1000002,
+        data: { type: 1, atk: 1000, def: 2 },
+        text: { name: "Original" },
+      },
+      counters: {},
+      idleInteractivities: [],
+      status: 0,
+      isToken: false,
+      targeted: false,
+      selectInfo: { selectable: false, selected: false },
+    },
+  ];
+  const host = cardStore.inner[0];
+  const material = new ygopro.CardLocation({
+    ...location,
+    is_overlay: true,
+    overlay_sequence: 0,
+  });
+  cardStore.inner.push({
+    ...host,
+    uuid: "material",
+    location: material,
+    code: 42,
+    targeted: true,
+  });
+  const cards = Array.from({ length: 40 }, (_, response) => ({
+    code: response === 2 ? 123 : 0,
+    response,
+    location:
+      response === 1
+        ? material
+        : response < 3
+        ? location
+        : new ygopro.CardLocation({
+            controller: 0,
+            zone: DECK,
+            sequence: response,
+          }),
+  }));
+  const lookup = t.mock.method(cardStore, "find");
+  const { selectables } = fetchCheckCardMeta(container.context, cards);
+  assert.equal(lookup.mock.callCount(), 0);
+  assert.deepEqual(
+    selectables.map((option) => option.response),
+    cards.map((card) => card.response),
+  );
+  assert.deepEqual(
+    selectables.slice(0, 4).map((option) => option.meta.id),
+    [host.code, 42, 123, 0],
+  );
+  assert.equal(selectables[1].targeted, true);
+  assert.equal(
+    fetchCheckCardMeta(container.context, cards, true).selecteds.length,
+    40,
+  );
+  assert.equal(
+    fetchCheckCardMeta(container.context, cards, false, true).mustSelects
+      .length,
+    40,
+  );
+  const data = {
+    card_info: { controller: 0, location: MZONE, sequence: 0, code: host.code },
+    response: 3,
+    effect_description: 0,
+  };
+  const message = {
+    player: 0,
+    enable_bp: false,
+    enable_ep: true,
+    enable_shuffle: false,
+    idle_cmds: [
+      {
+        idle_type:
+          ygopro.StocGameMessage.MsgSelectIdleCmd.IdleCmd.IdleType.SUMMON,
+        idle_datas: [data],
+      },
+    ],
+  };
+  matStore.selfType = 1;
+  const offer = () =>
+    handleGameMsg(container, {
+      msg: "stoc_game_msg",
+      stoc_game_msg: { gameMsg: "select_idle_cmd", select_idle_cmd: message },
+    });
+  const first = offer();
+  const initial = host.idleInteractivities;
+  assert.equal(initial.length, 1);
+  await first;
+  await offer();
+  assert.equal(host.idleInteractivities, initial);
+  data.response++;
+  await offer();
+  assert.equal(host.idleInteractivities[0].response, 4);
+  const unchanged = host.idleInteractivities;
+  const empty = cardStore.inner[1].idleInteractivities;
+  await offer();
+  assert.equal(host.idleInteractivities, unchanged);
+  assert.equal(cardStore.inner[1].idleInteractivities, empty);
+  matStore.clearPhaseCommands();
+  assert.equal(host.idleInteractivities.length, 0);
+});
+
 test("sparse monster updates preserve identity and apply explicit zero values", async (t) => {
   const conn = openLive(t);
   const { MZONE } = ygopro.CardZone;
@@ -1089,6 +1214,36 @@ test("sparse monster updates preserve identity and apply explicit zero values", 
         }),
       ],
     });
+  const counters = card.counters;
+  card.effectTargets = [];
+  const targets = card.effectTargets;
+  await update({
+    queryFlags: QUERY_COUNTERS | QUERY_TARGET_CARD,
+    counters: new Map(),
+    target_cards: [],
+  });
+  assert.equal(card.counters, counters);
+  assert.equal(card.effectTargets, targets);
+  const flags = QUERY_COUNTERS | QUERY_TARGET_CARD;
+  await update({
+    queryFlags: flags,
+    counters: new Map([[2, 3]]),
+    target_cards: [location],
+  });
+  const populated = card.counters;
+  const related = card.effectTargets;
+  assert.deepEqual(related, [card.uuid]);
+  assert.equal(populated[2], 3);
+  await update({
+    queryFlags: flags,
+    counters: new Map([[2, 3]]),
+    target_cards: [location],
+  });
+  assert.equal(card.counters, populated);
+  assert.equal(card.effectTargets, related);
+  await update({ queryFlags: flags, counters: new Map(), target_cards: [] });
+  assert.deepEqual(card.counters, {});
+  assert.deepEqual(card.effectTargets, []);
   await update({ attack: 2400, defense: 1900 });
   assert.equal(card.code, 1000002);
   assert.deepEqual(card.meta.data, { type: 1, atk: 2400, def: 1900 });

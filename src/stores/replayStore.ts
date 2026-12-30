@@ -130,6 +130,7 @@ class ReplayStore implements NeosStore {
   seeking = false;
   rebuilding = false;
   renderPending = false;
+  batching = false;
   ended = false;
   speed = 1;
   swapped = false;

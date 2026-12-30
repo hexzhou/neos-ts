@@ -9,6 +9,7 @@
 }
 
 .groups {
+  contain: layout style paint;
   display: flex;
   flex-direction: column;
   flex: 1;

@@ -51,7 +51,8 @@ function AnnounceContent({
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
-  const resultSeq = searchSeqRef.current;
+  const [resultSeq, setResultSeq] = useState(0);
+  const [searching, setSearching] = useState(false);
 
   const pageStart = (page - 1) * PAGE_SIZE;
   const visibleCards = useMemo(
@@ -62,7 +63,7 @@ function AnnounceContent({
 
   useLayoutEffect(() => {
     containerRef.current?.scrollTo({ top: 0 });
-  }, [page]);
+  }, [page, cardList]);
 
   const cancelPendingSearch = useCallback(() => {
     if (debounceTimerRef.current !== undefined) {
@@ -82,9 +83,8 @@ function AnnounceContent({
         return;
       cancelPendingSearch();
       const seq = searchSeqRef.current;
+      setSearching(true);
       activeReq.select();
-      setCardList([]);
-      setPage(1);
 
       const isCurrent = () =>
         seq === searchSeqRef.current &&
@@ -95,7 +95,12 @@ function AnnounceContent({
         const legalCards = activeReq.searchAsync
           ? await activeReq.searchAsync(word, scopeNamesOnly)
           : activeReq.search(word, scopeNamesOnly);
-        if (isCurrent()) setCardList(legalCards);
+        if (isCurrent()) {
+          setCardList(legalCards);
+          setResultSeq(seq);
+          setSearching(false);
+          setPage(1);
+        }
       };
       if (debounceMs > 0) {
         debounceTimerRef.current = setTimeout(() => {
@@ -134,7 +139,9 @@ function AnnounceContent({
         <Button
           type="primary"
           data-testid="duel-announce-submit"
-          disabled={selected === undefined}
+          disabled={
+            selected === undefined || resultSeq !== searchSeqRef.current
+          }
           onClick={() => {
             if (
               !activeReq ||
@@ -174,7 +181,7 @@ function AnnounceContent({
           </span>
         </div>
         <AnnounceResultList
-          key={page}
+          searching={searching}
           cards={visibleCards}
           selected={selected?.id}
           choose={selectCard}
@@ -256,26 +263,32 @@ function AnnounceSearchInput({
 }
 
 const AnnounceResultList = memo(function AnnounceResultList({
+  searching,
   cards,
   selected,
   choose,
 }: {
+  searching: boolean;
   cards: readonly CardMeta[];
   selected?: number;
   choose: (card?: CardMeta) => void;
 }) {
   return (
     <div className={styles.results} data-testid="duel-announce-results">
-      <ul className="neos-list">
-        {cards.map((item) => (
-          <AnnounceResultOption
-            key={item.id}
-            item={item}
-            selected={item.id === selected}
-            choose={choose}
-          />
-        ))}
-      </ul>
+      {/* 防抖和查询期间复用旧列表，整组禁用，避免勾选尚未验证的结果。 */}
+      <fieldset disabled={searching}>
+        <ul className="neos-list">
+          {/* A page is a fixed set of slots. Their code and selection are controlled. */}
+          {cards.map((item, index) => (
+            <AnnounceResultOption
+              key={index}
+              item={item}
+              selected={item.id === selected}
+              choose={choose}
+            />
+          ))}
+        </ul>
+      </fieldset>
     </div>
   );
 });

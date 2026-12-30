@@ -14,7 +14,7 @@ import styles from "./index.module.scss";
 export const ConfirmCardsModal = () => {
   const { request } = useSnapshot(revealState);
   useEffect(() => () => revealState.request?.cancel(), []);
-  return request ? <ConfirmCardsContent key={request.id} /> : null;
+  return request ? <ConfirmCardsContent /> : null;
 };
 
 function ConfirmCardsContent() {
@@ -46,12 +46,11 @@ function ConfirmCardsContent() {
       }
     >
       <div
-        key={request?.id}
         className={styles.cards}
         data-count={cards.length}
         data-testid="duel-confirm-cards-modal"
       >
-        {cards.map((card) => (
+        {cards.map((card, index) => (
           <button
             type="button"
             key={card.uuid}
@@ -67,7 +66,10 @@ function ConfirmCardsContent() {
               showCardModal(card);
             }}
           >
-            <YgoCard code={card.meta.id} />
+            <YgoCard
+              code={card.meta.id}
+              loading={index >= 12 ? "lazy" : undefined}
+            />
           </button>
         ))}
       </div>

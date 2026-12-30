@@ -1,4 +1,4 @@
-import { CanvasSource, Rectangle, Texture } from "pixi.js";
+import { CanvasSource, Rectangle, type Renderer, Texture } from "pixi.js";
 
 import { getCardImgUrl } from "@/api";
 import {
@@ -11,6 +11,7 @@ import {
   ATLAS_PAGE_SIZE,
   ATLAS_SLOT_HEIGHT,
   ATLAS_SLOT_WIDTH,
+  type AtlasSlotRecord,
   CardAtlasAllocator,
 } from "./atlasAllocator";
 import {
@@ -23,10 +24,13 @@ interface AtlasPageResource {
   canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D;
   source: CanvasSource;
-  dirty: boolean;
+  dirtySlots: AtlasSlotRecord[];
 }
 
 const MAX_FAILED_URLS = 512;
+const MAX_FRONT_COMMITS = 3;
+const FRONT_COMMIT_BUDGET_MS = 2;
+const MAX_PARTIAL_UPLOADS = 8;
 /** 场地魔法半场背景目标宽高比（与 Bg/index.module.scss 136% x 50% object-fit: cover 严格对齐）。 */
 const FIELD_ART_TARGET_ASPECT =
   (MAT_BOARD_BASE_WIDTH * 1.36) / (MAT_BOARD_BASE_HEIGHT * 0.5);
@@ -350,15 +354,16 @@ function createFallbackFrontTexture(): {
 /**
  * 决斗盘 PixiJS v8 动态纹理图集池：
  * - 正面卡图全部打包进最多 2 张 2048x2048（每槽 256x373，共 80 槽，严格 <= 32 MB 显存）LRU 图集；
- * - 命中浏览器内存缓存时 0ms 同步直通写入图集，未命中走 12 并发主线程解码快车道；
- * - 图集页 `page.source.update()` 按帧合并（`flushUpdates()` 每帧每页至多上传 1 次）；
  * - 支持 `webglcontextlost` / `webglcontextrestored` 快速清空重建与首帧程序化兜底。
  */
 export class PixiCardTexturePool {
   private readonly allocator = new CardAtlasAllocator(ATLAS_MAX_PAGES);
   private readonly pages: AtlasPageResource[] = [];
   private readonly frontTextures = new Map<string, Texture>();
-  private readonly frontInFlight = new Set<string>();
+  // true 为可见卡面，false 为预热。解码完成后仍保持在途，直至实际提交。
+  private readonly frontInFlight = new Map<string, boolean>();
+  private readonly pendingFrontCommits = new Map<string, HTMLImageElement>();
+  private uploadTile?: CanvasRenderingContext2D;
   private readonly failedFrontUrls = new Set<string>();
 
   private readonly sleeveTextures = new Map<string, Texture>();
@@ -421,17 +426,110 @@ export class PixiCardTexturePool {
     return (this.cardEffects ??= createCardEffectsAtlas()).disabled;
   }
 
-  /**
-   * 按帧统一将本帧所有脏图集页上传至 GPU（每张 dirty 图集页每帧至多调用 1 次 `page.source.update()`）。
-   */
-  flushUpdates(): void {
-    if (this.disposed || this.contextLost) return;
-    for (let i = 0; i < this.pages.length; i++) {
-      const page = this.pages[i];
-      if (page.dirty) {
-        page.dirty = false;
-        page.source.update();
+  /** 在场景同步前分帧写入，保证本帧绘制用到的子纹理不会在提交过程中被淘汰。 */
+  commitPendingFronts(getPinnedKeys: () => ReadonlySet<string>): boolean {
+    const queue = this.pendingFrontCommits;
+    if (!queue.size || this.disposed || this.contextLost) return false;
+    const start = performance.now();
+    const pinned = getPinnedKeys();
+    let count = 0;
+    for (const visible of [true, false]) {
+      for (const [url, image] of queue) {
+        if (this.frontInFlight.get(url) !== visible) continue;
+        queue.delete(url);
+        this.frontInFlight.delete(url);
+        this.commitFrontTexture(url, image, pinned);
+        if (
+          ++count >= MAX_FRONT_COMMITS ||
+          performance.now() - start >= FRONT_COMMIT_BUDGET_MS
+        )
+          return true;
       }
+    }
+
+    return count > 0;
+  }
+
+  get hasPendingFronts() {
+    return this.pendingFrontCommits.size > 0;
+  }
+
+  flushUpdates(renderer?: Renderer): void {
+    if (this.disposed || this.contextLost) return;
+    for (const page of this.pages) {
+      if (!page.dirtySlots.length) continue;
+      if (!this.uploadSlots(page, renderer)) page.source.update();
+      page.dirtySlots.length = 0;
+    }
+  }
+
+  private uploadSlots(page: AtlasPageResource, renderer?: Renderer): boolean {
+    if (
+      !renderer ||
+      !("gl" in renderer) ||
+      page.dirtySlots.length > MAX_PARTIAL_UPLOADS
+    )
+      return false;
+    try {
+      const gl = renderer.gl;
+      // Pixi v8 的 getGlSource 会隐式分配纹理。只接管已经整页初始化的 RGBA8 纹理。
+      const gpu = page.source._gpuData?.[renderer.uid];
+      if (
+        !gl ||
+        gl.isContextLost() ||
+        !gpu ||
+        !("texture" in gpu) ||
+        !gpu.texture ||
+        gpu.target !== gl.TEXTURE_2D ||
+        gpu.format !== gl.RGBA ||
+        gpu.type !== gl.UNSIGNED_BYTE ||
+        gpu.width !== ATLAS_PAGE_SIZE ||
+        gpu.height !== ATLAS_PAGE_SIZE ||
+        !gl.isTexture(gpu.texture)
+      )
+        return false;
+      if (!this.uploadTile) {
+        const tile = document.createElement("canvas");
+        tile.width = ATLAS_SLOT_WIDTH;
+        tile.height = ATLAS_SLOT_HEIGHT;
+        this.uploadTile = tile.getContext("2d") ?? undefined;
+      }
+      const tile = this.uploadTile;
+      if (!tile || gl.getError() !== gl.NO_ERROR) return false;
+      const binding = gl.getParameter(
+        gl.TEXTURE_BINDING_2D,
+      ) as WebGLTexture | null;
+      const premultiply = gl.getParameter(
+        gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,
+      ) as boolean;
+      const flip = gl.getParameter(gl.UNPACK_FLIP_Y_WEBGL) as boolean;
+      try {
+        gl.bindTexture(gl.TEXTURE_2D, gpu.texture);
+        gl.pixelStorei(
+          gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,
+          Number(page.source.alphaMode === "premultiply-alpha-on-upload"),
+        );
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+        for (const { x, y, width, height } of page.dirtySlots) {
+          tile.drawImage(page.canvas, x, y, width, height, 0, 0, width, height);
+          gl.texSubImage2D(
+            gl.TEXTURE_2D,
+            0,
+            x,
+            y,
+            gl.RGBA,
+            gl.UNSIGNED_BYTE,
+            tile.canvas,
+          );
+        }
+        return gl.getError() === gl.NO_ERROR && !gl.isContextLost();
+      } finally {
+        gl.bindTexture(gl.TEXTURE_2D, binding);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, Number(premultiply));
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, Number(flip));
+      }
+    } catch {
+      return false;
     }
   }
 
@@ -461,23 +559,12 @@ export class PixiCardTexturePool {
   /**
    * 提前预热正面卡图纹理（发现已知卡号的手牌/场上卡/表侧额外卡时立即调用，无需等待翻面过半）。
    */
-  preloadFrontTexture(
-    url: string,
-    getPinnedKeys: () => ReadonlySet<string>,
-  ): void {
-    void this.getFrontTexture(url, getPinnedKeys);
+  preloadFrontTexture(url: string): void {
+    void this.getFrontTexture(url, false);
   }
 
-  /**
-   * 获取正面卡图纹理：
-   * - 命中 2 页 LRU 图集直接刷新活跃度并返回子纹理；
-   * - 未命中但命中浏览器内存缓存时 0ms 同步写入图集并立即返回真实子纹理；
-   * - 否则触发 12 路高并发异步解码打包，期间返回 null（由渲染层以深灰蓝正面底板兜底）。
-   */
-  getFrontTexture(
-    url: string,
-    getPinnedKeys: () => ReadonlySet<string>,
-  ): Texture | null {
+  /** 可见正面优先于牌堆和背面预热。已在途的请求可在翻面时原地提级。 */
+  getFrontTexture(url: string, visible = true): Texture | null {
     if (!url) return null;
     const cached = this.frontTextures.get(url);
     if (cached) {
@@ -485,13 +572,18 @@ export class PixiCardTexturePool {
       return cached;
     }
 
-    if (this.contextLost || this.disposed || this.frontInFlight.has(url))
+    if (this.contextLost || this.disposed) return null;
+    const pending = this.frontInFlight.get(url);
+    if (pending !== undefined) {
+      if (visible && !pending) this.frontInFlight.set(url, true);
       return null;
+    }
     if (this.failedFrontUrls.has(url)) {
       if (!cardImageRegistry.isReady(url)) return null;
       this.failedFrontUrls.delete(url);
     }
-    return this.requestFrontTexture(url, getPinnedKeys);
+    this.requestFrontTexture(url, visible);
+    return null;
   }
 
   /** 获取已按半场方向羽化的场地图。只有主图失败才请求备用图。 */
@@ -541,6 +633,7 @@ export class PixiCardTexturePool {
     this.contextLost = true;
     this.generation += 1;
     this.frontInFlight.clear();
+    this.pendingFrontCommits.clear();
     this.sleeveInFlight.clear();
     this.fieldInFlight.clear();
     this.iconInFlight.clear();
@@ -558,6 +651,7 @@ export class PixiCardTexturePool {
     this.failedFieldUrls.clear();
     this.failedIconUrls.clear();
     this.frontInFlight.clear();
+    this.pendingFrontCommits.clear();
     this.sleeveInFlight.clear();
     this.fieldInFlight.clear();
     this.iconInFlight.clear();
@@ -565,7 +659,6 @@ export class PixiCardTexturePool {
     this.fallbackFront = createFallbackFrontTexture();
     this.contextLost = false;
     this.generation += 1;
-    // 预加载默认卡背，场上正面卡图随下一帧渲染从全局保活池同步回填。
     this.requestSleeveTexture(getCardImgUrl(0, true));
     this.onTextureReady?.();
   }
@@ -576,6 +669,7 @@ export class PixiCardTexturePool {
     this.disposed = true;
     this.generation += 1;
     this.frontInFlight.clear();
+    this.pendingFrontCommits.clear();
     this.sleeveInFlight.clear();
     this.fieldInFlight.clear();
     this.iconInFlight.clear();
@@ -597,7 +691,7 @@ export class PixiCardTexturePool {
         scaleMode: "linear",
         autoGenerateMipmaps: false,
       });
-      this.pages.push({ canvas, ctx, source, dirty: false });
+      this.pages.push({ canvas, ctx, source, dirtySlots: [] });
     }
     return this.pages[pageIndex];
   }
@@ -634,8 +728,7 @@ export class PixiCardTexturePool {
     page.ctx.fillStyle = "#313746";
     page.ctx.fillRect(x, y, width, height);
     page.ctx.drawImage(image, x + (width - w) / 2, y + (height - h) / 2, w, h);
-    // 仅标记图集页为 dirty，交由每帧 flushUpdates() 合并上传，杜绝连环 16MB 同步纹理重传卡顿。
-    page.dirty = true;
+    page.dirtySlots.push(alloc.record);
 
     const subTex = new Texture({
       source: page.source,
@@ -647,51 +740,32 @@ export class PixiCardTexturePool {
       ),
     });
     this.frontTextures.set(url, subTex);
-    this.onTextureReady?.();
     return subTex;
   }
 
-  private requestFrontTexture(
-    url: string,
-    getPinnedKeys: () => ReadonlySet<string>,
-  ): Texture | null {
+  private requestFrontTexture(url: string, visible: boolean) {
     if (typeof Image !== "function") {
       this.recordFailure(this.failedFrontUrls, url);
-      return null;
+      return;
     }
-
-    const reqGen = this.generation;
+    const generation = this.generation;
     const { immediate, promise } = cardImageRegistry.acquireSyncOrLoad(url, {
       priority: "high",
     });
-
-    // 1. 命中全局强引用保活池或浏览器同步 MemoryCache：0ms 同步直通写入图集并立即返回子纹理！
-    if (immediate) {
-      return this.commitFrontTexture(url, immediate, getPinnedKeys());
-    }
-
-    // 2. 复用全局唯一在途请求与 12 路高优并发通道（与全部 DOM 弹窗 100% 共享同一解码结果）
-    this.frontInFlight.add(url);
-    promise.then(
-      (img) => {
+    this.frontInFlight.set(url, visible);
+    const enqueue = (image?: HTMLImageElement) => {
+      if (generation !== this.generation || this.contextLost || this.disposed)
+        return;
+      if (!image?.naturalWidth || !image.naturalHeight) {
         this.frontInFlight.delete(url);
-        if (this.disposed || this.contextLost || reqGen !== this.generation) {
-          return;
-        }
-        if (img.naturalWidth > 0) {
-          this.commitFrontTexture(url, img, getPinnedKeys());
-        } else {
-          this.recordFailure(this.failedFrontUrls, url);
-        }
-      },
-      () => {
-        this.frontInFlight.delete(url);
-        if (reqGen === this.generation) {
-          this.recordFailure(this.failedFrontUrls, url);
-        }
-      },
-    );
-    return null;
+        this.recordFailure(this.failedFrontUrls, url);
+        return;
+      }
+      this.pendingFrontCommits.set(url, image);
+      if (this.pendingFrontCommits.size === 1) this.onTextureReady?.();
+    };
+    if (immediate) enqueue(immediate);
+    else promise.then(enqueue, () => enqueue());
   }
 
   private requestSleeveTexture(url: string): void {
@@ -888,6 +962,7 @@ export class PixiCardTexturePool {
       page.canvas.height = 0;
     }
     this.pages.length = 0;
+    this.uploadTile = undefined;
 
     for (const tex of this.sleeveTextures.values()) {
       tex.destroy(false);
