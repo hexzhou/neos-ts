@@ -124,6 +124,18 @@ $dialog-ease: cubic-bezier(0.16, 0.84, 0.24, 1);
 .enter {
   animation: dialogIn 0.2s $dialog-ease backwards;
 }
+:global(.duel-prompt-enter) {
+  animation: duelPromptIn 0.16s ease-out both;
+}
+@keyframes duelPromptIn {
+  0%,
+  20% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
 .root {
   :global(.neos-dialog-leave) {
     animation: dialogOut 0.14s ease-in both;
@@ -145,7 +157,7 @@ $dialog-ease: cubic-bezier(0.16, 0.84, 0.24, 1);
 .lobbyRoot :global(.neos-modal-mask) {
   background: #06102952;
 }
-.banner::after {
+.enter .banner::after {
   content: "";
   position: absolute;
   left: 0;

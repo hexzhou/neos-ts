@@ -1,7 +1,13 @@
 import type { Database, SqlJsStatic } from "sql.js";
 
 import type { FtsConditions, FtsParams } from "../../middleware/sqlite/fts";
-import type { CardData, CardMeta, CardStrRange, CardText } from "../cards";
+import type {
+  CardData,
+  CardMeta,
+  CardStrRange,
+  CardText,
+  ReadonlyCardMeta,
+} from "../cards";
 import type { CardDatabaseResources } from "./cardSources";
 
 /** 二进制列式卡库魔数 "NCDB"（Little-Endian） */
@@ -109,6 +115,10 @@ export interface ColumnarCacheMeta extends ColumnarFingerprint {
 export interface DisplayCardRecord {
   data: CardData;
   text: CardText;
+}
+
+interface CachedDisplayCard extends DisplayCardRecord {
+  meta?: ReadonlyCardMeta;
 }
 
 /** 列式视图内存统计信息 */
@@ -1209,7 +1219,7 @@ export class CoreColumnarView {
   protected readonly nameBigramPostings: Uint16Array;
 
   /** 512 槽位热卡缓存（key >= 0 表示 release，key < 0 表示 preRelease） */
-  private readonly hotCardCache = new Map<number, DisplayCardRecord>();
+  private readonly hotCardCache = new Map<number, CachedDisplayCard>();
   private readonly hotCacheCapacity: number;
 
   constructor(buffer: ArrayBuffer, hotCacheCapacity = HOT_CARD_CACHE_CAPACITY) {
@@ -1441,26 +1451,32 @@ export class CoreColumnarView {
    * 并始终返回独立可变浅拷贝 `{ data: { ... }, text: { ... } }` 防止对局改写污染缓存。
    */
   readDisplayCard(code: number, superPreRelease = false): DisplayCardRecord {
+    const { data, text } = this.getDisplayCard(code, superPreRelease, true);
+    return { data: { ...data }, text: { ...text } };
+  }
+
+  private getDisplayCard(
+    code: number,
+    superPreRelease: boolean,
+    refresh: boolean,
+  ): CachedDisplayCard {
     const cacheKey = superPreRelease ? -(code + 1) : code;
     const cached = this.hotCardCache.get(cacheKey);
     if (cached) {
-      // 刷新 LRU 热度顺序
-      this.hotCardCache.delete(cacheKey);
-      this.hotCardCache.set(cacheKey, cached);
-      return { data: { ...cached.data }, text: { ...cached.text } };
+      if (refresh) {
+        this.hotCardCache.delete(cacheKey);
+        this.hotCardCache.set(cacheKey, cached);
+      }
+      return cached;
     }
 
     const idx = this.findRowIndex(code, superPreRelease);
-    if (idx === -1) {
-      return { data: {}, text: {} };
-    }
+    const record: CachedDisplayCard =
+      idx < 0
+        ? { data: {}, text: {} }
+        : { data: this.decodeRawData(idx, true), text: this.decodeText(idx) };
 
-    const record: DisplayCardRecord = {
-      data: this.decodeRawData(idx, true),
-      text: this.decodeText(idx),
-    };
-
-    if (this.hotCacheCapacity > 0) {
+    if (this.hotCacheCapacity > 0 && (idx >= 0 || (!refresh && code > 0))) {
       if (this.hotCardCache.size >= this.hotCacheCapacity) {
         const oldestKey = this.hotCardCache.keys().next().value;
         if (oldestKey !== undefined) this.hotCardCache.delete(oldestKey);
@@ -1468,13 +1484,24 @@ export class CoreColumnarView {
       this.hotCardCache.set(cacheKey, record);
     }
 
-    return { data: { ...record.data }, text: { ...record.text } };
+    return record;
   }
 
   /** 便捷单卡查询（先查 hotCardCache，未命中二分定位并构造 CardMeta） */
   fetchCard(id: number, superPreRelease = false): CardMeta {
     const { data, text } = this.readDisplayCard(id, superPreRelease);
     return buildCardMeta(id, data, text);
+  }
+
+  /** 只读查询命中时不调整缓存顺序，也不复制数据和文本。 */
+  fetchCardReadonly(id: number, superPreRelease = false): ReadonlyCardMeta {
+    const record = this.getDisplayCard(id, superPreRelease, false);
+    if (record.meta) return record.meta;
+
+    const meta = buildCardMeta(id, { ...record.data }, record.text);
+    Object.freeze(meta.data);
+    Object.freeze(meta.text);
+    return (record.meta = Object.freeze(meta));
   }
 
   /** 返回用于当前搜索范围的 CSR 倒排表；CoreColumnarView 仅提供 nameBigrams，FullColumnarView 额外提供 fullBigrams */

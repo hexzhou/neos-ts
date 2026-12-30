@@ -33,6 +33,7 @@
 }
 
 .option {
+  contain: layout style;
   position: relative;
   display: block;
   width: 96px;
@@ -102,6 +103,8 @@
 }
 
 .row-content {
+  width: max-content;
+  min-width: 100%;
   padding: 2px 2px 12px;
 }
 

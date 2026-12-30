@@ -186,12 +186,10 @@ export function isCardDisabled(card: CardType): boolean {
   const { zone, position, is_overlay } = card.location;
   return (
     !is_overlay &&
-    [ygopro.CardZone.MZONE, ygopro.CardZone.SZONE].includes(zone) &&
-    [
-      ygopro.CardPosition.FACEUP,
-      ygopro.CardPosition.FACEUP_ATTACK,
-      ygopro.CardPosition.FACEUP_DEFENSE,
-    ].includes(position) &&
+    (zone === ygopro.CardZone.MZONE || zone === ygopro.CardZone.SZONE) &&
+    (position === ygopro.CardPosition.FACEUP ||
+      position === ygopro.CardPosition.FACEUP_ATTACK ||
+      position === ygopro.CardPosition.FACEUP_DEFENSE) &&
     (card.status & (STATUS_DISABLED | STATUS_FORBIDDEN)) > 0
   );
 }

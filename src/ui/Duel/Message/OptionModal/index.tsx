@@ -10,7 +10,10 @@ import dialogStyles from "@/ui/Shared/LobbyDialog/index.module.scss";
 import { NeosModal } from "../NeosModal";
 import styles from "./index.module.scss";
 
-export const OptionModal = () => {
+export const OptionModal = () =>
+  useSnapshot(optionState).list ? <OptionModalContent /> : null;
+
+const OptionModalContent = () => {
   const { title, min, options, list } = useSnapshot(optionState);
   const hint = useSnapshot(matStore.hint);
   const selecteds = list?.selected ?? [];
@@ -37,7 +40,7 @@ export const OptionModal = () => {
         data-testid="duel-option-modal"
         data-option-min={min}
       >
-        <ScrollableArea className={styles.container}>
+        <ScrollableArea mode="native" className={styles.container}>
           {hint.esHint && <p className={styles.hint}>{hint.esHint}</p>}
           <div className={styles["check-card-group"]}>
             {options.map((option) => (

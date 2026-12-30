@@ -4,7 +4,9 @@ import { useSnapshot } from "valtio";
 
 import { agentMascot, finishGesture } from "@/service/duel/agent/mascot";
 import type { DuelAction } from "@/stores/duelAction";
+import { getPortalRoot } from "@/ui/controls/portalRoot";
 
+import { useDuelOverlayFlag } from "../../duelOverlayFlags";
 import sheet from "./companions.webp";
 import styles from "./index.module.scss";
 
@@ -44,6 +46,7 @@ export function AgentMascot() {
     art === "failed" ||
     (beat !== undefined && fallbackId === beat.id);
   const waiting = !robot && art === "loading";
+  useDuelOverlayFlag("data-duel-mascot-open", !!model && !waiting);
   const robotQueued =
     waiting && gestures.some((item) => item.model === "Robot");
   useEffect(() => {
@@ -76,7 +79,7 @@ export function AgentMascot() {
       )}
       <span>{model === "Robot" ? "AI" : model}</span>
     </div>,
-    document.body,
+    getPortalRoot(),
   );
 }
 

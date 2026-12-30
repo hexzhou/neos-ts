@@ -10,36 +10,45 @@ export function fieldRelations(
     cardUuid?: string;
     targets?: readonly string[];
   }[] = [],
+  cardByUuid?: ReadonlyMap<string, CardType>,
 ) {
-  const visible = new Map(
-    cards.filter(faceupField).map((card) => [card.uuid, card]),
-  );
+  const all = cardByUuid ?? new Map(cards.map((card) => [card.uuid, card]));
   const counts = { equip: 0, target: 0 };
   const relations: {
     source: CardType;
     target: CardType;
     kind: "equip" | "target" | "chain";
     number: number;
-  }[] = [...visible.values()].flatMap((source) => {
-    const targets: { target: string; kind: "equip" | "target" }[] = [
-      ...(source.equipTarget
-        ? [{ target: source.equipTarget, kind: "equip" as const }]
-        : []),
-      ...[...new Set(source.effectTargets)].map((target) => ({
-        target,
-        kind: "target" as const,
-      })),
-    ];
-    return targets.flatMap(({ target: uuid, kind }) => {
-      const target = visible.get(uuid);
-      if (!target || target === source) return [];
-      return [{ source, target, kind, number: ++counts[kind] }];
-    });
-  });
-  const all = new Map(cards.map((card) => [card.uuid, card]));
+  }[] = [];
+  for (const source of cards) {
+    if (!faceupField(source)) continue;
+    if (source.equipTarget) {
+      const target = all.get(source.equipTarget);
+      if (target && target !== source && faceupField(target)) {
+        relations.push({
+          source,
+          target,
+          kind: "equip",
+          number: ++counts.equip,
+        });
+      }
+    }
+    if (!source.effectTargets?.length) continue;
+    for (const uuid of new Set(source.effectTargets)) {
+      const target = all.get(uuid);
+      if (target && target !== source && faceupField(target)) {
+        relations.push({
+          source,
+          target,
+          kind: "target",
+          number: ++counts.target,
+        });
+      }
+    }
+  }
   chains.forEach((entry, index) => {
     const source = entry.cardUuid ? all.get(entry.cardUuid) : undefined;
-    if (!source || source.code !== entry.code) return;
+    if (!source || source.code !== entry.code || !entry.targets?.length) return;
     for (const uuid of new Set(entry.targets)) {
       const target = all.get(uuid);
       if (target && target !== source)

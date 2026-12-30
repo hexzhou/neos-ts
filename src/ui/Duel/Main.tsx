@@ -15,12 +15,14 @@ import {
   trainingStore,
 } from "@/stores";
 import { connectionStore } from "@/stores/connectionStore";
+import { getPortalRoot } from "@/ui/controls/portalRoot";
 import {
   customRoomResult,
   disconnectSession,
   type RoomResult,
 } from "@/ui/Match/util";
 
+import { DuelChatSession } from "./duelChat";
 import {
   ActionHistory,
   Alert,
@@ -118,8 +120,9 @@ export const Component: React.FC = () => {
           <ChainCards />
           <Menu key={generation} />
         </div>,
-        document.body,
+        getPortalRoot(),
       )}
+      <DuelChatSession />
       <DuelBoard key={generation} />
       <ChatBox />
       <ActionHistory />

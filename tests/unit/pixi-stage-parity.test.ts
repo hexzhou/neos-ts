@@ -415,6 +415,14 @@ function setup(
 ) {
   const clock = { now: 0, rebuilding: false };
   const animation = { enabled: true, speed: 0.7 };
+  const replayStore = {
+    isReplay: false,
+    paused: false,
+    waiting: false,
+    ended: false,
+    seeking: false,
+    renderPending: false,
+  };
   const isMe = (controller: number) => controller === 0;
   const matStore = {
     isMe,
@@ -538,12 +546,15 @@ function setup(
       cardStore,
       isMe,
       matStore,
+      replayStore,
       placeStore: {
         inner: { [MZONE]: { me: [], op: [] }, [SZONE]: { me: [], op: [] } },
       },
       isCardDisabled: () => false,
     },
-    "@/stores/settingStore": { settingStore: { animation } },
+    "@/stores/settingStore": {
+      settingStore: { animation, duel: { fieldArtwork: false } },
+    },
     "@/stores/appearanceStore": {
       appearanceStore: {},
       sleeveUrl: () => "sleeve",
@@ -578,10 +589,9 @@ function setup(
   });
   stage["pool"] = pool;
   const draw = () => {
-    const piles = stage["collectPiles"](cards);
-    const viewport = animator.getViewport();
-    stage["renderStackThicknessAndShuffle"](piles, viewport, pool);
-    stage["renderCards"](cards, piles, viewport, pool, clock.now);
+    stage["syncSceneGraph"](clock.now, pool);
+    if (stage["hasContinuousVisuals"])
+      stage["updateContinuousVisuals"](clock.now);
     return stage["cardSlotPool"].filter((slot) => slot.root.visible);
   };
   const tick = async (dt: number, clamp = false) => {
@@ -594,6 +604,7 @@ function setup(
     animator,
     canvas,
     matStore,
+    replayStore,
     stage,
     bus,
     tick,
@@ -698,7 +709,7 @@ it("选卡和悬停光边共用白色图集，呼吸只改变透明度", () => {
       root.children.every((child) => !(child instanceof pixi.Graphics)),
     );
   }
-  assert.equal(stage["cardOverlayGraphics"].visible, false);
+  assert.equal(stage["cardOverlayBatch"].graphics.visible, false);
 
   const geometry = (sprite: pixi.Sprite) => [
     sprite.x,
@@ -733,11 +744,11 @@ it("取对象的静止覆盖层复用几何，同时保留重叠卡片的遮挡�
   const [, upperSlot] = draw();
   const [batch] = stage["depthOverlayBatches"];
   assert.ok(batch?.graphics.visible);
-  assert.equal(stage["cardOverlayGraphics"].visible, false);
+  assert.equal(stage["cardOverlayBatch"].graphics.visible, false);
   const layer = stage["cardLayer"];
   layer.sortChildren();
   assert.equal(
-    layer.getChildAt(layer.getChildIndex(batch.graphics) + 1),
+    layer.getChildAt(layer.getChildIndex(batch.root) + 1),
     upperSlot.root,
   );
 
@@ -748,7 +759,7 @@ it("取对象的静止覆盖层复用几何，同时保留重叠卡片的遮挡�
   upperPose.x += 260;
   draw();
   assert.equal(batch.graphics.visible, false);
-  assert.equal(stage["cardOverlayGraphics"].visible, true);
+  assert.equal(stage["cardOverlayBatch"].graphics.visible, true);
 });
 
 it("关系线和攻击箭头仅在可见端点或视口变化时重建", () => {
@@ -756,6 +767,7 @@ it("关系线和攻击箭头仅在可见端点或视口变化时重建", () => {
   const target = testCard(MZONE, 3);
   const other = testCard(HAND);
   const { animator, matStore, stage } = setup([source, target, other]);
+  stage["collectPiles"]([source, target, other]);
   const viewport = animator.getViewport();
   const relations = [{ source, target, kind: "chain" as const, number: 1 }];
   const draw = (inspected: string | null = source.uuid, vp = viewport) => {
@@ -1135,9 +1147,10 @@ it("对方牌堆五张牌并发铺开供正向阅读，结束和取消后都恢�
   assert.equal(draw().length, 1);
 });
 
-it("盖卡预览随反面网格收窄，独立呼吸，关闭动画后静止", async () => {
+it("可操作盘面的盖卡预览按原时长呼吸，随反面网格收窄，关闭动画后静止", async () => {
   const card = testCard(SZONE);
   card.location = { ...card.location, position: DUEL_CARD_POSITION.FACEDOWN };
+  card.selectInfo.selectable = true;
   const { animator, animation, draw, stage, tick } = setup([card]);
   await tick(300);
   const [slot] = draw();
@@ -1155,7 +1168,7 @@ it("盖卡预览随反面网格收窄，独立呼吸，关闭动画后静止", a
   );
   animation.enabled = false;
   draw();
-  assert.equal(stage["hasContinuousVisualAnimation"](), false);
+  assert.equal(stage["hasContinuousVisuals"], false);
   assert.ok(Math.abs(slot.previewMesh.alpha - 0.7) < 1e-6);
   assert.equal(slot.previewMesh.tint, 0xb3b3b3);
 });
@@ -1249,31 +1262,72 @@ it("菜单上浮只计一次，确认和聚焦结束后恢复静止坐标，移�
   assert.equal(animator.isHandCardLifted(card.uuid), false);
 });
 
+it("呼吸帧跳过投影与纹理查询，暂停回放或仅展示盖卡时停止绘制", (t) => {
+  const hand = testCard(HAND);
+  const cover = testCard(SZONE);
+  hand.selectInfo.selectable = true;
+  cover.location = {
+    ...cover.location,
+    position: DUEL_CARD_POSITION.FACEDOWN_DEFENSE,
+  };
+  const { stage, animator, pool, replayStore } = setup([hand, cover]);
+  const render = t.mock.fn();
+  stage["app"] = {
+    render,
+    ticker: { minFPS: 20, started: true },
+  } as unknown as pixi.Application;
+  const step = t.mock.method(animator, "step");
+  const getTexture = t.mock.method(pool, "getFrontTexture");
+
+  stage["renderFrame"](0);
+  const rim = stage["cardSlotPool"][0].rims[0];
+  const alpha = rim.alpha;
+  const textureQueries = getTexture.mock.callCount();
+  assert.ok(textureQueries > 0);
+  stage["renderFrame"](500);
+  assert.notEqual(rim.alpha, alpha);
+  assert.equal(render.mock.callCount(), 2);
+  assert.equal(step.mock.callCount(), 1);
+  assert.equal(getTexture.mock.callCount(), textureQueries);
+
+  Object.assign(replayStore, { isReplay: true, paused: true });
+  stage.requestRedraw();
+  stage["renderFrame"](600);
+  stage["renderFrame"](1400);
+  assert.equal(render.mock.callCount(), 3);
+
+  replayStore.isReplay = false;
+  hand.selectInfo.selectable = false;
+  stage.requestRedraw();
+  stage["renderFrame"](1500);
+  stage["renderFrame"](2300);
+  assert.equal(render.mock.callCount(), 4);
+  assert.equal(stage["cardSlotPool"][1].previewSprite.alpha, 0.7);
+});
+
 it("攻击宣言静止，关闭动画后区域提示只在到期时唤醒一次", (t) => {
   const card = testCard(MZONE, 1);
-  const { stage, animator, matStore, animation } = setup([card]);
+  const { stage, draw, matStore, animation } = setup([card]);
   matStore.attackDeclaration = { attackerUuid: card.uuid, directAttack: true };
-  assert.equal(stage["hasContinuousVisualAnimation"](), false);
+  draw();
+  assert.equal(stage["hasContinuousVisuals"], false);
   card.targeted = true;
-  assert.equal(stage["hasContinuousVisualAnimation"](), true);
+  draw();
+  assert.equal(stage["hasContinuousVisuals"], true);
   animation.enabled = false;
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
   matStore.hint = { zoneHintAt: Date.now(), zones: [card.location] };
-  const drawGrid = () =>
-    stage["renderBoardGrid"]([card], 0, animator.getViewport(), 0);
-  drawGrid();
-  assert.equal(stage["hasContinuousVisualAnimation"](), false);
-  stage["needsRedraw"] = false;
+  draw();
+  assert.equal(stage["hasContinuousVisuals"], false);
   t.mock.timers.tick(1000);
-  drawGrid();
+  draw();
   t.mock.timers.tick(600);
-  assert.equal(stage["needsRedraw"], false);
+  assert.equal(stage["sceneDirty"], false);
   t.mock.timers.tick(16);
-  assert.equal(stage["needsRedraw"], true);
-  drawGrid();
-  stage["needsRedraw"] = false;
+  assert.equal(stage["sceneDirty"], true);
+  draw();
   t.mock.timers.tick(2000);
-  assert.equal(stage["needsRedraw"], false);
+  assert.equal(stage["sceneDirty"], false);
 });
 
 it("场上卡变换直接写入实际热区和徽章，重复同步无样式写入", () => {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
-import { proxy, ref, subscribe } from "valtio";
+import { proxy, ref, snapshot, subscribe } from "valtio";
 import { subscribeKey } from "valtio/utils";
 
 import type { CardMeta } from "../../src/api/cards.ts";
@@ -16,7 +16,11 @@ import {
   computeCardsNeedingSpringSync,
   DuelCheckpointCache,
   type DuelStoreAdapter,
+  flipReplayViewInPlace,
+  formatPlayerHint,
+  formatZoneHint,
   MAX_CHECKPOINT_CACHE_BYTES,
+  mirrorReplayHistoryItem,
   reconcileDuelCheckpoint,
   ReplayHistoryLog,
   shouldCaptureCheckpoint,
@@ -600,6 +604,100 @@ test("swapView 跨视角原地调和正确镜像翻转血量、格子、历史�
   assert.equal(placeStore.inner[MZONE].me[1].disabled, true);
   assert.deepEqual([...placeStore.inner[SZONE].op[3].chainIndex], [2]);
   assert.equal(historyStore.historys[0].opponent, false);
+});
+
+test("暂停牌面原地换边与同一消息的快照恢复一致，卡片和协议位置保持原引用", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  for (const selfType of [PLAYER_FIRST, 3]) {
+    const world = createMockDuelWorld();
+    const {
+      adapter,
+      cardStore,
+      matStore,
+      placeStore,
+      historyStore,
+      roomStore,
+    } = world;
+    const mate = createMockDuelWorld();
+    const log = new ReplayHistoryLog();
+    matStore.selfType = selfType;
+    matStore.initInfo.me.life = 7600;
+    matStore.initInfo.op.life = 2900;
+    matStore.handResults.op = HAND_PAPER;
+    placeStore.inner[MZONE].me[0].disabled = true;
+    placeStore.inner[SZONE].op[2].chainIndex.push(1);
+    const rawHint = { rawHintType: 11, rawHintData: 1, rawHintPlayer: 0 };
+    const zones = [
+      { controller: 0, zone: MZONE, sequence: 5 },
+      { controller: 1, zone: MZONE, sequence: 6 },
+    ];
+    adapter.hintZones = mate.adapter.hintZones = () => zones;
+    const { text } = formatZoneHint(zones, matStore.isMe);
+    matStore.hint = {
+      code: -1,
+      zones: zones.slice(0, 1),
+      rawHint,
+      zoneHint: rawHint,
+      zoneHintAt: Date.now(),
+      rawHintText: text,
+      esHint: formatPlayerHint(true, text),
+    };
+    historyStore.historys.push({
+      card: 0,
+      player: 0,
+      opponent: false,
+      operation: 10,
+      text,
+      rawHint,
+    });
+    const card = cardStore.inner[0];
+    const original = cardStore.inner;
+    const location = card.location;
+    matStore.chainCards = [
+      { code: card.code, controller: 0, solved: false, cardUuid: card.uuid },
+    ];
+    matStore.attackDeclaration = {
+      attackerUuid: card.uuid,
+      targetUuid: cardStore.inner[1].uuid,
+      directAttack: false,
+    };
+    const cp = captureDuelCheckpoint(adapter, 64, "hint", log);
+    const reverseHistory = historyStore.historys.map((item) =>
+      mirrorReplayHistoryItem(
+        item,
+        adapter.hintZones,
+        (controller) => controller === 1,
+      ),
+    );
+    world.setSwapped(true);
+    mate.setSwapped(true);
+    assert.equal(flipReplayViewInPlace(adapter, reverseHistory), true);
+    reconcileDuelCheckpoint(mate.adapter, cp, true, log);
+    const ours = captureDuelCheckpoint(adapter, 64, "hint", log);
+    const expected = captureDuelCheckpoint(mate.adapter, 64, "hint", log);
+    assert.deepEqual(ours.mat, expected.mat);
+    assert.deepEqual(ours.cards, expected.cards);
+    assert.deepEqual(
+      snapshot(placeStore.inner),
+      snapshot(mate.placeStore.inner),
+    );
+    assert.deepEqual(
+      snapshot(historyStore.historys),
+      snapshot(mate.historyStore.historys),
+    );
+    assert.deepEqual(
+      snapshot(roomStore.players),
+      snapshot(mate.roomStore.players),
+    );
+    assert.equal(cardStore.inner, original);
+    assert.equal(cardStore.inner[0].location, location);
+    matStore.tossResult = "旧录像中的相对席位掷骰文字";
+    assert.equal(flipReplayViewInPlace(adapter, reverseHistory), false);
+    assert.equal(matStore.isMe(1), true);
+    matStore.tossResult = undefined;
+    t.mock.timers.tick(1600);
+    assert.equal(flipReplayViewInPlace(adapter, reverseHistory), false);
+  }
 });
 
 test("ReplayPlayback 命中 64 帧快照后仅增量执行 0~63 帧且同局不卸载决斗盘", async (t: TestContext) => {

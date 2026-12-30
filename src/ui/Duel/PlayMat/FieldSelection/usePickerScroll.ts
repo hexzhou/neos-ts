@@ -54,27 +54,27 @@ export function usePickerScroll(
 
     let thumbWidth = -1;
     let thumbOffset = -1;
+    let view = 0;
+    let total = 0;
+    const thumbNode = bar.firstElementChild as HTMLElement;
     const indicate = (view: number, total: number, left: number) => {
       const thumb = pickerThumb(view, total, left);
       if (bar.hidden !== !thumb) bar.hidden = !thumb;
       if (!thumb) return;
-      if (thumbWidth !== thumb.width) {
+      if (thumbWidth !== thumb.width || thumbOffset !== thumb.offset) {
         thumbWidth = thumb.width;
-        bar.style.setProperty("--thumb-width", thumbWidth * 100 + "%");
-      }
-      if (thumbOffset !== thumb.offset) {
         thumbOffset = thumb.offset;
-        bar.style.setProperty("--thumb-left", thumbOffset * 100 + "%");
+        thumbNode.style.transform =
+          "translateX(" + thumbOffset * 100 + "%) scaleX(" + thumbWidth + ")";
       }
     };
-    const onScroll = () =>
-      indicate(list.clientWidth, list.scrollWidth, list.scrollLeft);
+    const onScroll = () => indicate(view, total, list.scrollLeft);
 
     // Move only on a new choice, a direct field tap or a layout change.
     // Scrolling by hand must leave the current selection alone.
     const reveal = () => {
-      const view = list.clientWidth;
-      const total = list.scrollWidth;
+      view = list.clientWidth;
+      total = list.scrollWidth;
       const left = list.scrollLeft;
       const button = picked.current;
       let nextLeft = left;

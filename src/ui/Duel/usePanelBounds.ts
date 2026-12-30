@@ -1,5 +1,10 @@
 import { useLayoutEffect, useState } from "react";
 
+import { getPortalRoot } from "@/ui/controls/portalRoot";
+
+import { useDuelOverlayFlag } from "./duelOverlayFlags";
+import { useTouchDuelLayout } from "./useDecisionPriority";
+
 // Portals mount independently of the board, sometimes after the opening render.
 export function usePanelBounds(
   element: HTMLElement | null,
@@ -9,10 +14,12 @@ export function usePanelBounds(
     | "--duel-me-height"
     | "--duel-field-choice-height"
     | "--duel-prompt-height",
+  neededOnDesktop = property === "--duel-field-choice-height",
 ) {
+  const touch = useTouchDuelLayout() !== null;
   useLayoutEffect(() => {
-    if (!element) return;
-    const style = document.documentElement.style;
+    if (!element || (!touch && !neededOnDesktop)) return;
+    const { style } = getPortalRoot();
     const reserveSpace = (height: number) => {
       // Ignore drag translations and entrance transforms when reserving space.
       const size =
@@ -40,12 +47,13 @@ export function usePanelBounds(
       window.removeEventListener("resize", resize);
       style.removeProperty(property);
     };
-  }, [element, property]);
+  }, [element, property, touch, neededOnDesktop]);
 }
 
 // Card choices and counter payments share one field prompt at a time.
 export function useFieldChoiceBounds() {
   const [bar, setBar] = useState<HTMLDivElement | null>(null);
+  useDuelOverlayFlag("data-duel-field-prompt", bar !== null);
   usePanelBounds(bar, "--duel-field-choice-height");
   return setBar;
 }

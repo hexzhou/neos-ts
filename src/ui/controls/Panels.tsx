@@ -9,6 +9,7 @@ import React, {
   type ComponentProps,
   type ReactElement,
   type ReactNode,
+  useEffect,
   useId,
   useRef,
   useState,
@@ -17,17 +18,7 @@ import React, {
 import i18next from "@/ui/I18N/resources";
 
 import { Button, type ButtonProps } from "./Fields";
-
-// 页面已经禁止 body 滚动。使用独立容器，避免浮层开关时动态插入锁滚动的样式表。
-function getPortalRoot(): HTMLElement {
-  const existing = document.getElementById("neos-portal-root");
-  if (existing) return existing;
-
-  const root = document.createElement("div");
-  root.id = "neos-portal-root";
-  document.body.appendChild(root);
-  return root;
-}
+import { getPortalRoot } from "./portalRoot";
 
 function decorativeIcon(icon: ReactNode) {
   return React.isValidElement<React.AriaAttributes>(icon)
@@ -123,6 +114,7 @@ export function Modal({
 interface DrawerProps extends ComponentProps<typeof RcDrawer> {
   title?: ReactNode;
   closeIcon?: ReactNode;
+  deferFocus?: boolean;
 }
 export function Drawer({
   children,
@@ -130,19 +122,43 @@ export function Drawer({
   onClose,
   closeIcon = <CloseOutlined />,
   getContainer = getPortalRoot,
+  deferFocus = false,
+  autoFocus,
   ...props
 }: DrawerProps) {
   const id = useId();
+  const header = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!deferFocus || autoFocus === false || !props.open) return;
+    const trigger = document.activeElement;
+    const frame = requestAnimationFrame(() => {
+      if (document.activeElement === trigger) {
+        header.current
+          ?.closest<HTMLElement>(".neos-drawer")
+          ?.focus({ preventScroll: true });
+      }
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      if (trigger instanceof HTMLElement && trigger !== document.body) {
+        queueMicrotask(() => {
+          if (document.activeElement === document.body && trigger.isConnected)
+            trigger.focus({ preventScroll: true });
+        });
+      }
+    };
+  }, [autoFocus, deferFocus, props.open]);
   return (
     <RcDrawer
       prefixCls="neos-drawer"
       aria-labelledby={id}
       height={378}
       {...props}
+      autoFocus={deferFocus ? false : autoFocus}
       getContainer={getContainer}
       onClose={onClose}
     >
-      <header className="neos-drawer-header">
+      <header ref={header} className="neos-drawer-header">
         <div className="neos-drawer-header-title">
           <button
             className="neos-drawer-close"
@@ -214,6 +230,7 @@ export function Dropdown({
   trigger,
   title,
   children,
+  getPopupContainer = getPortalRoot,
   ...props
 }: DropdownProps) {
   const [visible, setVisible] = useState(false);
@@ -230,6 +247,7 @@ export function Dropdown({
       }}
       {...props}
       ref={dropdown}
+      getPopupContainer={getPopupContainer}
       visible={!disabled && (open ?? visible)}
       onVisibleChange={changeOpen}
       // Touch devices synthesize a hover before the click, which would close the menu again.
@@ -245,6 +263,7 @@ export function Dropdown({
       overlay={
         <Menu
           prefixCls="neos-dropdown-menu"
+          getPopupContainer={getPopupContainer}
           selectable={false}
           mode="vertical"
           expandIcon={<RightOutlined aria-hidden />}
@@ -290,12 +309,14 @@ export function Tooltip({
   children,
   placement = "top",
   destroyOnHide,
+  getPopupContainer = getPortalRoot,
 }: {
   title?: ReactNode;
   rootClassName?: string;
   children: ReactElement;
   placement?: string;
   destroyOnHide?: boolean;
+  getPopupContainer?: ComponentProps<typeof RcTooltip>["getTooltipContainer"];
 }) {
   if (!title) return children;
   return (
@@ -304,6 +325,7 @@ export function Tooltip({
       overlayClassName={rootClassName}
       placement={placement}
       overlay={title}
+      getTooltipContainer={getPopupContainer}
       destroyTooltipOnHide={destroyOnHide}
       trigger={["hover", "focus"]}
       mouseEnterDelay={0.35}
@@ -317,10 +339,12 @@ export function Popover({
   open,
   children,
   content,
+  getPopupContainer = getPortalRoot,
 }: {
   open: boolean;
   children: ReactNode;
   content: ReactNode;
+  getPopupContainer?: ComponentProps<typeof RcTooltip>["getTooltipContainer"];
 }) {
   return (
     <RcTooltip
@@ -329,6 +353,7 @@ export function Popover({
       visible={open}
       trigger={[]}
       overlay={content}
+      getTooltipContainer={getPopupContainer}
     >
       {React.Children.only(children) as ReactElement}
     </RcTooltip>

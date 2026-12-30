@@ -1,18 +1,40 @@
-import { type CSSProperties } from "react";
-import { type INTERNAL_Snapshot as Snapshot, useSnapshot } from "valtio";
+import { type CSSProperties, memo, useSyncExternalStore } from "react";
+import {
+  type INTERNAL_Snapshot as Snapshot,
+  snapshot,
+  useSnapshot,
+} from "valtio";
 
-import { fetchCard, ygopro } from "@/api";
+import { fetchCardReadonly, ygopro } from "@/api";
 import { duelAnimation, presentationDuration } from "@/infra/duelAnimation";
-import { cardStore, type CardType, matStore } from "@/stores";
+import { cardStore, type CardType, isMe, matStore } from "@/stores";
 import i18next from "@/ui/I18N/resources";
 import { ChainIcon, YgoCard } from "@/ui/Shared";
 
+import { useDuelOverlayFlag } from "../../duelOverlayFlags";
 import { showCardModal } from "../../Message/CardModal";
 import { faceupField } from "../fieldGeometry";
+import {
+  createPublishedDuelSource,
+  stableView,
+  watchFields,
+} from "../publishedDuel";
 import styles from "./index.module.scss";
 
-export const ChainCards = () => {
-  const { chainCards, selfType } = useSnapshot(matStore);
+const chainView = createPublishedDuelSource(
+  stableView(() => ({
+    chainCards: snapshot(matStore.chainCards),
+    selfType: matStore.selfType,
+    observerSide: matStore.observerSide,
+  })),
+  (notify) =>
+    watchFields(matStore, ["chainCards", "selfType", "observerSide"], notify),
+);
+
+export const ChainCards = memo(function ChainCards() {
+  const view = useSyncExternalStore(chainView.subscribe, chainView.getSnapshot);
+  const { chainCards } = view;
+  useDuelOverlayFlag("data-duel-chain-open", chainCards.length > 0);
   if (!chainCards.length) return null;
 
   return (
@@ -26,10 +48,8 @@ export const ChainCards = () => {
       </div>
       <ol className={styles.cards}>
         {chainCards.map((entry, index) => {
-          const meta = fetchCard(entry.code);
-          const firstPlayer =
-            selfType !== ygopro.StocTypeChange.SelfType.PLAYER2;
-          const isMe = (entry.controller % 2 === 0) === firstPlayer;
+          const meta = fetchCardReadonly(entry.code);
+          const own = isMe(entry.controller % 2, view);
           const name =
             meta.text.name ||
             i18next.t("Match:AIPreviewCard", { code: entry.code });
@@ -61,16 +81,15 @@ export const ChainCards = () => {
                   } as CSSProperties
                 }
                 data-negated={entry.negated}
-                data-controller={isMe ? "me" : "op"}
+                data-controller={own ? "me" : "op"}
                 aria-label={`${i18next.t("Duel:Chain", {
                   index: index + 1,
                 })}：${name}，${status}`}
                 onClick={() => {
-                  const card = cardStore.inner.find(
-                    (card) =>
-                      card.uuid === entry.cardUuid && card.code === entry.code,
-                  );
-                  showCardModal(card ?? { meta });
+                  const card = entry.cardUuid
+                    ? cardStore.byUuid(entry.cardUuid)
+                    : undefined;
+                  showCardModal(card?.code === entry.code ? card : { meta });
                 }}
               >
                 <span className={styles.thumbnail}>
@@ -82,7 +101,7 @@ export const ChainCards = () => {
                     {i18next.t("Duel:Chain", { index: index + 1 })}
                   </strong>
                   <span>
-                    {isMe
+                    {own
                       ? i18next.t("Menu:HistoryOwn")
                       : i18next.t("Menu:HistoryOther")}
                   </span>
@@ -96,7 +115,7 @@ export const ChainCards = () => {
       </ol>
     </aside>
   );
-};
+});
 
 type ChainEntries = Snapshot<typeof matStore>["chainCards"];
 

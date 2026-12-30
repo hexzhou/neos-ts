@@ -1,71 +1,94 @@
-import { Fragment, memo } from "react";
+import { Fragment, memo, type ReactNode } from "react";
 
 import styles from "./Desc.module.scss";
 
+type Parts<T> = string | { plain: string; marked?: T }[];
+
+function splitEffects<T>(
+  text: string,
+  pattern: RegExp,
+  read: (effect: string) => T,
+): Parts<T> {
+  let cursor = 0;
+  const parts = [];
+  for (const { 0: match, index } of text.matchAll(pattern)) {
+    parts.push({ plain: text.slice(cursor, index), marked: read(match) });
+    cursor = index + match.length;
+  }
+  if (!parts.length) return text;
+  parts.push({ plain: text.slice(cursor), marked: undefined });
+  return parts;
+}
+
+const numberedEffect = /[①②③④⑤⑥⑦⑧⑨⑩]：.+?(?=([①②③④⑤⑥⑦⑧⑨⑩]：|$))/gs;
+const bulletEffect = /●.+?(?=(●|$))/gs;
+function parseDescription(desc: string) {
+  return splitEffects(
+    desc.replace(/\d+/g, (match) => " " + match + " "),
+    numberedEffect,
+    (effect) => ({
+      marker: effect[0],
+      body: splitEffects(effect.slice(2), bulletEffect, (bullet) =>
+        bullet.slice(1),
+      ),
+    }),
+  );
+}
+
+const descriptions = new Map<string, ReturnType<typeof parseDescription>>();
+function readDescription(desc: string) {
+  const cached = descriptions.get(desc);
+  if (cached !== undefined) {
+    descriptions.delete(desc);
+    descriptions.set(desc, cached);
+    return cached;
+  }
+  const parsed = parseDescription(desc);
+  if (descriptions.size >= 256)
+    descriptions.delete(descriptions.keys().next().value!);
+  descriptions.set(desc, parsed);
+  return parsed;
+}
+
 export const Desc = memo(function Desc({ desc = "" }: { desc?: string }) {
-  if (!desc) return <></>;
+  if (!desc) return null;
   return (
     <div className={styles.desc}>
       <RegexWrapper
-        text={addSpaces(desc)}
-        re={/(①|②|③|④|⑤|⑥|⑦|⑧|⑨|⑩)：.+?(?=((①|②|③|④|⑤|⑥|⑦|⑧|⑨|⑩)：|$))/gs}
-        Wrapper={MaroListItem}
+        parts={readDescription(desc)}
+        wrap={({ marker, body }) => (
+          <div className={styles["maro-item"]}>
+            <span>{marker}</span>
+            <span>
+              <RegexWrapper
+                parts={body}
+                wrap={(bullet) => (
+                  <div className={styles["maro-item"]}>
+                    <span>●</span>
+                    <span>{bullet}</span>
+                  </div>
+                )}
+              />
+            </span>
+          </div>
+        )}
       />
     </div>
   );
 });
 
-/** 使用re去提取文本，并且将提取到的文本用Wrapper进行环绕 */
-const RegexWrapper: React.FC<{
-  text: string;
-  re: RegExp;
-  Wrapper: React.FunctionComponent<any>;
-}> = ({ text, re, Wrapper }) => {
-  const matches = text.match(re);
-  if (!matches) return <span>{text}</span>;
-  const sepRe = new RegExp(
-    matches?.reduce((acc, cur) => `${acc}|${cur}`) ?? "",
-  );
-  const parts = text.split(sepRe);
-  return (
-    <>
-      {parts.map((part, index) => (
-        <Fragment key={`${part}-${index}`}>
-          <div>{part}</div>
-          {index !== parts.length - 1 && <Wrapper>{matches?.[index]}</Wrapper>}
-        </Fragment>
-      ))}
-    </>
-  );
-};
-
-const MaroListItem: React.FC<{ children: string }> = ({ children }) => {
-  return (
-    <div className={styles["maro-item"]}>
-      <span>{children[0]}</span>
-      <span>
-        <RegexWrapper
-          text={children.slice(2)}
-          re={/●.+?(?=(●|$))/gs}
-          Wrapper={CircleListItem}
-        />
-      </span>
-    </div>
-  );
-};
-
-const CircleListItem: React.FC<{ children: string }> = ({ children }) => {
-  return children ? (
-    <div className={styles["maro-item"]}>
-      <span>{children[0]}</span>
-      <span>{children.slice(1)}</span>
-    </div>
-  ) : (
-    <></>
-  );
-};
-
-function addSpaces(str: string): string {
-  const regex = /\d+/g;
-  return str.replace(regex, (match) => ` ${match} `);
+function RegexWrapper<T>({
+  parts,
+  wrap,
+}: {
+  parts: Parts<T>;
+  wrap: (part: T) => ReactNode;
+}) {
+  if (typeof parts === "string") return <span>{parts}</span>;
+  return parts.map(({ plain, marked }, index) => (
+    <Fragment key={index}>
+      <div>{plain}</div>
+      {marked !== undefined && wrap(marked)}
+    </Fragment>
+  ));
 }

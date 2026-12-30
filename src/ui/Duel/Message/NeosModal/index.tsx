@@ -12,7 +12,8 @@ import i18next from "@/ui/I18N/resources";
 import { LobbyDialog } from "@/ui/Shared/LobbyDialog";
 
 import { cancelOnRightClick, isSecondaryClick } from "../../cancelOnRightClick";
-import { isTouchDuel } from "../../useDecisionPriority";
+import { useDuelOverlayFlag } from "../../duelOverlayFlags";
+import { isTouchDuel, useTouchDuelLayout } from "../../useDecisionPriority";
 import { usePanelBounds } from "../../usePanelBounds";
 import styles from "./index.module.scss";
 
@@ -57,12 +58,29 @@ export const NeosModal: React.FC<
   React.ComponentProps<typeof LobbyDialog> & {
     dock?: boolean;
     movable?: boolean;
+    cardPrompt?: "choice" | "confirm";
     onRightClickCancel?: () => void;
   }
-> = ({ dock = false, movable = false, onRightClickCancel, ...props }) => {
+> = ({
+  dock = false,
+  movable = false,
+  cardPrompt,
+  onRightClickCancel,
+  ...props
+}) => {
   const [mini, setMini] = useState(false);
   const [offset, setOffset] = useState(origin);
   const [surface, setSurface] = useState<HTMLDivElement | null>(null);
+  const touch = useTouchDuelLayout() !== null;
+  useDuelOverlayFlag("data-duel-dock-open", touch && dock && !!props.open);
+  useDuelOverlayFlag(
+    cardPrompt === "choice"
+      ? "data-duel-choice-mask"
+      : cardPrompt === "confirm"
+      ? "data-duel-confirm-mask"
+      : undefined,
+    !!props.open && (props.mask ?? !mini),
+  );
   usePanelBounds(dock && props.open ? surface : null, "--duel-prompt-height");
   const drag = useRef<{
     pointerId: number;
@@ -96,13 +114,14 @@ export const NeosModal: React.FC<
   }, [props.open, resetPosition]);
 
   useEffect(() => {
+    if (!movable || !props.open) return;
     window.addEventListener("resize", resetPosition);
     window.visualViewport?.addEventListener("resize", resetPosition);
     return () => {
       window.removeEventListener("resize", resetPosition);
       window.visualViewport?.removeEventListener("resize", resetPosition);
     };
-  }, [resetPosition]);
+  }, [movable, props.open, resetPosition]);
 
   // rc-dialog always sets aria-modal. A touch dock leaves the rest of the
   // duel available, including when rotating into or out of a tablet layout.
@@ -110,19 +129,11 @@ export const NeosModal: React.FC<
     if (!dock || !surface || !props.open) return;
     const dialog = surface.closest('[role="dialog"]');
     if (!dialog) return;
-    const root = document.documentElement;
-    const sync = () =>
-      dialog.setAttribute("aria-modal", String(!isTouchDuel()));
-    const observer = new MutationObserver(sync);
-    observer.observe(root, {
-      attributeFilter: ["data-duel-portrait", "data-duel-landscape"],
-    });
-    sync();
+    dialog.setAttribute("aria-modal", String(!touch));
     return () => {
-      observer.disconnect();
       dialog.setAttribute("aria-modal", "true");
     };
-  }, [dock, surface, props.open]);
+  }, [dock, surface, props.open, touch]);
 
   const cancel =
     props.open && !props.cancelButtonProps?.disabled
@@ -154,6 +165,8 @@ export const NeosModal: React.FC<
   return (
     <LobbyDialog
       centered
+      transitionName=""
+      maskTransitionName=""
       // 选卡时打开的详情抽屉不应挡住后续点选。
       zIndex={movable ? 1100 : undefined}
       maskClosable={!movable}

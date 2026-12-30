@@ -7,6 +7,7 @@ import type {
   CardSelectionOption,
   CardSelectionRequest,
 } from "./cardSelectionTypes";
+import type { CardType } from "./cardStore";
 import { duelSelection, openCardSelection } from "./duelSelection";
 import { bindFieldCards, resolveFieldCard } from "./fieldCards";
 
@@ -27,6 +28,7 @@ export function displayFieldSelection(
     resolveFieldCard(container, option.location, true);
   const cards = options.selectables.map(resolve);
   const mandatory = options.mustSelects.map(resolve);
+  const requiredCards = new Set(mandatory);
   if (![...cards, ...mandatory].some(Boolean)) return;
 
   const indicesByCard = new Map<string, number[]>();
@@ -89,26 +91,40 @@ export function displayFieldSelection(
     () => duelSelection.reset(),
   );
   function refreshCards() {
+    const picked = new Set(duelSelection.state.selected);
     for (const indices of indicesByCard.values()) {
       const card = cards[indices[0]]!;
-      card.selectInfo = {
-        selected: indices.some(
-          (i) =>
-            options.selectables[i].selected ||
-            duelSelection.state.selected.includes(i),
-        ),
-        selectable: indices.some(
-          (i) => !options.selectables[i].selected && duelSelection.canChoose(i),
-        ),
-        response:
-          indices.length === 1
-            ? options.selectables[indices[0]].response
-            : undefined,
-      };
+      if (requiredCards.has(card)) continue;
+      const selected = indices.some(
+        (i) => options.selectables[i].selected || picked.has(i),
+      );
+      const selectable = indices.some(
+        (i) => !options.selectables[i].selected && duelSelection.canChoose(i),
+      );
+      const response =
+        indices.length === 1
+          ? options.selectables[indices[0]].response
+          : undefined;
+      updateSelectInfo(card, selected, selectable, response);
     }
-    for (const card of mandatory)
-      if (card) card.selectInfo = { selected: true, selectable: false };
+    for (const card of mandatory) if (card) updateSelectInfo(card, true, false);
   }
   refreshCards();
   return waiting;
+}
+
+function updateSelectInfo(
+  card: CardType,
+  selected: boolean,
+  selectable: boolean,
+  response?: number,
+) {
+  const previous = card.selectInfo;
+  if (
+    previous.selected !== selected ||
+    previous.selectable !== selectable ||
+    previous.response !== response
+  ) {
+    card.selectInfo = { selected, selectable, response };
+  }
 }

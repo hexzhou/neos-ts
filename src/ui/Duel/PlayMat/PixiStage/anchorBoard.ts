@@ -5,7 +5,13 @@ import {
 } from "valtio";
 
 import { ygopro } from "@/api";
-import { cardStore, matStore, placeStore, replayStore } from "@/stores";
+import {
+  cardStore,
+  type CardType,
+  matStore,
+  placeStore,
+  replayStore,
+} from "@/stores";
 
 import { createReplayFrameSource } from "./replayFrameSource";
 
@@ -24,6 +30,7 @@ export interface AnchorZones {
 
 export interface AnchorBoard {
   cards: Snapshot<typeof cardStore>["inner"];
+  cardProxies: ReadonlyMap<string, CardType>;
   view: BoardView;
   chainCards: BoardMat["chainCards"];
   deckReserved: boolean;
@@ -38,9 +45,20 @@ export function isRestoringReplayBoard() {
 
 export function createAnchorBoard() {
   let last: AnchorBoard | undefined;
+  let indexedArray: CardType[] | undefined;
+  let indexDirty = true;
+  let cardProxies: ReadonlyMap<string, CardType>;
 
   function readBoard(): AnchorBoard {
     const cards = snapshot(cardStore).inner;
+    const live = cardStore.inner;
+    if (indexDirty || indexedArray !== live) {
+      const index = new Map<string, CardType>();
+      for (const card of live) if (card) index.set(card.uuid, card);
+      cardProxies = index;
+      indexedArray = live;
+      indexDirty = false;
+    }
     const { selfType, observerSide, deckReserved, attackDeclaration } =
       matStore;
     const chainCards = snapshot(matStore.chainCards);
@@ -68,6 +86,7 @@ export function createAnchorBoard() {
     if (
       !last ||
       last.cards !== cards ||
+      last.cardProxies !== cardProxies ||
       last.view !== view ||
       last.chainCards !== chainCards ||
       last.deckReserved !== deckReserved ||
@@ -77,6 +96,7 @@ export function createAnchorBoard() {
     ) {
       last = {
         cards,
+        cardProxies,
         view,
         chainCards,
         deckReserved,
@@ -92,7 +112,13 @@ export function createAnchorBoard() {
     read: readBoard,
     isRestoring: isRestoringReplayBoard,
     watch(notify) {
-      const offCards = subscribe(cardStore, notify);
+      const offCards = subscribe(cardStore, (ops) => {
+        indexDirty ||= ops.some(
+          ([, [field, , key]]) =>
+            field === "inner" && (key === undefined || key === "uuid"),
+        );
+        notify();
+      });
       const offPlaces = subscribe(placeStore, (ops) => {
         if (
           ops.some(

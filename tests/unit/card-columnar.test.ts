@@ -679,6 +679,20 @@ test("CardColumnarBlob 在复杂边界卡库上与原 CardSources 保持 100% �
     constructCardMeta(1001, secondRead.data, secondRead.text).data.lscale,
     8,
   );
+
+  const readonly = coreView.fetchCardReadonly(1001);
+  assert.equal(coreView.fetchCardReadonly(1001), readonly);
+  assert.deepEqual(readonly, coreView.fetchCard(1001));
+  for (const record of [readonly, readonly.data, readonly.text]) {
+    assert.equal(Object.isFrozen(record), true);
+  }
+  const mutable = coreView.fetchCard(1001);
+  mutable.data.atk = 0;
+  mutable.text.name = "对局改名";
+  assert.equal(readonly.data.atk, 1500);
+  assert.equal(readonly.text.name, "Blue-Eyes Hero");
+  assert.equal(coreView.fetchCardReadonly(89631139).data.atk, 3000);
+  assert.equal(coreView.fetchCardReadonly(89631139, true).data.atk, 123);
 });
 
 test("极简 schema（缺失可选列）与空超先行库正确编译且指纹检测单字节篡改", async () => {

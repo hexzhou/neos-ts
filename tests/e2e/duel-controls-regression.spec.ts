@@ -673,6 +673,15 @@ test("duel drawers and toolbars release closed popups while chat keeps its messa
   await expect(menus).toBeVisible();
   await page.getByTestId("duel-chain-setting-available").click();
   await expect(menus).toHaveCount(0);
+  await chainSetting.focus();
+  await chainSetting.press("ArrowDown");
+  const firstSetting = page.getByTestId("duel-chain-setting-all");
+  await expect(firstSetting).toBeFocused();
+  await firstSetting.press("ArrowDown");
+  await expect(page.getByTestId("duel-chain-setting-ignore")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menus).toHaveCount(0);
+  await expect(chainSetting).toBeFocused();
 
   await page.evaluate(async () => {
     const { chatStore } = await import("/src/stores/index.ts");
@@ -703,6 +712,50 @@ test("duel drawers and toolbars release closed popups while chat keeps its messa
     await expect(chat).toHaveValue("draft");
     await expect(chatDrawer.getByText("closed message " + i)).toBeVisible();
   }
+});
+
+test("long action history keeps a bounded native viewport and opens at the last message", async ({
+  page,
+}) => {
+  await setup(page);
+  await navigate(page, "/duel");
+  await page.evaluate(async () => {
+    const { historyStore, HistoryOp } = await import("/src/stores/index.ts");
+    const { displayActionHistory } = await import(
+      "/src/ui/Duel/Message/ActionHistory/index.tsx"
+    );
+    historyStore.historys = Array.from({ length: 850 }, (_, index) => ({
+      card: 0,
+      opponent: false,
+      operation: HistoryOp.HINT,
+      text: "history entry " + index,
+    }));
+    displayActionHistory();
+  });
+  const drawer = page.getByTestId("duel-history-drawer");
+  const viewport = drawer.locator('[data-overlayscrollbars-viewport="native"]');
+  await expect(
+    viewport.getByText("history entry 849", { exact: true }),
+  ).toBeInViewport();
+  expect(await viewport.locator("*").count()).toBeLessThan(150);
+  await page.evaluate(async () => {
+    const { historyStore, HistoryOp } = await import("/src/stores/index.ts");
+    historyStore.historys.push({
+      card: 0,
+      opponent: false,
+      operation: HistoryOp.HINT,
+      text: "appended history entry",
+    });
+  });
+  await expect(
+    viewport.getByText("appended history entry", { exact: true }),
+  ).toBeInViewport();
+  await viewport.evaluate((element) => {
+    element.scrollTop = 0;
+  });
+  await expect(
+    viewport.getByText("history entry 0", { exact: true }),
+  ).toBeInViewport();
 });
 
 test("MDPRO3 phase picker respects server flags and sends each phase response only once", async ({

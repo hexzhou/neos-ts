@@ -1,5 +1,5 @@
 // Only details opened from this confirmation may receive taps above its mask.
-body:has(.inspecting) :global(.duel-inspection-detail.duel-translucent-drawer) {
+:global(:where(#neos-portal-root)[data-duel-confirm-inspecting] .duel-inspection-detail.duel-translucent-drawer) {
   z-index: 1101;
 }
 

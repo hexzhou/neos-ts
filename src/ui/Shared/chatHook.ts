@@ -11,7 +11,7 @@ import { chatStore, isMe, roomStore } from "@/stores";
 import { connectionStore } from "@/stores/connectionStore";
 import i18next from "@/ui/I18N/resources";
 
-interface ChatItem {
+export interface ChatItem {
   name: string;
   time: string;
   content: string;
@@ -33,48 +33,15 @@ export const useChat = (isDuel: boolean = false) => {
 
   /** 发信息 */
   const onSend = () => {
-    if (isDuel && connectionStore.phase === "resuming") return;
-    if (input !== undefined && sendChat(getUIContainer().conn, input))
-      setInput("");
+    if (input !== undefined && sendChatLine(input, isDuel)) setInput("");
   };
 
   useEffect(() => {
-    // 获取消息发送者的名字
-    const getSenderName = (sender: number) => {
-      if (sender < roomStore.players.length) {
-        if (isDuel && roomStore.tagSeats && sender < 4) {
-          // Chat uses post-choice wire seats, including the inactive partner.
-          return roomStore.getTagChatPlayer(sender)?.name;
-        }
-        if (isDuel) {
-          // 决斗内和决斗外场景sender是不一样的
-          if (isMe(sender)) {
-            return roomStore.getMePlayer()?.name;
-          } else {
-            return roomStore.getOpPlayer()?.name;
-          }
-        } else {
-          return roomStore.players[sender]?.name;
-        }
-      } else if (sender <= 8 || (sender >= 11 && sender <= 19)) {
-        return i18next.t("Chat:System");
-      }
-      return undefined;
-    };
-
     // Each dispatched chat can arrive in the same render batch as the next.
     const receive = () => {
-      if (chatStore.sender >= 0 && chatStore.message.length !== 0) {
-        const { sender, message } = chatStore;
-        const name = getSenderName(sender) ?? "?";
-        setChatList((prev) => [
-          ...prev,
-          {
-            name: name,
-            time: formatTimeToHHMMSS(),
-            content: message,
-          },
-        ]);
+      const line = readChatLine(isDuel);
+      if (line) {
+        setChatList((prev) => [...prev, line]);
         scrollToBottom();
       }
     };
@@ -90,6 +57,43 @@ export const useChat = (isDuel: boolean = false) => {
     onSend,
   };
 };
+
+export function sendChatLine(value: string, isDuel: boolean) {
+  if (isDuel && connectionStore.phase === "resuming") return false;
+  return sendChat(getUIContainer().conn, value);
+}
+
+export function readChatLine(isDuel: boolean): ChatItem | undefined {
+  const { sender, message } = chatStore;
+  if (sender < 0 || !message) return undefined;
+  return {
+    name: getSenderName(sender, isDuel) ?? "?",
+    time: formatTimeToHHMMSS(),
+    content: message,
+  };
+}
+
+function getSenderName(sender: number, isDuel: boolean) {
+  if (sender < roomStore.players.length) {
+    if (isDuel && roomStore.tagSeats && sender < 4) {
+      // Chat uses post-choice wire seats, including the inactive partner.
+      return roomStore.getTagChatPlayer(sender)?.name;
+    }
+    if (isDuel) {
+      // 决斗内和决斗外场景sender是不一样的
+      if (isMe(sender)) {
+        return roomStore.getMePlayer()?.name;
+      } else {
+        return roomStore.getOpPlayer()?.name;
+      }
+    } else {
+      return roomStore.players[sender]?.name;
+    }
+  } else if (sender <= 8 || (sender >= 11 && sender <= 19)) {
+    return i18next.t("Chat:System");
+  }
+  return undefined;
+}
 
 function formatTimeToHHMMSS() {
   const now = new Date();

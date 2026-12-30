@@ -1,5 +1,7 @@
 import React, {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -7,7 +9,7 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
-import { useSnapshot } from "valtio";
+import { useSnapshot as useValtioSnapshot } from "valtio";
 
 import { ygopro } from "@/api";
 import { isExtraDeckCard } from "@/common";
@@ -21,17 +23,16 @@ import {
   isMe,
   matStore,
   placeStore,
+  replayStore,
 } from "@/stores";
 import { appearanceStore, sleeveUrl } from "@/stores/appearanceStore";
 import { fieldInteraction } from "@/stores/fieldCards";
 import { fieldInspection } from "@/stores/fieldInspection";
-import { Dropdown, type MenuProps } from "@/ui/controls";
 import { isSecondaryClick } from "@/ui/Duel/cancelOnRightClick";
 import { showCardModal as displayCardModal } from "@/ui/Duel/Message/CardModal";
 import i18next from "@/ui/I18N/resources";
 
 import { displayCardListModal } from "../../Message";
-import { interactTypeToIcon, interactTypeToString } from "../../utils";
 import { FieldCardInfo } from "../Card/FieldCardInfo";
 import { hasLinkArrows, LinkArrows } from "../Card/FieldSigns";
 import { CardChainMarkers } from "../ChainCards";
@@ -66,6 +67,11 @@ import {
   type DestructionVisualState,
   type PixiDuelAnimator,
 } from "./animator";
+import {
+  CardActionMenuOverlay,
+  type CardActionMenuStore,
+  createCardActionMenu,
+} from "./CardActionMenuOverlay";
 import styles from "./index.module.scss";
 import {
   computeBoardZoneGeometries,
@@ -74,14 +80,9 @@ import {
   selectAnchorCardBuckets,
   type ViewportProjectionParams,
 } from "./projection";
+import { useAnchorCardSnapshot as useSnapshot } from "./useAnchorCardSnapshot";
 
 const { DECK, EXTRA, GRAVE, HAND, MZONE, REMOVED, SZONE } = ygopro.CardZone;
-
-type DropdownItem = NonNullable<MenuProps["items"]>[number] & {
-  onClick: () => void;
-  "data-testid"?: string;
-  "data-action-type"?: string;
-};
 
 export interface HitAnchorLayerProps {
   animator: PixiDuelAnimator;
@@ -99,6 +100,7 @@ export interface HitAnchorLayerProps {
 export const HitAnchorLayer: React.FC<HitAnchorLayerProps> = React.memo(
   ({ animator, viewport, placeImmediately }) => {
     const [anchorBoard] = useState(createAnchorBoard);
+    const [actionMenu] = useState(() => createCardActionMenu(animator));
     const board = useSyncExternalStore(
       anchorBoard.subscribe,
       anchorBoard.getSnapshot,
@@ -117,11 +119,14 @@ export const HitAnchorLayer: React.FC<HitAnchorLayerProps> = React.memo(
             animator={animator}
             placeImmediately={placeImmediately}
             cards={cards}
+            cardProxies={board.cardProxies}
             view={board.view}
             chainCards={board.chainCards}
             deckReserved={board.deckReserved}
             replayRevision={board.replayRevision}
+            actionMenu={actionMenu}
           />
+          <CardActionMenuOverlay store={actionMenu} />
           <SemanticRelationMarkers viewport={viewport} />
           <SemanticAttackMarker
             cards={cards}
@@ -136,65 +141,42 @@ export const HitAnchorLayer: React.FC<HitAnchorLayerProps> = React.memo(
 
 type ChainCards = AnchorBoard["chainCards"];
 const EMPTY_CHAINS: ChainCards = [];
-
-interface CardActionMenu {
-  uuid: string;
-  location: string;
-  surface: HTMLDivElement;
-  keyboard: boolean;
-  menu: MenuProps;
-}
-
-function cardLocationKey(location: CardType["location"]) {
-  const { controller, zone, sequence, position, is_overlay } = location;
-  return `${controller}:${zone}:${sequence}:${position}:${Boolean(is_overlay)}`;
-}
-
-function actionChoices(card: CardType) {
-  const { zone, controller, is_overlay } = card.location;
-  if (is_overlay) return [];
-  const targets =
-    zone === MZONE || zone === SZONE || zone === HAND
-      ? [card]
-      : zone === EXTRA || zone === GRAVE || zone === REMOVED
-      ? cardStore.at(zone, controller)
-      : [];
-  return targets.length
-    ? getUIContainer().context.matStore.activeActions.options(targets)
-    : [];
-}
-
-// 菜单定位、外部点击识别与键盘焦点恢复都使用原有热区元素。
-const ActionMenuAnchor = React.forwardRef<
-  HTMLDivElement,
-  { surface: HTMLDivElement }
->(function ActionMenuAnchor({ surface }, ref) {
-  React.useImperativeHandle(ref, () => surface, [surface]);
-  return null;
-});
+const AnchorChains = createContext<ChainCards>(EMPTY_CHAINS);
 
 const CardAnchorList: React.FC<
   Omit<HitAnchorLayerProps, "viewport"> & {
     cards: readonly CardType[];
+    cardProxies: AnchorBoard["cardProxies"];
     view: BoardView;
     chainCards: ChainCards;
     deckReserved: boolean;
     replayRevision: number;
+    actionMenu: CardActionMenuStore;
   }
 > = React.memo(
   ({
     animator,
     placeImmediately,
     cards,
+    cardProxies,
     view,
     chainCards,
     deckReserved,
     replayRevision,
+    actionMenu,
   }) => {
     const activeCards = useFieldActiveCards();
     const relations = useFieldRelationList();
-    const fieldClick = useSnapshot(fieldInteraction).click;
-    const appearance = useSnapshot(appearanceStore);
+    const relatedUuids = useMemo(() => {
+      const uuids = new Set<string>();
+      for (const { source, target } of relations) {
+        uuids.add(source.uuid);
+        uuids.add(target.uuid);
+      }
+      return uuids;
+    }, [relations]);
+    const fieldClick = useValtioSnapshot(fieldInteraction).click;
+    const appearance = useValtioSnapshot(appearanceStore);
     const meMain = sleeveUrl(appearance.meMain);
     const meExtra = sleeveUrl(appearance.meExtra);
     const opMain = sleeveUrl(appearance.opMain);
@@ -215,45 +197,6 @@ const CardAnchorList: React.FC<
       }
       return result;
     }, [cards, meMain, meExtra, opMain, opExtra, view]);
-
-    const [actionMenu, setActionMenu] = useState<CardActionMenu | null>(null);
-    const closeActionMenu = useCallback((uuid: string) => {
-      setActionMenu((current) => (current?.uuid === uuid ? null : current));
-    }, []);
-    const openActionMenu = useCallback(
-      (uuid: string, surface: HTMLDivElement, keyboard: boolean): boolean => {
-        if (fieldInteraction.click || isRestoringReplayBoard()) return false;
-        const card = cardStore.byUuid(uuid);
-        if (!card) return false;
-        const choices = actionChoices(card);
-        if (!choices.length) return false;
-        const items: DropdownItem[] = choices.map((choice, key) => ({
-          key,
-          "data-testid": `duel-action-${InteractType[
-            choice.interactType
-          ].toLowerCase()}`,
-          "data-action-type": InteractType[choice.interactType],
-          "data-action-card-count": choice.cards.length,
-          "data-action-response": choice.response,
-          "data-action-response-source": choice.responseSource,
-          label: interactTypeToString(choice.interactType),
-          icon: interactTypeToIcon(choice.interactType),
-          onClick: () => {
-            closeActionMenu(uuid);
-            void choice.choose();
-          },
-        }));
-        setActionMenu({
-          uuid,
-          surface,
-          keyboard,
-          location: cardLocationKey(card.location),
-          menu: { items },
-        });
-        return true;
-      },
-      [closeActionMenu],
-    );
 
     // 订阅正在动画的卡片集合变化，确保墓地/卡组深层卡在聚焦/确认/洗切期间自动提权为可见锚点。
     const [animVersion, setAnimVersion] = useState(0);
@@ -306,8 +249,15 @@ const CardAnchorList: React.FC<
     }, [cards]);
 
     // 只在发布后的布局提交同步落位，重建中间帧不写入锚点。
+    const previousView = useRef(view);
     useLayoutEffect(() => {
       if (isRestoringReplayBoard()) return;
+      const viewChanged = previousView.current !== view;
+      previousView.current = view;
+      if (viewChanged && replayStore.renderPending) {
+        animator.snapAllToResting();
+        return;
+      }
       animator.syncCardStore(cardStore.inner, {
         placeImmediately,
         deckReserved,
@@ -346,16 +296,21 @@ const CardAnchorList: React.FC<
           }
         }
       }
-      for (let i = 0; i < relations.length; i++) {
-        if (isFieldOrHand(relations[i].source.uuid)) {
-          set.add(relations[i].source.uuid);
-        }
-        if (isFieldOrHand(relations[i].target.uuid)) {
-          set.add(relations[i].target.uuid);
-        }
+      for (const uuid of relatedUuids) {
+        if (isFieldOrHand(uuid)) set.add(uuid);
       }
       return set;
-    }, [cardsByUuid, chainCards, relations]);
+    }, [cardsByUuid, chainCards, relatedUuids]);
+
+    const chainUuids = useMemo(() => {
+      const uuids = new Set<string>();
+      for (const chain of chainCards) {
+        if (chain.cardUuid) uuids.add(chain.cardUuid);
+        if (chain.targets)
+          for (const target of chain.targets) uuids.add(target);
+      }
+      return uuids;
+    }, [chainCards]);
 
     const { interactive, passive } = useMemo(() => {
       void animVersion;
@@ -374,34 +329,13 @@ const CardAnchorList: React.FC<
       badgedUuids,
     ]);
 
-    useLayoutEffect(() => {
-      if (!actionMenu) return;
-      const { uuid, surface, location } = actionMenu;
-      const card = cardsByUuid.get(uuid);
-      const liveCard = cardStore.byUuid(uuid);
-      if (
-        fieldClick ||
-        !card ||
-        !liveCard ||
-        !surface.isConnected ||
-        cardLocationKey(card.location) !== location ||
-        !actionChoices(liveCard).length
-      ) {
-        closeActionMenu(uuid);
-      }
-    }, [actionMenu, cardsByUuid, closeActionMenu, fieldClick, interactive]);
-
-    useLayoutEffect(() => {
-      if (!actionMenu) return;
-      animator.setMenuOpenCard(actionMenu.uuid);
-      return () => animator.clearMenuOpenCard(actionMenu.uuid);
-    }, [actionMenu, animator]);
-
     return (
       <>
         <div className={styles.cardOrigin}>
           {interactive.map((card) => {
             const { uuid } = card;
+            const liveCard = cardProxies.get(uuid);
+            if (!liveCard) return null;
             const { zone, controller, sequence } = card.location;
             const inPile =
               zone === DECK ||
@@ -411,61 +345,37 @@ const CardAnchorList: React.FC<
             const pileKey = inPile ? `${controller}-${zone}` : undefined;
             const zoneStackSize = pileKey ? stackSizes.get(pileKey) ?? 0 : 0;
             return (
-              <InteractiveCardAnchor
+              <AnchorChains.Provider
                 key={uuid}
-                card={card}
-                animator={animator}
-                view={view}
-                backSrc={sleeveByUuid.get(uuid)!}
-                fieldClick={fieldClick}
-                menuOpen={actionMenu?.uuid === uuid}
-                openActionMenu={openActionMenu}
-                closeActionMenu={closeActionMenu}
-                hasPileActions={
-                  pileKey !== undefined && actionablePiles.has(pileKey)
-                }
-                relationActive={activeCards.has(uuid)}
-                stackSize={zoneStackSize}
-                extraStackIndex={extraStackIndices.get(uuid)}
-                badged={badgedUuids.has(uuid)}
-                materialCount={
-                  materials.get(materialHostKey(card.location)) ?? 0
-                }
-                chainCards={
-                  chainCards.some(
-                    (chain) =>
-                      chain.cardUuid === uuid || chain.targets?.includes(uuid),
-                  )
-                    ? chainCards
-                    : EMPTY_CHAINS
-                }
-                coveredByStack={
-                  (zone === GRAVE || zone === REMOVED) &&
-                  (outsideStackTops.get(pileKey!) ?? -1) > sequence
-                }
-              />
+                value={chainUuids.has(uuid) ? chainCards : EMPTY_CHAINS}
+              >
+                <InteractiveCardAnchor
+                  card={liveCard}
+                  animator={animator}
+                  view={view}
+                  backSrc={sleeveByUuid.get(uuid)!}
+                  fieldClick={fieldClick}
+                  actionMenu={actionMenu}
+                  hasPileActions={
+                    pileKey !== undefined && actionablePiles.has(pileKey)
+                  }
+                  relationActive={activeCards.has(uuid)}
+                  tracksHoverRelations={relatedUuids.has(uuid)}
+                  stackSize={zoneStackSize}
+                  extraStackIndex={extraStackIndices.get(uuid)}
+                  badged={badgedUuids.has(uuid)}
+                  materialCount={
+                    materials.get(materialHostKey(card.location)) ?? 0
+                  }
+                  coveredByStack={
+                    (zone === GRAVE || zone === REMOVED) &&
+                    (outsideStackTops.get(pileKey!) ?? -1) > sequence
+                  }
+                />
+              </AnchorChains.Provider>
             );
           })}
         </div>
-        {actionMenu && (
-          <Dropdown
-            key={actionMenu.uuid}
-            open
-            autoFocus={actionMenu.keyboard}
-            onOpenChange={(open) => {
-              if (!open) closeActionMenu(actionMenu.uuid);
-            }}
-            minOverlayWidthMatchTrigger={false}
-            menu={actionMenu.menu}
-            placement="top"
-            overlayClassName={styles.dropdown}
-            arrow
-            trigger={[]}
-            hideAction={["click"]}
-          >
-            <ActionMenuAnchor surface={actionMenu.surface} />
-          </Dropdown>
-        )}
         {passive.map((card) => {
           const { uuid } = card;
           return (
@@ -496,7 +406,7 @@ const ZoneAnchorGrid: React.FC<{
   view: BoardView;
   zones: AnchorZones;
 }> = React.memo(({ viewport, cards, view, zones }) => {
-  const { hovered, pinned } = useSnapshot(fieldInspection);
+  const { hovered, pinned } = useValtioSnapshot(fieldInspection);
   const meController = isMe(0, view) ? 0 : 1;
   const inspected = hovered ?? pinned;
   const linkedZones = useMemo(() => {
@@ -658,20 +568,14 @@ const InteractiveCardAnchor: React.FC<{
   view: BoardView;
   backSrc: string;
   fieldClick: typeof fieldInteraction.click;
-  menuOpen: boolean;
-  openActionMenu: (
-    uuid: string,
-    surface: HTMLDivElement,
-    keyboard: boolean,
-  ) => boolean;
-  closeActionMenu: (uuid: string) => void;
+  actionMenu: CardActionMenuStore;
   hasPileActions: boolean;
   relationActive: boolean;
+  tracksHoverRelations: boolean;
   stackSize: number;
   extraStackIndex?: number;
   badged: boolean;
   materialCount: number;
-  chainCards: ChainCards;
   coveredByStack: boolean;
 }> = React.memo(
   ({
@@ -680,19 +584,18 @@ const InteractiveCardAnchor: React.FC<{
     view,
     backSrc,
     fieldClick,
-    menuOpen,
-    openActionMenu,
-    closeActionMenu,
+    actionMenu,
     hasPileActions,
     relationActive,
+    tracksHoverRelations,
     stackSize,
     extraStackIndex,
     badged,
     materialCount,
-    chainCards,
     coveredByStack,
   }) => {
-    const snap = card;
+    const snap = useSnapshot(card);
+    const uuid = card.uuid;
     const selecting = Boolean(fieldClick);
     const rootRef = useRef<HTMLDivElement | null>(null);
     const surfaceRef = useRef<HTMLDivElement | null>(null);
@@ -709,25 +612,17 @@ const InteractiveCardAnchor: React.FC<{
       return animator.subscribeCardFlags(card.uuid, setFlags);
     }, [animator, card.uuid]);
 
-    const toggleActionMenu = (surface: HTMLDivElement, keyboard = false) => {
-      if (menuOpen) {
-        closeActionMenu(card.uuid);
-        return true;
-      }
-      return openActionMenu(card.uuid, surface, keyboard);
-    };
-
     const onClick = () => {
       if (fieldClick !== fieldInteraction.click || isRestoringReplayBoard())
         return;
-      const card = cardStore.byUuid(snap.uuid);
+      const card = cardStore.byUuid(uuid);
       if (!card) return;
       fieldInspection.pinned = card.uuid;
       const { zone, controller } = card.location;
       const inspectZone = () =>
         displayCardListModal({ isZone: true, zone, controller });
       if (fieldClick) {
-        closeActionMenu(card.uuid);
+        actionMenu.closeCard(card.uuid);
         // The player's Extra Deck remains inspectable beside the desktop picker.
         if (
           zone === EXTRA &&
@@ -807,15 +702,31 @@ const InteractiveCardAnchor: React.FC<{
       !isActionable &&
       !badged;
     const detailsVisible = !isCoveredIdleBuffer;
-    const fieldInfoVisible = detailsVisible && faceupField(card);
-    const linkArrowsVisible = detailsVisible && hasLinkArrows(card);
-    const chainRelated = detailsVisible && chainCards.length > 0;
+    const fieldInfoVisible = detailsVisible && faceupField(snap);
+    const linkArrowsVisible = detailsVisible && hasLinkArrows(snap as CardType);
+    const canPreviewRelations =
+      location.zone !== HAND && (tracksHoverRelations || linkArrowsVisible);
+    const ownHand = location.zone === HAND && isMe(location.controller, view);
+    const setChainAnchor = useCallback(
+      (node: HTMLDivElement | null) => {
+        chainRef.current = node;
+        animator.setDomAnchorChainMarkers(card.uuid, node);
+      },
+      [animator, card.uuid],
+    );
 
     useLayoutEffect(() => {
-      const chain = chainRef.current;
+      if (!canPreviewRelations) return;
+      return () => {
+        if (fieldInspection.hovered === card.uuid)
+          fieldInspection.hovered = null;
+      };
+    }, [canPreviewRelations, card.uuid]);
+
+    useLayoutEffect(() => {
       animator.registerDomAnchor(card.uuid, rootRef.current, false, {
         hitSurface: surfaceRef.current,
-        chainMarkers: chain?.firstElementChild ? chain : null,
+        chainMarkers: chainRef.current,
         fieldInfo: infoRef.current,
         linkArrows: arrowsRef.current,
       });
@@ -823,28 +734,19 @@ const InteractiveCardAnchor: React.FC<{
     }, [
       animator,
       card.uuid,
-      card.code,
-      location.zone,
-      location.position,
-      location.is_overlay,
       detailsVisible,
-      chainCards,
-      coveredByStack,
-      flags.focusing,
       fieldInfoVisible,
       linkArrowsVisible,
     ]);
 
     useLayoutEffect(() => {
-      if (menuOpen && (flags.hiddenByDestruction || !detailsVisible))
-        closeActionMenu(card.uuid);
-    }, [
-      menuOpen,
-      flags.hiddenByDestruction,
-      detailsVisible,
-      closeActionMenu,
-      card.uuid,
-    ]);
+      if (flags.hiddenByDestruction || !detailsVisible)
+        actionMenu.closeCard(card.uuid);
+    }, [actionMenu, card.uuid, detailsVisible, flags.hiddenByDestruction]);
+    useLayoutEffect(
+      () => () => actionMenu.closeCard(card.uuid),
+      [actionMenu, card.uuid],
+    );
 
     const actionFocusable =
       !selecting &&
@@ -857,7 +759,7 @@ const InteractiveCardAnchor: React.FC<{
         : hasPileActions &&
           !coveredByStack &&
           (location.zone !== EXTRA || stackIndex >= stackSize - 1));
-    const actionTrigger = actionFocusable || menuOpen;
+    const actionTrigger = actionFocusable;
     const accessibleLabel =
       fieldButton || actionTrigger
         ? [
@@ -900,6 +802,7 @@ const InteractiveCardAnchor: React.FC<{
         data-card-sleeve-src={backSrc}
         data-card-controller={location.controller}
         data-card-zone={ygopro.CardZone[location.zone]}
+        data-own-hand={ownHand || undefined}
         data-card-zone-value={location.zone}
         data-card-sequence={location.sequence}
         data-card-position={ygopro.CardPosition[location.position]}
@@ -938,12 +841,12 @@ const InteractiveCardAnchor: React.FC<{
         onClick={onClick}
         onPointerEnter={(event) => {
           if (event.pointerType !== "mouse") return;
-          fieldInspection.hovered = card.uuid;
+          if (canPreviewRelations) fieldInspection.hovered = card.uuid;
           animator.setHoveredCard(card.uuid, false);
         }}
         onPointerLeave={(event) => {
           if (event.pointerType !== "mouse") return;
-          if (fieldInspection.hovered === card.uuid) {
+          if (canPreviewRelations && fieldInspection.hovered === card.uuid) {
             fieldInspection.hovered = null;
           }
           animator.clearHoveredCard(card.uuid, false);
@@ -955,10 +858,10 @@ const InteractiveCardAnchor: React.FC<{
               ref={surfaceRef}
               className={styles.hitSurface}
               role={actionTrigger ? "button" : undefined}
-              tabIndex={actionFocusable ? 0 : menuOpen ? -1 : undefined}
+              tabIndex={actionFocusable ? 0 : undefined}
               aria-label={actionTrigger ? accessibleLabel : undefined}
               aria-haspopup={actionTrigger ? "menu" : undefined}
-              aria-expanded={actionTrigger ? menuOpen : undefined}
+              aria-expanded={actionTrigger ? false : undefined}
               style={{
                 pointerEvents:
                   location.is_overlay || flags.hiddenByDestruction
@@ -966,13 +869,14 @@ const InteractiveCardAnchor: React.FC<{
                     : undefined,
               }}
               onClick={(event) => {
-                if (!selecting) toggleActionMenu(event.currentTarget);
+                if (!selecting)
+                  actionMenu.toggle(card.uuid, event.currentTarget);
               }}
               onContextMenu={(event) => {
                 if (
                   !fieldInteraction.click &&
                   isSecondaryClick(event.nativeEvent) &&
-                  toggleActionMenu(event.currentTarget)
+                  actionMenu.toggle(card.uuid, event.currentTarget)
                 ) {
                   event.preventDefault();
                   event.stopPropagation();
@@ -986,7 +890,7 @@ const InteractiveCardAnchor: React.FC<{
                   (event.shiftKey && event.key === "F10");
                 if (
                   !(primary || context) ||
-                  !toggleActionMenu(event.currentTarget, true)
+                  !actionMenu.toggle(card.uuid, event.currentTarget, true)
                 )
                   return;
                 event.preventDefault();
@@ -1001,21 +905,19 @@ const InteractiveCardAnchor: React.FC<{
                 aria-hidden="true"
               />
             )}
-            {chainRelated && (
-              <div className={styles.chainMarkers} ref={chainRef}>
-                <CardChainMarkers
-                  card={snap}
-                  focusing={flags.focusing}
-                  publishedChains={chainCards}
-                  covered={coveredByStack}
-                />
-              </div>
+            <AnchorChainMarkers
+              card={snap as CardType}
+              focusing={flags.focusing}
+              covered={coveredByStack}
+              anchorRef={setChainAnchor}
+            />
+            {linkArrowsVisible && (
+              <LinkArrows card={snap as CardType} ref={arrowsRef} />
             )}
-            {linkArrowsVisible && <LinkArrows card={snap} ref={arrowsRef} />}
             {fieldInfoVisible && (
               <div className={styles.fieldInfoAnchor} ref={infoRef}>
                 <FieldCardInfo
-                  card={snap}
+                  card={snap as CardType}
                   opponent={!isMe(location.controller, view)}
                   materialCount={materialCount}
                 />
@@ -1027,6 +929,31 @@ const InteractiveCardAnchor: React.FC<{
     );
   },
 );
+
+const AnchorChainMarkers = React.memo(function AnchorChainMarkers({
+  card,
+  focusing,
+  covered,
+  anchorRef,
+}: {
+  card: CardType;
+  focusing: boolean;
+  covered: boolean;
+  anchorRef: React.RefCallback<HTMLDivElement>;
+}) {
+  const chains = useContext(AnchorChains);
+  if (!chains.length) return null;
+  return (
+    <div className={styles.chainMarkers} ref={anchorRef}>
+      <CardChainMarkers
+        card={card}
+        focusing={focusing}
+        publishedChains={chains}
+        covered={covered}
+      />
+    </div>
+  );
+});
 
 /**
  * 纯静态无操作牌堆底卡的零布局开销语义占位（`display: none` -> 0 LayoutObject、0 合成层），

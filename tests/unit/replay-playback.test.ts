@@ -5,6 +5,7 @@ import { proxy, subscribe } from "valtio";
 
 import {
   ReplayAdvanceFlag,
+  type ReplayCheckpointHooks,
   ReplayPlayback,
   type ReplayPlaybackState,
 } from "../../src/stores/replayPlayback.ts";
@@ -30,6 +31,7 @@ function fixture(
   t: TestContext,
   messages = ["start", "new_turn", "draw"],
   cancelPresentation?: () => void,
+  hooks?: ReplayCheckpointHooks,
 ) {
   const state = proxy<ReplayPlaybackState>({
     isReplay: false,
@@ -58,10 +60,14 @@ function fixture(
   playback.setTimeline(messages);
   const events: string[] = [];
   const board: number[] = [];
-  const session = playback.open(messages.length, () => {
-    events.push("reset");
-    board.splice(0);
-  });
+  const session = playback.open(
+    messages.length,
+    () => {
+      events.push("reset");
+      board.splice(0);
+    },
+    hooks,
+  );
   t.after(() => session.close());
   const execute = (handler = async (_index: number) => {}) =>
     session.execute(async (index) => {
@@ -77,6 +83,34 @@ function fixture(
     });
   return { state, presentation, playback, session, execute, board, events };
 }
+
+test("stable replay view flips wait for render confirmation without dispatching saved packets", async (t) => {
+  let flips = 0;
+  const f = fixture(t, ["start", "new_turn", "draw"], undefined, {
+    flipView: () => {
+      flips++;
+      return true;
+    },
+  });
+  const running = f.execute(async (index) => {
+    if (index === 1) f.playback.pause();
+  });
+  await until(() => f.state.waiting);
+  const swap = f.playback.swapView();
+  await until(() => f.state.renderPending);
+  assert.equal(f.state.currentIndex, 1);
+  assert.equal(f.state.swapped, true);
+  assert.equal(f.state.rebuilding, false);
+  assert.deepEqual(f.events, ["message:0", "message:1"]);
+  assert.equal(flips, 1);
+  f.playback.finishRender(f.state.revision);
+  assert.equal(await swap, true);
+  f.playback.advance(ReplayAdvanceFlag.DRAW);
+  await until(() => f.state.ended);
+  assert.deepEqual(f.board, [0, 1, 2]);
+  f.session.close();
+  await running;
+});
 
 test("seeking cancels an active presentation before rebuilding and keeps battle keyframes", async (t) => {
   let cancel = () => {};

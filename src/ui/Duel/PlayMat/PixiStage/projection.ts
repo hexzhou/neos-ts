@@ -421,13 +421,31 @@ export function computeHitSurfaceCompensation(
   sequence = 0,
   precomputedQuad?: ProjectedCardQuad,
 ): HitSurfaceCompensation {
+  return computeHitSurfaceCompensationInto(
+    { hitTx: 0, hitTy: 0, hitScale: 1 },
+    pose,
+    viewport,
+    sequence,
+    precomputedQuad,
+  );
+}
+
+export function computeHitSurfaceCompensationInto(
+  out: HitSurfaceCompensation,
+  pose: CardPose3D,
+  viewport: ViewportProjectionParams,
+  sequence: number,
+  precomputedQuad?: ProjectedCardQuad,
+): HitSurfaceCompensation {
   const quad =
     precomputedQuad ?? projectCardPose(pose, viewport, sequence, 0.96, 0);
   const s = Math.max(0.01, viewport.scale);
   const baseScale = Math.max(0, pose.height / MAT_METRICS.DECK_CARD_HEIGHT);
   const denom = s * baseScale;
   if (denom <= 1e-6) {
-    return { hitTx: 0, hitTy: 0, hitScale: 1 };
+    out.hitTx = out.hitTy = 0;
+    out.hitScale = 1;
+    return out;
   }
 
   const cutOffsetX =
@@ -446,11 +464,10 @@ export function computeHitSurfaceCompensation(
   const cosRz = Math.cos(rzRad);
   const sinRz = Math.sin(rzRad);
 
-  return {
-    hitTx: ux * cosRz + uy * sinRz,
-    hitTy: -ux * sinRz + uy * cosRz,
-    hitScale: quad.center.k,
-  };
+  out.hitTx = ux * cosRz + uy * sinRz;
+  out.hitTy = -ux * sinRz + uy * cosRz;
+  out.hitScale = quad.center.k;
+  return out;
 }
 
 export interface StaticCardPoseCardLike {
@@ -483,11 +500,18 @@ export function computeHoveredHandVisualPose(
   pose: CardPose3D,
   lift = HAND_HOVER_LIFT_Y,
 ): CardPose3D {
-  return {
-    ...pose,
-    y: pose.y - lift,
-    z: pose.z + HAND_HOVER_LIFT_Z * (lift / HAND_HOVER_LIFT_Y),
-  };
+  return computeHoveredHandVisualPoseInto(createCardPose3D(), pose, lift);
+}
+
+export function computeHoveredHandVisualPoseInto(
+  out: CardPose3D,
+  pose: CardPose3D,
+  lift = HAND_HOVER_LIFT_Y,
+): CardPose3D {
+  if (out !== pose) Object.assign(out, pose);
+  out.y -= lift;
+  out.z += HAND_HOVER_LIFT_Z * (lift / HAND_HOVER_LIFT_Y);
+  return out;
 }
 
 /**

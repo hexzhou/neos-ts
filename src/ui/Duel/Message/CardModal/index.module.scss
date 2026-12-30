@@ -12,6 +12,9 @@
   position: relative;
   border-radius: 14px;
   :global(.neos-drawer-body) {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-y: auto;
     padding: 10px;
     scrollbar-gutter: stable;
   }
@@ -36,8 +39,8 @@
 }
 
 .container {
+  contain: layout style;
   position: relative;
-  height: 100%;
 }
 
 // 原名与现名同时展示，窄屏下保持自然换行。
@@ -295,6 +298,7 @@
       position: absolute;
       right: 0;
       top: 0;
+      z-index: 2;
       background: var(--panel);
     }
     :global(.neos-drawer-body) {

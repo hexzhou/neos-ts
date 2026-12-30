@@ -1,5 +1,5 @@
 // A pinned card detail can remain open when the Agent resumes a selection.
-:global(body):has(> .companion) {
+:global(:where(#neos-portal-root)[data-duel-mascot-open]) {
   --duel-companion-size: clamp(64px, min(10vw, 16vh), 124px);
   --duel-companion-bottom: max(
     var(--extra-clearance, 0px),
@@ -39,7 +39,7 @@
   // Keep the inspector's full scroll area on short windows.
   @media (max-height: 559px) {
     --duel-companion-space: 0px;
-    &:has(:global(.duel-inspection-detail.neos-drawer-open)) > .companion {
+    &:global([data-duel-inspection-detail-open]) > .companion {
       inset: 8px 8px auto auto;
       @media (max-width: 800px) {
         display: none;

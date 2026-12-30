@@ -10,6 +10,14 @@ import {
 const DESIGN_WIDTH = 1000;
 const DESIGN_HEIGHT = 620;
 const MIN_SCALE = 0.3;
+const viewportListeners = new Set<() => void>();
+
+export function subscribeAdaptiveViewport(listener: () => void) {
+  viewportListeners.add(listener);
+  return () => {
+    viewportListeners.delete(listener);
+  };
+}
 
 export interface AdaptiveViewportScaleOptions {
   designWidth?: number;
@@ -113,6 +121,7 @@ const setViewportScale = ({
     "--neos-adaptive-height",
     `${duelStage ? viewportHeight : viewportHeight / scale}px`,
   );
+  for (const listener of viewportListeners) listener();
 };
 
 export const useAdaptiveViewportScale = (

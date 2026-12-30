@@ -11,14 +11,22 @@ import {
   StepForwardFilled,
   SwapOutlined,
 } from "@ant-design/icons";
-import { memo, useEffect, useRef } from "react";
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
-import { useSnapshot } from "valtio";
+import { subscribe, useSnapshot } from "valtio";
 
 import { sendSurrender, ygopro } from "@/api";
 import { getUIContainer } from "@/container/compat";
 import { allowsAgent } from "@/container/sessionSource";
+import { subscribeAdaptiveViewport } from "@/hook/useAdaptiveViewportScale";
 import { agentStatus, stopAgent } from "@/service/duel/agent/bridge";
 import {
   ChainSetting,
@@ -37,6 +45,11 @@ import {
   Tooltip,
   useFeedback,
 } from "@/ui/controls";
+import {
+  type FastMenuItem,
+  FastMenuOverlay,
+} from "@/ui/controls/FastMenuOverlay";
+import { getPortalRoot } from "@/ui/controls/portalRoot";
 import { disconnectSession } from "@/ui/Match/util";
 import { IconFont } from "@/ui/Shared";
 import { LiveCaseButton } from "@/ui/Shared/Diagnostics";
@@ -44,11 +57,14 @@ import { openReplayDecks, ReplayDecks } from "@/ui/Shared/ReplayDecks";
 import { TrainingExitButton } from "@/ui/Training/ExitButton";
 import { startTraining } from "@/ui/Training/util";
 
+import { useDuelOverlayFlag } from "../../duelOverlayFlags";
 import { displayActionHistory } from "../../Message";
+import { useTouchDuelLayout } from "../../useDecisionPriority";
 import { AgentMascot } from "../AgentMascot";
 import { openChatBox } from "../ChatBox";
 import { allChain, availableChain, ignoreChain, smartChain } from "../labels";
 import { PhaseControl } from "../PhaseControl";
+import { watchFields } from "../publishedDuel";
 import styles from "./index.module.scss";
 
 const REPLAY_ADVANCE_EVENT = "neos:replay-advance";
@@ -57,97 +73,128 @@ interface ReplayAdvanceEventDetail {
   advanceMask?: number;
 }
 
-export const FieldControls = () => {
-  const { chainSetting } = useSnapshot(matStore);
-  const chainSettingTexts = [
-    [ChainSetting.CHAIN_ALL, allChain],
-    [ChainSetting.CHAIN_IGNORE, ignoreChain],
-    [ChainSetting.CHAIN_SMART, smartChain],
-    [ChainSetting.CHAIN_AVAILABLE, availableChain],
-  ] as const;
-  const chainSettingTestIds = {
-    [ChainSetting.CHAIN_ALL]: "all",
-    [ChainSetting.CHAIN_IGNORE]: "ignore",
-    [ChainSetting.CHAIN_SMART]: "smart",
-    [ChainSetting.CHAIN_AVAILABLE]: "available",
-  };
-  const chainSettingItems: MenuProps["items"] = chainSettingTexts.map(
-    ([key, text]) => ({
-      label: text,
-      icon: <ChainIcon chainSetting={key} />,
-      key,
-      "data-testid": `duel-chain-setting-${chainSettingTestIds[key]}`,
-      "data-chain-setting": chainSettingTestIds[key],
-      onClick: () => {
-        matStore.chainSetting = key;
-      },
-    }),
-  );
+const chainSettingTexts = {
+  [ChainSetting.CHAIN_ALL]: allChain,
+  [ChainSetting.CHAIN_IGNORE]: ignoreChain,
+  [ChainSetting.CHAIN_SMART]: smartChain,
+  [ChainSetting.CHAIN_AVAILABLE]: availableChain,
+};
+const chainSettingTestIds = {
+  [ChainSetting.CHAIN_ALL]: "all",
+  [ChainSetting.CHAIN_IGNORE]: "ignore",
+  [ChainSetting.CHAIN_SMART]: "smart",
+  [ChainSetting.CHAIN_AVAILABLE]: "available",
+};
+const chainSettingItems: readonly FastMenuItem[] = [
+  ChainSetting.CHAIN_ALL,
+  ChainSetting.CHAIN_IGNORE,
+  ChainSetting.CHAIN_SMART,
+  ChainSetting.CHAIN_AVAILABLE,
+].map((key) => ({
+  key,
+  label: chainSettingTexts[key],
+  icon: <ChainIcon chainSetting={key} />,
+  "data-testid": "duel-chain-setting-" + chainSettingTestIds[key],
+  "data-chain-setting": chainSettingTestIds[key],
+  onClick: () => {
+    matStore.chainSetting = key;
+  },
+}));
+
+export const FieldControls = memo(function FieldControls() {
   return (
     <>
       <PhaseControl />
-      <div className={styles["chain-control"]}>
-        <DropdownWithTitle
-          menu={{
-            items: chainSettingItems,
-          }}
-        >
-          <Button
-            className={styles["chain-button"]}
-            aria-label={
-              chainSettingTexts.find(([key]) => key === chainSetting)?.[1]
-            }
-            title={chainSettingTexts.find(([key]) => key === chainSetting)?.[1]}
-            data-testid="duel-chain-setting"
-            data-chain-setting={chainSettingTestIds[chainSetting]}
-            icon={<ChainIcon chainSetting={chainSetting} />}
-            type="text"
-          ></Button>
-        </DropdownWithTitle>
-      </div>
+      <ChainSettingControl />
     </>
   );
-};
+});
+
+const ChainSettingControl = memo(function ChainSettingControl() {
+  const { chainSetting } = useSnapshot(matStore);
+  const [menu, setMenu] = useState<{
+    anchor: HTMLButtonElement;
+    keyboard: boolean;
+  } | null>(null);
+  const label = chainSettingTexts[chainSetting];
+  return (
+    <div className={styles["chain-control"]}>
+      <Button
+        className={styles["chain-button"]}
+        aria-label={label}
+        title={label}
+        aria-haspopup="menu"
+        aria-expanded={!!menu}
+        data-testid="duel-chain-setting"
+        data-chain-setting={chainSettingTestIds[chainSetting]}
+        icon={<ChainIcon chainSetting={chainSetting} />}
+        type="text"
+        onClick={(event) =>
+          setMenu(
+            menu
+              ? null
+              : { anchor: event.currentTarget, keyboard: event.detail === 0 },
+          )
+        }
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown" && !menu) {
+            event.preventDefault();
+            setMenu({ anchor: event.currentTarget, keyboard: true });
+          }
+        }}
+      />
+      {menu && (
+        <FastMenuOverlay
+          {...menu}
+          items={chainSettingItems}
+          onClose={() => setMenu(null)}
+        />
+      )}
+    </div>
+  );
+});
 
 export const Menu = () => {
   const toolbarRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
+  const layout = useTouchDuelLayout();
+  useLayoutEffect(() => {
+    const toolbar = toolbarRef.current;
+    if (!toolbar) return;
     let frame: number | undefined;
-    const rail = toolbarRef.current?.parentElement;
+    const rail = layout ? toolbar.parentElement : null;
+    const measureControls = layout === "portrait";
+    const { style } = getPortalRoot();
     const update = () => {
       if (frame !== undefined) return;
       frame = requestAnimationFrame(() => {
         frame = undefined;
-        const top = toolbarRef.current?.getBoundingClientRect().top;
-        if (top === undefined) return;
-        // 先读完工具栏和侧栏的几何，再更新浮层共用的根样式。
-        const bounds = rail?.getBoundingClientRect();
+        const top = toolbar.getBoundingClientRect().top;
+        // Only portrait readers follow the start of the whole rail.
+        const bounds = measureControls ? rail?.getBoundingClientRect() : null;
         const toolbarTop = top + "px";
         const controlsTop = (bounds?.height ? bounds.top : top) + "px";
-        const style = document.documentElement.style;
         if (style.getPropertyValue("--duel-toolbar-top") !== toolbarTop)
           style.setProperty("--duel-toolbar-top", toolbarTop);
-        if (style.getPropertyValue("--duel-controls-top") !== controlsTop)
+        if (
+          measureControls &&
+          style.getPropertyValue("--duel-controls-top") !== controlsTop
+        )
           style.setProperty("--duel-controls-top", controlsTop);
       });
     };
     const observer = new ResizeObserver(update);
-    if (toolbarRef.current) observer.observe(toolbarRef.current);
+    observer.observe(toolbar);
     if (rail) observer.observe(rail);
-    const root = document.getElementById("root");
-    if (root) observer.observe(root);
-    window.addEventListener("resize", update);
-    window.visualViewport?.addEventListener("resize", update);
+    const unsubscribeViewport = subscribeAdaptiveViewport(update);
     update();
     return () => {
       if (frame !== undefined) cancelAnimationFrame(frame);
       observer.disconnect();
-      window.removeEventListener("resize", update);
-      window.visualViewport?.removeEventListener("resize", update);
-      document.documentElement.style.removeProperty("--duel-toolbar-top");
-      document.documentElement.style.removeProperty("--duel-controls-top");
+      unsubscribeViewport();
+      style.removeProperty("--duel-toolbar-top");
+      if (measureControls) style.removeProperty("--duel-controls-top");
     };
-  }, []);
+  }, [layout]);
   const container = getUIContainer();
   const { t: i18n } = useTranslation("Menu");
   const { t: trainingText } = useTranslation("BuildDeck");
@@ -161,6 +208,12 @@ export const Menu = () => {
   const watching =
     selfType === ygopro.StocGameMessage.MsgStart.PlayerType.Observer ||
     room.selfType === ygopro.StocTypeChange.SelfType.OBSERVER;
+  const canSurrender = !training && !watching && !isReplay;
+  const liveMenu = canSurrender && !permission;
+  useDuelOverlayFlag(
+    "data-duel-rail-live-menu",
+    layout === "portrait" && liveMenu,
+  );
   const leave = () => {
     disconnectSession();
     navigate("/match");
@@ -183,9 +236,8 @@ export const Menu = () => {
     <div
       ref={toolbarRef}
       data-testid="duel-toolbar"
-      data-live-menu={
-        (!training && !watching && !isReplay && !permission) || undefined
-      }
+      data-live-menu={liveMenu || undefined}
+      data-can-surrender={canSurrender || undefined}
       className={styles["menu-container"]}
     >
       <ReplayControl />
@@ -315,37 +367,37 @@ const ReplaySpeedSelect = memo(() => {
   );
 });
 
-const ReplayControl: React.FC = memo(() => {
-  const { t } = useTranslation("ReplayModal");
-  const { isReplay, paused, waiting, currentIndex, seeking, ended, keyframes } =
-    useSnapshot(replayStore);
+const subscribeReplay = (notify: () => void) => subscribe(replayStore, notify);
+const canPrevious = () =>
+  !replayStore.seeking &&
+  replayStore.currentIndex > (replayStore.keyframes[0] ?? 0);
+const canAdvance = () =>
+  replayStore.paused &&
+  replayStore.waiting &&
+  !replayStore.seeking &&
+  !replayStore.ended;
 
+const ReplayControl = memo(function ReplayControl() {
+  const { isReplay } = useSnapshot(replayStore);
   useEffect(() => {
+    if (!isReplay) return;
     const advanceReplay = (event: Event) => {
       const { advanceMask } =
         (event as CustomEvent<ReplayAdvanceEventDetail>).detail ?? {};
-
-      if (typeof advanceMask === "number") {
-        replayStore.advance(advanceMask);
-      } else {
-        replayStore.advance();
-      }
+      replayStore.advance(
+        typeof advanceMask === "number" ? advanceMask : undefined,
+      );
     };
-
     window.addEventListener(REPLAY_ADVANCE_EVENT, advanceReplay);
-
-    return () => {
+    return () =>
       window.removeEventListener(REPLAY_ADVANCE_EVENT, advanceReplay);
-    };
-  }, []);
+  }, [isReplay]);
+  return isReplay ? <ReplayToolbar /> : null;
+});
 
-  if (!isReplay) return <></>;
-
-  const togglePaused = () => {
-    if (replayStore.paused) replayStore.resume();
-    else replayStore.pause();
-  };
-
+const ReplayToolbar = memo(function ReplayToolbar() {
+  const { t } = useTranslation("ReplayModal");
+  const { seeking, ended } = useSnapshot(replayStore);
   return (
     <>
       <Button
@@ -357,43 +409,9 @@ const ReplayControl: React.FC = memo(() => {
         onClick={() => replayStore.restart()}
         type="text"
       />
-      <Button
-        aria-label={t("Previous")}
-        title={t("Previous")}
-        data-testid="replay-previous"
-        icon={<StepBackwardFilled />}
-        disabled={seeking || currentIndex <= (keyframes[0] ?? 0)}
-        onClick={() => replayStore.previous()}
-        type="text"
-      />
-      <Tooltip destroyOnHide title={paused ? t("Resume") : t("Pause")}>
-        <Button
-          aria-label={paused ? t("Resume") : t("Pause")}
-          data-testid="replay-toggle"
-          data-replay-index={currentIndex}
-          data-replay-paused={paused}
-          data-replay-waiting={waiting}
-          data-replay-seeking={seeking}
-          data-replay-ended={ended}
-          disabled={seeking || ended}
-          icon={paused ? <PlayCircleFilled /> : <PauseCircleFilled />}
-          onClick={togglePaused}
-          type="text"
-        />
-      </Tooltip>
-      <Tooltip destroyOnHide title={t("Advance")}>
-        <Button
-          aria-label={t("Advance")}
-          data-testid="replay-advance"
-          data-replay-default-advance-mask={DEFAULT_REPLAY_ADVANCE_MASK}
-          data-replay-index={currentIndex}
-          data-replay-waiting={waiting}
-          disabled={!paused || !waiting || seeking || ended}
-          icon={<StepForwardFilled />}
-          onClick={() => replayStore.advance()}
-          type="text"
-        />
-      </Tooltip>
+      <ReplayPreviousButton />
+      <ReplayPlayButton />
+      <ReplayAdvanceButton />
       <Button
         aria-label={t("NextTurn")}
         title={t("NextTurn")}
@@ -415,7 +433,7 @@ const ReplayControl: React.FC = memo(() => {
       <ReplaySpeedSelect />
       {(seeking || ended) && (
         <span className={styles.replayStatus} role="status">
-          {seeking ? t("Seeking") : t("Ended")}
+          {t(seeking ? "Seeking" : "Ended")}
         </span>
       )}
       <Button
@@ -429,15 +447,87 @@ const ReplayControl: React.FC = memo(() => {
   );
 });
 
+const ReplayPreviousButton = memo(function ReplayPreviousButton() {
+  const { t } = useTranslation("ReplayModal");
+  const enabled = useSyncExternalStore(subscribeReplay, canPrevious);
+  return (
+    <Button
+      aria-label={t("Previous")}
+      title={t("Previous")}
+      data-testid="replay-previous"
+      icon={<StepBackwardFilled />}
+      disabled={!enabled}
+      onClick={() => replayStore.previous()}
+      type="text"
+    />
+  );
+});
+
+const ReplayPlayButton = memo(function ReplayPlayButton() {
+  const { t } = useTranslation("ReplayModal");
+  const { paused, currentIndex, waiting, seeking, ended } =
+    useSnapshot(replayStore);
+  const label = t(paused ? "Resume" : "Pause");
+  return (
+    <Tooltip destroyOnHide title={label}>
+      <Button
+        aria-label={label}
+        data-testid="replay-toggle"
+        data-replay-index={currentIndex}
+        data-replay-paused={paused}
+        data-replay-waiting={waiting}
+        data-replay-seeking={seeking}
+        data-replay-ended={ended}
+        disabled={seeking || ended}
+        icon={paused ? <PlayCircleFilled /> : <PauseCircleFilled />}
+        onClick={() => {
+          if (replayStore.paused) replayStore.resume();
+          else replayStore.pause();
+        }}
+        type="text"
+      />
+    </Tooltip>
+  );
+});
+
+const ReplayAdvanceButton = memo(function ReplayAdvanceButton() {
+  const { t } = useTranslation("ReplayModal");
+  const enabled = useSyncExternalStore(subscribeReplay, canAdvance);
+  const { waiting } = useSnapshot(replayStore);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const sync = () =>
+      trigger.current?.setAttribute(
+        "data-replay-index",
+        String(replayStore.currentIndex),
+      );
+    sync();
+    return watchFields(replayStore, ["currentIndex"], sync);
+  }, []);
+  return (
+    <Tooltip destroyOnHide title={t("Advance")}>
+      <Button
+        ref={trigger}
+        aria-label={t("Advance")}
+        data-testid="replay-advance"
+        data-replay-default-advance-mask={DEFAULT_REPLAY_ADVANCE_MASK}
+        data-replay-waiting={waiting}
+        disabled={!enabled}
+        icon={<StepForwardFilled />}
+        onClick={() => replayStore.advance()}
+        type="text"
+      />
+    </Tooltip>
+  );
+});
+
 const DropdownWithTitle: React.FC<DropdownProps & { title?: string }> = (
   props,
 ) => {
   return <Dropdown {...props} trigger={["click"]} autoDestroy />;
 };
 
-const ChainIcon: React.FC<{ chainSetting: ChainSetting }> = ({
-  chainSetting,
-}) => {
+function ChainIcon({ chainSetting }: { chainSetting: ChainSetting }) {
   switch (chainSetting) {
     case ChainSetting.CHAIN_ALL:
       return <IconFont type="icon-chain-all" />;
@@ -451,4 +541,4 @@ const ChainIcon: React.FC<{ chainSetting: ChainSetting }> = ({
     default:
       return <IconFont type="icon-chain-broken" />;
   }
-};
+}

@@ -1,5 +1,7 @@
 import React, { useEffect, useRef } from "react";
 
+import { subscribeAdaptiveViewport } from "@/hook/useAdaptiveViewportScale";
+
 import { type PixiDuelAnimator } from "./animator";
 import styles from "./index.module.scss";
 import { PixiDuelStageRenderer } from "./stageRenderer";
@@ -106,13 +108,8 @@ export const PixiDuelCanvas: React.FC<PixiDuelCanvasProps> = ({
     });
     resizeObserver.observe(host);
 
-    // 根样式还包含工具栏和抽屉的偏移。只有缩放真的改变时才重测画布。
-    const attrObserver = new MutationObserver(() => {
+    const unsubscribeViewport = subscribeAdaptiveViewport(() => {
       if (readAdaptiveScale() !== viewport?.scale) scheduleMeasure();
-    });
-    attrObserver.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["style"],
     });
 
     window.addEventListener("resize", scheduleMeasure);
@@ -122,7 +119,7 @@ export const PixiDuelCanvas: React.FC<PixiDuelCanvasProps> = ({
       disposed = true;
       if (measureFrame !== undefined) cancelAnimationFrame(measureFrame);
       resizeObserver.disconnect();
-      attrObserver.disconnect();
+      unsubscribeViewport();
       window.removeEventListener("resize", scheduleMeasure);
       window.visualViewport?.removeEventListener("resize", scheduleMeasure);
       renderer.destroy();

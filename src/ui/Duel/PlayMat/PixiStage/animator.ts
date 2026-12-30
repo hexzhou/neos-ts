@@ -21,7 +21,6 @@ import { isRebuilding, replayDuration } from "@/infra/replayPresentation";
 import { cardStore, type CardType, isMe, matStore } from "@/stores";
 import { appearanceStore, sleeveUrl } from "@/stores/appearanceStore";
 import { registerDuelDialogReset } from "@/stores/duelDialogs";
-import { fieldInspection } from "@/stores/fieldInspection";
 import { settingStore } from "@/stores/settingStore";
 
 import { deckShuffleProgress, deckShuffleX } from "../Card/springs/deckShuffle";
@@ -35,8 +34,8 @@ import { HandHoverMotion } from "./handHoverMotion";
 import {
   type CardPose3D,
   computeFocusFlashPulse,
-  computeHitSurfaceCompensation,
-  computeHoveredHandVisualPose,
+  computeHitSurfaceCompensationInto,
+  computeHoveredHandVisualPoseInto,
   computeStaticCardPose,
   createCardPose3D,
   createProjectedCardQuad,
@@ -270,6 +269,8 @@ export class PixiDuelAnimator {
     AnchorStyle
   >();
   private scratchProjection?: CardProjectionCache;
+  private readonly anchorPose = createCardPose3D();
+  private readonly hitCompensation = { hitTx: 0, hitTy: 0, hitScale: 1 };
   private readonly cardFlagListeners = new Map<
     string,
     Set<(flags: CardAnimationFlags) => void>
@@ -311,7 +312,6 @@ export class PixiDuelAnimator {
   private menuOpenUuid: string | null = null;
   private wakeListener?: () => void;
   private preloadListener?: (code: number) => void;
-  private unsubscribeInspection?: () => void;
   private unsubscribeAnimationSetting?: () => void;
   private unsubscribeDialogReset?: () => void;
   private onVisibilityChange?: () => void;
@@ -414,11 +414,6 @@ export class PixiDuelAnimator {
       callCardHit: (uuid, options) => this.callCardHit(uuid, options),
     });
 
-    this.hoveredUuid = fieldInspection.hovered;
-    this.unsubscribeInspection = subscribe(fieldInspection, () => {
-      this.setHoveredCard(fieldInspection.hovered, false);
-    });
-
     const handleSkip = () => {
       if (shouldSkipAnimation()) {
         this.flushAllActiveTweensToEnd();
@@ -434,6 +429,8 @@ export class PixiDuelAnimator {
       true,
     );
     this.unsubscribeDialogReset = registerDuelDialogReset(() => {
+      this.setHoveredCard(null);
+      this.setMenuOpenCard(null);
       this.preloadedHighCodes.clear();
       this.preloadedLowCodes.clear();
       this.abortTransientPresentations();
@@ -449,8 +446,6 @@ export class PixiDuelAnimator {
       "change",
       this.onCoarsePointerChange,
     );
-    this.unsubscribeInspection?.();
-    this.unsubscribeInspection = undefined;
     this.unsubscribeAnimationSetting?.();
     this.unsubscribeAnimationSetting = undefined;
     this.unsubscribeDialogReset?.();
@@ -501,10 +496,13 @@ export class PixiDuelAnimator {
   setHoveredCard(uuid: string | null, immediate = true): void {
     if (this.hoveredUuid === uuid) return;
     const prev = this.hoveredUuid;
+    const wasLifted = prev !== null && this.isHandCardLifted(prev);
     this.hoveredUuid = uuid;
     this.refreshHandLiftAnchor(prev, immediate);
     this.refreshHandLiftAnchor(uuid, immediate);
-    this.markVisualDirty();
+    if (wasLifted || (uuid !== null && this.isHandCardLifted(uuid))) {
+      this.markVisualDirty();
+    }
   }
 
   /** 仅当当前悬停卡仍为指定 UUID 时清理悬停态，避免跨卡快速移入时误清。 */
@@ -555,32 +553,58 @@ export class PixiDuelAnimator {
       !flags.presenting &&
       !flags.confirming &&
       !flags.focusing &&
-      !flags.shuffling
+      !flags.shuffling &&
+      !flags.hiddenByDestruction
     );
   }
 
   /** 抽牌和回手时卡面跟随公开状态，保留真实转角供下一段演出使用。 */
   getVisualPose(card: CardType, pose: CardPose3D): CardPose3D {
-    const flags = this.getFlags(card.uuid);
-    const lift = this.entries.get(card.uuid)?.handHover?.offset ?? 0;
-    const visualPose = lift ? computeHoveredHandVisualPose(pose, lift) : pose;
+    return this.writeVisualPose(
+      createCardPose3D(),
+      card,
+      pose,
+      this.entries.get(card.uuid),
+    );
+  }
+
+  /** 读取 step 已推进的位姿，写入调用方复用的对象。 */
+  getVisualPoseInto(
+    uuid: string,
+    out: CardPose3D,
+    card?: CardType,
+  ): CardPose3D | undefined {
+    const entry = this.entries.get(uuid);
+    if (entry)
+      return this.writeVisualPose(out, card ?? entry.card, entry.pose, entry);
+    return undefined;
+  }
+
+  private writeVisualPose(
+    out: CardPose3D,
+    card: CardType,
+    pose: CardPose3D,
+    entry?: CardMotionEntry,
+  ): CardPose3D {
+    const flags = entry?.flags ?? DEFAULT_FLAGS;
+    const lift = entry?.handHover?.offset ?? 0;
+    if (lift) computeHoveredHandVisualPoseInto(out, pose, lift);
+    else Object.assign(out, pose);
     if (
       card.location.zone === HAND &&
       !flags.confirming &&
       !flags.focusing &&
       !flags.shuffling
     ) {
-      const ry = card.code > 0 ? 0 : 180;
-      if (visualPose.ry !== ry) return { ...visualPose, ry };
+      out.ry = card.code > 0 ? 0 : 180;
     }
-    return visualPose;
+    return out;
   }
 
   /** 返回当前卡面的投影；结果由动画器复用，调用方只在本次绘制中读取。 */
   getVisualProjection(
     card: CardType,
-    pose: CardPose3D,
-    visualPose = this.getVisualPose(card, pose),
+    visualPose: CardPose3D,
   ): ProjectedCardQuad {
     return this.projectVisualPose(
       visualPose,
@@ -604,13 +628,17 @@ export class PixiDuelAnimator {
   private refreshHandLiftAnchor(uuid: string | null, immediate = false): void {
     if (!uuid) return;
     const entry = this.entries.get(uuid);
-    if (!entry) return;
+    if (
+      !entry ||
+      (!entry.handHover && !this.canLiftHandCard(entry.card, entry))
+    )
+      return;
 
     const before = entry.handHover?.offset ?? 0;
     this.syncHandLift(entry, immediate);
     if (this.isRestoringReplay()) return;
     if ((entry.handHover?.offset ?? 0) !== before) {
-      this.applyDomAnchorTransform(uuid, entry);
+      this.applyDomAnchorTransform(uuid, entry, true);
       return;
     }
     const element = this.domAnchors.get(uuid)?.element;
@@ -831,6 +859,16 @@ export class PixiDuelAnimator {
     }
   }
 
+  /** Replace the optional badge anchor without unregistering the card's hit surface. */
+  setDomAnchorChainMarkers(uuid: string, markers: HTMLElement | null): void {
+    const anchor = this.domAnchors.get(uuid);
+    if (!anchor || anchor.chainMarkers === markers) return;
+    anchor.chainMarkers = markers;
+    if (!markers) return;
+    const entry = this.entries.get(uuid);
+    if (entry) this.applyDomAnchorTransform(uuid, entry);
+  }
+
   /** 读取单张卡当前帧的实时 3D 姿态（供 PixiJS 渲染与测试观测）。 */
   getPose(uuid: string): CardPose3D | undefined {
     return this.entries.get(uuid)?.pose;
@@ -888,22 +926,6 @@ export class PixiDuelAnimator {
     return () => {
       this.destructionListeners.delete(listener);
     };
-  }
-
-  /** 消费并查询自上一帧以来是否有姿态/特效变化（可避免静态帧多余计算）。 */
-  hasActiveMotion(): boolean {
-    if (this.dirtyVisual || this.destructions.size > 0) return true;
-    for (const entry of this.entries.values()) {
-      if (
-        entry.activeTween ||
-        entry.activeHitTween ||
-        entry.handHover?.moving ||
-        (entry.flags.focusing && settingStore.animation.enabled)
-      ) {
-        return true;
-      }
-    }
-    return false;
   }
 
   isVisualDirty(): boolean {
@@ -971,13 +993,13 @@ export class PixiDuelAnimator {
       }
 
       const hover = entry.handHover;
-      if (hover?.step(now, maxHoverDeltaMs)) {
+      const handMoved = hover?.step(now, maxHoverDeltaMs);
+      if (handMoved && hover) {
         if (!hover.moving && hover.offset === 0) entry.handHover = undefined;
-        entryMoved = true;
       }
-      if (entryMoved) {
+      if (entryMoved || handMoved) {
         anyChanged = true;
-        this.applyDomAnchorTransform(entry.uuid, entry);
+        this.applyDomAnchorTransform(entry.uuid, entry, !entryMoved);
       }
       stillMoving ||= Boolean(
         entry.activeTween || entry.activeHitTween || hover?.moving || focusing,
@@ -1157,10 +1179,7 @@ export class PixiDuelAnimator {
         const lift = entry.handHover?.offset ?? 0;
         if (lift > 0) {
           beforeLift = { ...entry.pose };
-          Object.assign(
-            entry.pose,
-            computeHoveredHandVisualPose(entry.pose, lift),
-          );
+          computeHoveredHandVisualPoseInto(entry.pose, entry.pose, lift);
         }
         entry.handHover = undefined;
         this.updateFlags(entry, { presenting: true });
@@ -2350,7 +2369,11 @@ export class PixiDuelAnimator {
     }
   }
 
-  private applyDomAnchorTransform(uuid: string, entry: CardMotionEntry): void {
+  private applyDomAnchorTransform(
+    uuid: string,
+    entry: CardMotionEntry,
+    hoverOnly = false,
+  ): void {
     const anchor = this.domAnchors.get(uuid);
     if (!anchor || this.entries.get(uuid) !== entry) return;
     this.applyPoseToDomAnchor(
@@ -2359,6 +2382,7 @@ export class PixiDuelAnimator {
       entry.pose,
       this.isHandCardLifted(uuid),
       entry,
+      hoverOnly,
     );
   }
 
@@ -2386,35 +2410,38 @@ export class PixiDuelAnimator {
     pose: CardPose3D,
     liftedHand: boolean,
     entry?: CardMotionEntry,
+    hoverOnly = false,
   ): void {
     if (this.isRestoringReplay()) return;
     const { element, hitSurface, linkArrows, chainMarkers, fieldInfo } = anchor;
     const { sequence } = card.location;
-    const visualPose = this.getVisualPose(card, pose);
+    const visualPose = this.writeVisualPose(this.anchorPose, card, pose, entry);
     const visualQuad = this.projectVisualPose(
       visualPose,
       sequence,
       entry,
     ).anchor;
-    const scale = Math.max(0, pose.height / MAT_METRICS.DECK_CARD_HEIGHT);
-    const cutX = pose.deckCut
-      ? deckShuffleX(pose.deckCut, sequence, pose.y, pose.height)
-      : 0;
-    // 外层 `.cardAnchor` 严格保持棋盘平面位姿契约不变（E2E 直接校验外层平面 translate/rotateZ/scale）。
-    const tx = pose.x + pose.hitX + cutX;
-    const ty = pose.y + pose.hitY;
-    const applied = this.anchorStyle(element);
-    this.applyTransform(
-      element,
-      `translate(${tx}px, ${ty}px) rotateZ(${pose.rz}deg) scale(${scale})`,
-      applied,
-    );
-    const zIndex = Math.round(pose.zIndex);
-    if (applied.zIndex !== zIndex)
-      element.style.zIndex = String((applied.zIndex = zIndex));
+    if (!hoverOnly) {
+      const scale = Math.max(0, pose.height / MAT_METRICS.DECK_CARD_HEIGHT);
+      const cutX = pose.deckCut
+        ? deckShuffleX(pose.deckCut, sequence, pose.y, pose.height)
+        : 0;
+      const tx = pose.x + pose.hitX + cutX;
+      const ty = pose.y + pose.hitY;
+      const applied = this.anchorStyle(element);
+      this.applyTransform(
+        element,
+        `translate(${tx}px, ${ty}px) rotateZ(${pose.rz}deg) scale(${scale})`,
+        applied,
+      );
+      const zIndex = Math.round(pose.zIndex);
+      if (applied.zIndex !== zIndex)
+        element.style.zIndex = String((applied.zIndex = zIndex));
+    }
 
     if (hitSurface || linkArrows || chainMarkers || fieldInfo) {
-      const hit = computeHitSurfaceCompensation(
+      const hit = computeHitSurfaceCompensationInto(
+        this.hitCompensation,
         pose,
         this.viewport,
         sequence,
@@ -2441,11 +2468,12 @@ export class PixiDuelAnimator {
     }
 
     const hovered = liftedHand ? "true" : "false";
+    if (element.dataset.cardHovered !== hovered)
+      element.dataset.cardHovered = hovered;
+    if (hoverOnly) return;
     const facing = visualQuad.facingFront ? "front" : "back";
     const ry = String(visualPose.ry);
     const depth = String(pose.z + Math.min(pose.subZ, 100 - pose.subZ) * 4);
-    if (element.dataset.cardHovered !== hovered)
-      element.dataset.cardHovered = hovered;
     if (element.dataset.cardFacing !== facing)
       element.dataset.cardFacing = facing;
     if (element.dataset.cardRy !== ry) element.dataset.cardRy = ry;

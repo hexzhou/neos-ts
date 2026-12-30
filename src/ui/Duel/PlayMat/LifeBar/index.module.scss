@@ -17,6 +17,7 @@
 }
 
 .life-bar {
+  contain: layout style;
   position: relative;
   overflow: hidden;
   width: 100%;
@@ -192,7 +193,7 @@
       font-size: 16px;
     }
     // A second line here would displace the choices below both players.
-    &:has(.hints) {
+    &[data-has-hints] {
       grid-template-columns: minmax(0, 1fr) minmax(0, 1.8fr) auto auto;
       .hints {
         grid-area: 1 / 2;
@@ -226,7 +227,7 @@
 }
 
 @media (max-height: 300px) {
-  :global(html[data-duel-landscape]) .life-bar:has(.hints) {
+  :global(html[data-duel-landscape]) .life-bar[data-has-hints] {
     // Leave room to inspect an effect between two rows of player hints.
     padding-block: 3px;
     row-gap: 2px;

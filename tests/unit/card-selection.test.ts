@@ -64,6 +64,25 @@ test("single-choice replacement and quick submission share the same validity", a
   assert.equal((await completed)[0].response, 2);
 });
 
+test("count requests respect a full set, permit deselection and clear membership on replacement", () => {
+  const selection = new CardSelectionProcess<Card>();
+  const selectables = Array.from({ length: 600 }, (_, response) => ({
+    code: 42,
+    response,
+  }));
+  void selection.open(request({ min: 2, max: 2, selectables }));
+  selection.toggle(499);
+  assert.equal(selection.canChoose(500), true);
+  selection.toggle(500);
+  assert.equal(selection.canChoose(2), false);
+  assert.equal(selection.canChoose(499), true);
+  selection.toggle(499);
+  assert.equal(selection.canChoose(2), true);
+  void selection.open(request({ min: 4, max: 4 }));
+  assert.equal(selection.canChoose(0), false);
+  selection.reset();
+});
+
 test("tribute contributions and mandatory mixed-level sums are checked at submission", async () => {
   const selection = new CardSelectionProcess<Card>();
   const contribution = selection.open(

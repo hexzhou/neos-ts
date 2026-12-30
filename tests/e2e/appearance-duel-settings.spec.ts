@@ -79,6 +79,9 @@ test("field artwork follows face-up field spells and the setting applies at duel
   page,
 }, info) => {
   test.setTimeout(90000);
+  await page.addInitScript(() =>
+    localStorage.setItem("__neos_mat_renderer__", "dom"),
+  );
   await page.goto("/");
   await page.evaluate(async () => {
     const { openSettingPanel } = await import("/src/ui/Setting/index.tsx");
@@ -165,6 +168,9 @@ test("field artwork follows face-up field spells and the setting applies at duel
 test("downloads dedicated artwork for newly added fields and leaves missing art blank", async ({
   page,
 }, info) => {
+  await page.addInitScript(() =>
+    localStorage.setItem("__neos_mat_renderer__", "dom"),
+  );
   await page.route("**/field/99999999.jpg", (route) =>
     route.fulfill({
       path: "neos-filed/artwork/public/neos-assets/fields/56725612.webp",

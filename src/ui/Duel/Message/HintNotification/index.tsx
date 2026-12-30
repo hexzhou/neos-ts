@@ -1,6 +1,7 @@
 import { LoadingOutlined, MessageOutlined } from "@ant-design/icons";
 import React, { useEffect } from "react";
 import { useSnapshot } from "valtio";
+import { subscribeKey } from "valtio/utils";
 
 import { fetchStrings, Region } from "@/api";
 import { useConfig } from "@/config";
@@ -8,8 +9,9 @@ import { HandResult, matStore } from "@/stores";
 import { registerDuelDialogReset } from "@/stores/duelDialogs";
 import { useNotices } from "@/ui/controls";
 import i18next from "@/ui/I18N/resources";
-import { useChat } from "@/ui/Shared";
 
+import { duelChatLog } from "../../duelChat";
+import { useDuelOverlayFlag } from "../../duelOverlayFlags";
 import styles from "./index.module.scss";
 
 const NeosConfig = useConfig();
@@ -21,9 +23,12 @@ export const HintNotification = () => {
   const handResults = matSnap.handResults;
   const error = matSnap.error;
 
-  const { dialogs } = useChat(true);
   const [msgApi, msgContextHolder] = useNotices(NeosConfig.ui.hint.maxCount);
   const [notiApi, notiContextHolder] = useNotices(NeosConfig.ui.hint.maxCount);
+  useDuelOverlayFlag(
+    "data-duel-notice-open",
+    !!(matSnap.waitingForPlayer || msgContextHolder || notiContextHolder),
+  );
   useEffect(
     () =>
       registerDuelDialogReset(() => {
@@ -64,8 +69,8 @@ export const HintNotification = () => {
   }, [error]);
 
   useEffect(() => {
-    const latest = dialogs.at(-1);
-    if (latest) {
+    const show = (latest: typeof duelChatLog.latest) => {
+      if (!latest) return;
       notiApi.open({
         className: styles.chat,
         message: (
@@ -76,8 +81,10 @@ export const HintNotification = () => {
         ),
         description: latest.content,
       });
-    }
-  }, [dialogs]);
+    };
+    show(duelChatLog.latest);
+    return subscribeKey(duelChatLog, "latest", show);
+  }, [notiApi]);
 
   return (
     <>

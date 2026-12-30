@@ -1,9 +1,15 @@
-// 触屏设备原生惯性滚动容器样式：保留系统级动量滚动与细微浅蓝滚动条，并覆盖 overlayscrollbars.css 的 overflow: hidden !important。
+// 保留系统惯性滚动，并覆盖 OverlayScrollbars 的全局滚动样式。
 .native {
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: auto;
   scrollbar-width: thin;
-  scrollbar-color: #86b3d470 transparent;
+  --native-scroll-thumb: rgba(140, 198, 255, 0.42);
+  scrollbar-color: var(--native-scroll-thumb) transparent;
+  scrollbar-gutter: stable;
+
+  &:hover {
+    --native-scroll-thumb: rgba(140, 198, 255, 0.66);
+  }
 
   &[data-native-overflow-x="hidden"] {
     overflow-x: hidden !important;
@@ -32,8 +38,8 @@
   }
 
   &::-webkit-scrollbar {
-    width: 4px;
-    height: 4px;
+    width: 6px;
+    height: 6px;
   }
 
   &::-webkit-scrollbar-track {
@@ -42,6 +48,64 @@
 
   &::-webkit-scrollbar-thumb {
     border-radius: 999px;
-    background: #86b3d470;
+    background: var(--native-scroll-thumb);
+  }
+}
+
+:global([data-overlayscrollbars="native"][data-native-rail]) {
+  position: relative;
+
+  &:global([data-native-rail="y"]) {
+    padding-inline-end: 8px;
+  }
+
+  > .native {
+    scrollbar-width: none;
+    scrollbar-gutter: auto;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+  }
+}
+
+:global([data-neos-native-scroll-rail][data-axis]) {
+  position: absolute;
+  visibility: hidden;
+  opacity: 1;
+  padding: 0;
+  z-index: 1;
+  background: #a5dcff26;
+  border-radius: 999px;
+  pointer-events: none;
+
+  > :global(.os-scrollbar-handle[data-native-rail-thumb]) {
+    position: absolute;
+    inset: 0;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+    background: rgba(140, 198, 255, 0.6);
+    transform-origin: left top;
+    pointer-events: auto;
+    touch-action: none;
+    cursor: grab;
+    transition: none;
+
+    &:hover, &:active {
+      background: rgba(140, 198, 255, 0.85);
+    }
+  }
+
+  &:global([data-axis="x"]) {
+    inset: auto 2px 3px;
+    height: 6px;
+  }
+
+  &:global([data-axis="y"]) {
+    inset: 2px 0 2px auto;
+    width: 6px;
   }
 }

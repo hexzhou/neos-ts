@@ -46,6 +46,7 @@ export class CardSelectionProcess<T extends Candidate> {
     valid: false,
   });
   private submitting = false;
+  private readonly selectedIndices = new Set<number>();
   private presentation?: {
     preselect?: boolean;
     eligible?(): boolean;
@@ -140,10 +141,16 @@ export class CardSelectionProcess<T extends Candidate> {
     )
       return false;
     const selected = this.state.selected;
-    if (selected.includes(index))
+    if (this.selectedIndices.delete(index)) {
       this.state.selected = selected.filter((value) => value !== index);
-    else if (this.replacesSelection()) this.state.selected = [index];
-    else selected.push(index);
+    } else if (this.replacesSelection()) {
+      this.selectedIndices.clear();
+      this.selectedIndices.add(index);
+      this.state.selected = [index];
+    } else {
+      this.selectedIndices.add(index);
+      selected.push(index);
+    }
     this.refreshValidity();
     this.presentation?.refresh?.();
     if (initiator) this.onAction?.(selectionPrompt(request), initiator, "edit");
@@ -153,7 +160,18 @@ export class CardSelectionProcess<T extends Candidate> {
   canChoose(index: number) {
     const request = this.state.request;
     if (!this.state.active || !request?.selectables[index]) return false;
-    if (this.state.selected.includes(index) || request.single) return true;
+    if (this.selectedIndices.has(index) || request.single) return true;
+    if (
+      request.selectionKind !== "sum" &&
+      request.selectionKind !== "tribute" &&
+      !request.totalLevels
+    ) {
+      return (
+        (this.replacesSelection() || this.selectedIndices.size < request.max) &&
+        request.min <= request.max &&
+        request.min <= request.selectables.length
+      );
+    }
     // 多选候选只有还能补成合法组合时才可选；单选替换时重新计算组合。
     const next = this.replacesSelection()
       ? [request.selectables[index]]
@@ -161,7 +179,7 @@ export class CardSelectionProcess<T extends Candidate> {
     const remaining = request.selectables.filter(
       (_, i) =>
         i !== index &&
-        (this.replacesSelection() || !this.state.selected.includes(i)),
+        (this.replacesSelection() || !this.selectedIndices.has(i)),
     );
     return canCompleteSelection(next, remaining, request.mustSelects, request);
   }
@@ -288,6 +306,7 @@ export class CardSelectionProcess<T extends Candidate> {
     const resolve = this.submitting ? undefined : this.resolve;
     const presentation = this.presentation;
     this.complete = this.resolve = this.presentation = undefined;
+    this.selectedIndices.clear();
     this.submitting = false;
     this.state.active = false;
     this.state.request = undefined;

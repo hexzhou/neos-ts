@@ -4,7 +4,6 @@ import { ygopro } from "@/api";
 import { fitTargetRows, FULL_HAND_DESIGN_HEIGHT } from "@/hook/viewportScale";
 import { isMe } from "@/stores";
 
-import { isTouchDuel } from "../../useDecisionPriority";
 import { matConfig } from "../css";
 import { fieldPoint } from "../fieldGeometry";
 
@@ -33,8 +32,8 @@ export function usePickerBoard(
   picker: HTMLDivElement | null,
   slots: readonly Slot[],
   folded: boolean,
+  touch: boolean,
 ) {
-  const [touch, setTouch] = useState(isTouchDuel);
   const [crowded, setCrowded] = useState(false);
   // Moving the opponent's back row or hand below the picker would push
   // our hand behind the toolbar. Let those rows flank the picker instead.
@@ -43,21 +42,30 @@ export function usePickerBoard(
       !isMe(controller) &&
       (zone === ygopro.CardZone.SZONE || zone === ygopro.CardZone.HAND),
   );
-  const rows = slots.flatMap(targetRow);
+  const rows = touch ? slots.flatMap(targetRow) : [];
   const first = Math.min(...rows);
   const last = Math.max(...rows);
   useLayoutEffect(() => {
+    if (!touch || !picker || folded) return;
     const rail = picker?.parentElement;
-    if (!picker || !rail || first >= last) return;
+    const board = document.getElementById("root");
+    if (!rail || !board) return;
     const root = document.documentElement;
     const clear = () => {
-      root.style.removeProperty("--picker-offset");
-      root.style.removeProperty("--picker-zoom");
+      board.style.removeProperty("--picker-offset");
+      board.style.removeProperty("--picker-zoom");
     };
+    const reset = () => {
+      if (board.style.getPropertyValue("--picker-offset") !== "0 0px")
+        board.style.setProperty("--picker-offset", "0 0px");
+      if (board.style.getPropertyValue("--picker-zoom"))
+        board.style.removeProperty("--picker-zoom");
+    };
+    if (first >= last || centered) {
+      reset();
+      return clear;
+    }
     const resize = () => {
-      const mobile = isTouchDuel();
-      setTouch(mobile);
-      if (!mobile || folded || centered) return clear();
       const surface = document.body.getBoundingClientRect();
       const center = surface.top + surface.height / 2;
       const bottom = root.hasAttribute("data-duel-portrait")
@@ -73,24 +81,27 @@ export function usePickerBoard(
         scale,
       );
       setCrowded(!fit);
-      if (!fit) return clear();
+      if (!fit) return reset();
       const { zoom, offset } = fit;
       // The duel root has no transform, so the mat translation uses CSS pixels.
-      root.style.setProperty("--picker-offset", offset * scale + "px");
-      root.style.setProperty("--picker-zoom", String(zoom));
+      const offsetValue = "0 " + offset * scale + "px";
+      const zoomValue = String(zoom);
+      if (board.style.getPropertyValue("--picker-offset") !== offsetValue)
+        board.style.setProperty("--picker-offset", offsetValue);
+      if (board.style.getPropertyValue("--picker-zoom") !== zoomValue)
+        board.style.setProperty("--picker-zoom", zoomValue);
     };
     // An orientation change can update the board scale after the body resizes.
     const observer = new ResizeObserver(resize);
     observer.observe(picker);
     observer.observe(rail);
     observer.observe(document.body);
-    const board = document.getElementById("root");
-    if (board) observer.observe(board);
+    observer.observe(board);
     resize();
     return () => {
       observer.disconnect();
       clear();
     };
-  }, [picker, first, last, folded, centered]);
-  return { touch, crowded: crowded || centered, centered };
+  }, [picker, first, last, folded, centered, touch]);
+  return { crowded: crowded || centered, centered };
 }

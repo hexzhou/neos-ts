@@ -887,29 +887,30 @@ export namespace ygopro {
 
     export namespace MsgUpdateData {
       export class Action {
-        code: number = 0;
+        // A sparse query omits fields with -1; zero can clear a card or stat.
+        code: number = -1;
         location?: CardLocation;
-        alias: number = 0;
-        type_: number = 0;
-        level: number = 0;
-        rank: number = 0;
-        attribute: number = 0;
-        race: number = 0;
-        attack: number = 0;
-        defense: number = 0;
-        base_attack: number = 0;
-        base_defense: number = 0;
-        reason: number = 0;
-        reason_card: number = 0;
+        alias: number = -1;
+        type_: number = -1;
+        level: number = -1;
+        rank: number = -1;
+        attribute: number = -1;
+        race: number = -1;
+        attack: number = -1;
+        defense: number = -1;
+        base_attack: number = -1;
+        base_defense: number = -1;
+        reason: number = -1;
+        reason_card: number = -1;
         equip_card?: CardLocation;
         target_cards: CardLocation[] = [];
         overlay_cards: number[] = [];
         counters: Map<number, number> = new Map<number, number>();
-        owner: number = 0;
-        status: number = 0;
-        lscale: number = 0;
-        rscale: number = 0;
-        link: number = 0;
+        owner: number = -1;
+        status: number = -1;
+        lscale: number = -1;
+        rscale: number = -1;
+        link: number = -1;
         clear?: boolean;
         queryFlags?: number;
         updatesPosition?: boolean;
@@ -919,6 +920,27 @@ export namespace ygopro {
           target?: CardLocation;
         };
         constructor(fields: Partial<Action>) {
+          if (fields.clear || fields.relationUpdate) {
+            // Keep the decoded shape of clear and relation records. They do not apply stats.
+            this.code = 0;
+            this.alias = 0;
+            this.type_ = 0;
+            this.level = 0;
+            this.rank = 0;
+            this.attribute = 0;
+            this.race = 0;
+            this.attack = 0;
+            this.defense = 0;
+            this.base_attack = 0;
+            this.base_defense = 0;
+            this.reason = 0;
+            this.reason_card = 0;
+            this.owner = 0;
+            this.status = 0;
+            this.lscale = 0;
+            this.rscale = 0;
+            this.link = 0;
+          }
           Object.assign(this, fields);
         }
       }

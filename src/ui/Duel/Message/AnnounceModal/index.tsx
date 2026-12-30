@@ -1,9 +1,11 @@
 import { SearchOutlined } from "@ant-design/icons";
 import classNames from "classnames";
 import React, {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -27,18 +29,24 @@ const PAGE_SIZE = 30;
 const SCOPE_DEBOUNCE_MS = 60;
 
 export const AnnounceModal: React.FC = () => {
+  const id = useSnapshot(declarationState).request?.id;
+  const namesOnly = useRef(false);
+  return id === undefined ? null : (
+    <AnnounceContent key={id} namesOnly={namesOnly} />
+  );
+};
+
+function AnnounceContent({
+  namesOnly,
+}: {
+  namesOnly: React.MutableRefObject<boolean>;
+}) {
   const { request: snapshot } = useSnapshot(declarationState);
   const selected = snapshot?.state.selected;
-  // 快照仅用于订阅，事件校验必须捕获可与当前请求直接比较的代理对象。
-  const request = declarationState.request;
-  const activeReq = request;
-  const [searchWord, setSearchWord] = useState("");
-  const [namesOnly, setNamesOnly] = useState(false);
-  const { t } = useTranslation("BuildDeck");
+  const activeReq = declarationState.request;
   const [cardList, setCardList] = useState<CardMeta[]>([]);
   const [page, setPage] = useState(1);
   const containerRef = useRef<HTMLDivElement>(null);
-  const composing = useRef(false);
   const searchSeqRef = useRef(0);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
@@ -46,7 +54,10 @@ export const AnnounceModal: React.FC = () => {
   const resultSeq = searchSeqRef.current;
 
   const pageStart = (page - 1) * PAGE_SIZE;
-  const visibleCards = cardList.slice(pageStart, pageStart + PAGE_SIZE);
+  const visibleCards = useMemo(
+    () => cardList.slice(pageStart, pageStart + PAGE_SIZE),
+    [cardList, pageStart],
+  );
   const selectionOnPage = visibleCards.some((card) => card.id === selected?.id);
 
   useLayoutEffect(() => {
@@ -61,55 +72,55 @@ export const AnnounceModal: React.FC = () => {
     searchSeqRef.current += 1;
   }, []);
 
-  const scheduleSearch = (
-    word: string,
-    scopeNamesOnly: boolean,
-    debounceMs = 0,
-  ) => {
-    if (
-      !activeReq ||
-      declarationState.request !== activeReq ||
-      !activeReq.current()
-    )
-      return;
-    cancelPendingSearch();
-    const seq = searchSeqRef.current;
-    activeReq.select();
-    setCardList([]);
-    setPage(1);
+  const scheduleSearch = useCallback(
+    (word: string, scopeNamesOnly: boolean, debounceMs = 0) => {
+      if (
+        !activeReq ||
+        declarationState.request !== activeReq ||
+        !activeReq.current()
+      )
+        return;
+      cancelPendingSearch();
+      const seq = searchSeqRef.current;
+      activeReq.select();
+      setCardList([]);
+      setPage(1);
 
-    const isCurrent = () =>
-      seq === searchSeqRef.current &&
-      declarationState.request === activeReq &&
-      activeReq.current();
-    const executeSearch = async () => {
-      if (!isCurrent()) return;
-      const legalCards = activeReq.searchAsync
-        ? await activeReq.searchAsync(word, scopeNamesOnly)
-        : activeReq.search(word, scopeNamesOnly);
-      if (isCurrent()) setCardList(legalCards);
-    };
-    if (debounceMs > 0) {
-      debounceTimerRef.current = setTimeout(() => {
-        debounceTimerRef.current = undefined;
+      const isCurrent = () =>
+        seq === searchSeqRef.current &&
+        declarationState.request === activeReq &&
+        activeReq.current();
+      const executeSearch = async () => {
+        if (!isCurrent()) return;
+        const legalCards = activeReq.searchAsync
+          ? await activeReq.searchAsync(word, scopeNamesOnly)
+          : activeReq.search(word, scopeNamesOnly);
+        if (isCurrent()) setCardList(legalCards);
+      };
+      if (debounceMs > 0) {
+        debounceTimerRef.current = setTimeout(() => {
+          debounceTimerRef.current = undefined;
+          void executeSearch();
+        }, debounceMs);
+      } else {
         void executeSearch();
-      }, debounceMs);
-    } else {
-      void executeSearch();
-    }
-  };
+      }
+    },
+    [activeReq, cancelPendingSearch],
+  );
 
-  const handleSearch = () => {
-    scheduleSearch(searchWord, namesOnly, 0);
-  };
-
-  useLayoutEffect(() => {
-    cancelPendingSearch();
-    setSearchWord("");
-    setCardList([]);
-    setPage(1);
-    composing.current = false;
-  }, [snapshot?.id, cancelPendingSearch]);
+  const selectCard = useCallback(
+    (item?: CardMeta) => {
+      if (
+        activeReq &&
+        declarationState.request === activeReq &&
+        activeReq.current() &&
+        resultSeq === searchSeqRef.current
+      )
+        activeReq.select(item);
+    },
+    [activeReq, resultSeq],
+  );
 
   useEffect(() => () => cancelPendingSearch(), [cancelPendingSearch]);
 
@@ -118,7 +129,7 @@ export const AnnounceModal: React.FC = () => {
       movable
       className={classNames(dialogStyles.listDialog, styles.announce)}
       title={i18next.t("Duel:Announce")}
-      open={!!request}
+      open
       footer={
         <Button
           type="primary"
@@ -144,51 +155,7 @@ export const AnnounceModal: React.FC = () => {
         className={styles.container}
         data-testid="duel-announce-modal"
       >
-        <div className={styles.search}>
-          <Input
-            className={styles.input}
-            data-testid="duel-announce-search"
-            aria-label={i18next.t("Duel:AnnounceSearch")}
-            placeholder={i18next.t("Duel:AnnounceHint")}
-            variant="borderless"
-            value={searchWord}
-            onChange={(e) => setSearchWord(e.target.value)}
-            suffix={
-              <Button
-                data-testid="duel-announce-search-submit"
-                aria-label={i18next.t("Duel:SearchCards")}
-                type="text"
-                icon={<SearchOutlined />}
-                onClick={() => handleSearch()}
-              />
-            }
-            onCompositionStart={() => (composing.current = true)}
-            onCompositionEnd={() => (composing.current = false)}
-            onKeyDown={(event) => {
-              if (
-                event.key === "Enter" &&
-                !composing.current &&
-                !event.nativeEvent.isComposing &&
-                event.nativeEvent.keyCode !== 229
-              ) {
-                event.preventDefault();
-                handleSearch();
-              }
-            }}
-            allowClear
-          />
-          <Checkbox
-            data-testid="duel-announce-name-only"
-            checked={namesOnly}
-            onChange={(event) => {
-              const checked = event.target.checked;
-              setNamesOnly(checked);
-              scheduleSearch(searchWord, checked, SCOPE_DEBOUNCE_MS);
-            }}
-          >
-            {t("SearchNameOnly")}
-          </Checkbox>
-        </div>
+        <AnnounceSearchInput namesOnly={namesOnly} search={scheduleSearch} />
         <div className={styles.summary} role="status" aria-live="polite">
           <span data-testid="duel-announce-results-count">
             {i18next.t("Duel:Found", { count: cardList.length })}
@@ -206,54 +173,12 @@ export const AnnounceModal: React.FC = () => {
               : i18next.t("Duel:NoneSelected")}
           </span>
         </div>
-        <div
+        <AnnounceResultList
           key={page}
-          className={styles.results}
-          data-testid="duel-announce-results"
-        >
-          <ul className="neos-list">
-            {visibleCards.map((item) => (
-              <li
-                key={item.id}
-                className={styles.row}
-                data-testid="duel-announce-card-option"
-                data-card-code={item.id}
-              >
-                <Checkbox
-                  className={styles.option}
-                  aria-label={
-                    item.text.name ||
-                    i18next.t("Match:AIPreviewCard", { code: item.id })
-                  }
-                  checked={item.id === selected?.id}
-                  onChange={(event) => {
-                    if (
-                      !activeReq ||
-                      declarationState.request !== activeReq ||
-                      !activeReq.current()
-                    )
-                      return;
-                    if (resultSeq !== searchSeqRef.current) return;
-                    activeReq.select(event.target.checked ? item : undefined);
-                  }}
-                >
-                  <YgoCard
-                    className={styles.card}
-                    code={item.id}
-                    loading="lazy"
-                  />
-                  <span className={styles.description}>
-                    <strong>{quoteCardName(item.text.name)}</strong>
-                    <span>
-                      {(item.text.desc ?? "").substring(0, MAX_DESC_LEN)}
-                      {(item.text.desc?.length ?? 0) > MAX_DESC_LEN && "…"}
-                    </span>
-                  </span>
-                </Checkbox>
-              </li>
-            ))}
-          </ul>
-        </div>
+          cards={visibleCards}
+          selected={selected?.id}
+          choose={selectCard}
+        />
         {cardList.length > PAGE_SIZE && (
           <Pagination
             className={styles.pagination}
@@ -266,6 +191,129 @@ export const AnnounceModal: React.FC = () => {
       </div>
     </NeosModal>
   );
-};
+}
+
+function AnnounceSearchInput({
+  namesOnly,
+  search,
+}: {
+  namesOnly: React.MutableRefObject<boolean>;
+  search: (value: string, namesOnly: boolean, debounce?: number) => void;
+}) {
+  const [searchWord, setSearchWord] = useState("");
+  const [scope, setScope] = useState(namesOnly.current);
+  const composing = useRef(false);
+  const { t } = useTranslation("BuildDeck");
+  const handleSearch = () => search(searchWord, scope);
+  return (
+    <div className={styles.search}>
+      <Input
+        className={styles.input}
+        data-testid="duel-announce-search"
+        aria-label={i18next.t("Duel:AnnounceSearch")}
+        placeholder={i18next.t("Duel:AnnounceHint")}
+        variant="borderless"
+        value={searchWord}
+        onChange={(e) => setSearchWord(e.target.value)}
+        suffix={
+          <Button
+            data-testid="duel-announce-search-submit"
+            aria-label={i18next.t("Duel:SearchCards")}
+            type="text"
+            icon={<SearchOutlined />}
+            onClick={() => handleSearch()}
+          />
+        }
+        onCompositionStart={() => (composing.current = true)}
+        onCompositionEnd={() => (composing.current = false)}
+        onKeyDown={(event) => {
+          if (
+            event.key === "Enter" &&
+            !composing.current &&
+            !event.nativeEvent.isComposing &&
+            event.nativeEvent.keyCode !== 229
+          ) {
+            event.preventDefault();
+            handleSearch();
+          }
+        }}
+        allowClear
+      />
+      <Checkbox
+        data-testid="duel-announce-name-only"
+        checked={scope}
+        onChange={(event) => {
+          const checked = event.target.checked;
+          namesOnly.current = checked;
+          setScope(checked);
+          search(searchWord, checked, SCOPE_DEBOUNCE_MS);
+        }}
+      >
+        {t("SearchNameOnly")}
+      </Checkbox>
+    </div>
+  );
+}
+
+const AnnounceResultList = memo(function AnnounceResultList({
+  cards,
+  selected,
+  choose,
+}: {
+  cards: readonly CardMeta[];
+  selected?: number;
+  choose: (card?: CardMeta) => void;
+}) {
+  return (
+    <div className={styles.results} data-testid="duel-announce-results">
+      <ul className="neos-list">
+        {cards.map((item) => (
+          <AnnounceResultOption
+            key={item.id}
+            item={item}
+            selected={item.id === selected}
+            choose={choose}
+          />
+        ))}
+      </ul>
+    </div>
+  );
+});
+
+const AnnounceResultOption = memo(function AnnounceResultOption({
+  item,
+  selected,
+  choose,
+}: {
+  item: CardMeta;
+  selected: boolean;
+  choose: (card?: CardMeta) => void;
+}) {
+  return (
+    <li
+      className={styles.row}
+      data-testid="duel-announce-card-option"
+      data-card-code={item.id}
+    >
+      <Checkbox
+        className={styles.option}
+        aria-label={
+          item.text.name || i18next.t("Match:AIPreviewCard", { code: item.id })
+        }
+        checked={selected}
+        onChange={(event) => choose(event.target.checked ? item : undefined)}
+      >
+        <YgoCard className={styles.card} code={item.id} loading="lazy" />
+        <span className={styles.description}>
+          <strong>{quoteCardName(item.text.name)}</strong>
+          <span>
+            {(item.text.desc ?? "").substring(0, MAX_DESC_LEN)}
+            {(item.text.desc?.length ?? 0) > MAX_DESC_LEN && "…"}
+          </span>
+        </span>
+      </Checkbox>
+    </li>
+  );
+});
 
 export { displayAnnounceModal } from "@/service/duel/decisions";

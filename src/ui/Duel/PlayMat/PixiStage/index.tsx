@@ -9,13 +9,13 @@ import { replayStore } from "@/stores";
 import { connectionStore } from "@/stores/connectionStore";
 import { fieldInspection } from "@/stores/fieldInspection";
 
-import { FieldArtwork } from "../Bg/FieldArtwork";
 import matStyles from "../Mat/index.module.scss";
 import { FieldControls } from "../Menu";
 import { SummonEffect } from "../SummonEffect";
 import { ZoneCounts } from "../ZoneCounts";
 import { isRestoringReplayBoard } from "./anchorBoard";
 import { PixiDuelAnimator } from "./animator";
+import { FieldArtworkMarkers } from "./FieldArtworkMarkers";
 import { HitAnchorLayer } from "./HitAnchorLayer";
 import styles from "./index.module.scss";
 import { PixiDuelCanvas } from "./PixiDuelCanvas";
@@ -94,7 +94,7 @@ export const PixiMatStage: React.FC<PixiMatStageProps> = ({
         <div
           className={`${matStyles.plane} duel-mat-plane ${styles.flatPlane}`}
         >
-          <FieldArtwork />
+          <FieldArtworkMarkers />
           <FieldControls />
           <ZoneCounts />
           <SummonEffect />

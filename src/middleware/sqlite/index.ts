@@ -9,7 +9,7 @@
 import type { SqlJsStatic } from "sql.js";
 
 import { isSuperReleaseCard } from "@/api";
-import type { CardMeta } from "@/api/cards";
+import type { CardMeta, ReadonlyCardMeta } from "@/api/cards";
 import {
   columnarCacheKey,
   type ColumnarFingerprint,
@@ -17,7 +17,6 @@ import {
 import {
   type ColumnarMemoryStats,
   compileCardColumnarBlob,
-  constructCardMeta,
   CoreColumnarView,
   fingerprintArrayBuffer,
   FullColumnarView,
@@ -79,6 +78,10 @@ let activeInitAbort: AbortController | undefined;
 
 /** 主线程常驻的紧凑二进制列式卡库视图（约 6 MiB 纯 ArrayBuffer，0 个常驻卡片 JS 对象） */
 let coreView: CoreColumnarView | undefined;
+
+export function readCardReadonly(code: number): ReadonlyCardMeta | undefined {
+  return coreView?.fetchCardReadonly(code, isSuperReleaseCard(code));
+}
 /** 当前主线程已挂载列式视图对应的卡库语种 */
 let activeCoreLocale: string | undefined;
 /** 标记常驻 cardDb.worker.ts 是否已挂载完整 FullColumnarView */
@@ -556,13 +559,8 @@ function helper<T extends sqliteCmd>(action: sqliteAction<T>) {
       if (coreView && action.payload && action.payload.id) {
         const code = action.payload.id;
 
-        const { data, text } = coreView.readDisplayCard(
-          code,
-          isSuperReleaseCard(code),
-        );
-
         return {
-          selectResult: constructCardMeta(code, data, text),
+          selectResult: coreView.fetchCard(code, isSuperReleaseCard(code)),
         };
       } else {
         if (action.payload?.id !== 0) {

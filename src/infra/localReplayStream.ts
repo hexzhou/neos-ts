@@ -1,4 +1,4 @@
-import { subscribe } from "valtio";
+import { proxy, subscribe } from "valtio";
 
 import { fetchCard } from "@/api/cards";
 import { hintZones } from "@/api/duelHints";
@@ -20,7 +20,7 @@ import { genCard, wrapCardMeta } from "@/service/utils/genCard";
 import { cardStore } from "@/stores/cardStore";
 import { resetDuelDialogs } from "@/stores/duelDialogs";
 import { historyStore } from "@/stores/historyStore";
-import { matStore } from "@/stores/matStore";
+import { isMe, matStore } from "@/stores/matStore";
 import { placeStore } from "@/stores/placeStore";
 import {
   type BoardLayoutSnapshot,
@@ -29,6 +29,9 @@ import {
   computeCardsNeedingSpringSync,
   DuelCheckpointCache,
   type DuelStoreAdapter,
+  flipReplayViewInPlace,
+  type HintHistory,
+  mirrorReplayHistoryItem,
   reconcileDuelCheckpoint,
   ReplayHistoryLog,
   shouldCaptureCheckpoint,
@@ -199,10 +202,43 @@ export class LocalReplayStream {
     let appliedSwapped = replayStore.swapped;
     let beforeLayout: BoardLayoutSnapshot | undefined;
     let swappedChanged = false;
+    let historySource: typeof historyStore.historys | undefined;
+    let mirroredHistory = proxy<HintHistory[]>([]);
+
+    const prepareMirroredHistory = () => {
+      const current = historyStore.historys;
+      if (
+        historySource !== current ||
+        mirroredHistory.length > current.length
+      ) {
+        historySource = current;
+        mirroredHistory = proxy<HintHistory[]>([]);
+      }
+      if (mirroredHistory.length === current.length) return;
+      const { FirstStrike, SecondStrike } =
+        ygopro.StocGameMessage.MsgStart.PlayerType;
+      const { selfType, observerSide } = matStore;
+      const reverse = {
+        selfType:
+          selfType === FirstStrike
+            ? SecondStrike
+            : selfType === SecondStrike
+            ? FirstStrike
+            : selfType,
+        observerSide: observerSide ^ 1,
+      };
+      const isMine = (controller: number) => isMe(controller, reverse);
+      for (let i = mirroredHistory.length; i < current.length; i++) {
+        mirroredHistory.push(
+          mirrorReplayHistoryItem(current[i], hintZones, isMine),
+        );
+      }
+    };
 
     return {
       afterDispatch: (index, gameMsg) => {
         appliedSwapped = replayStore.swapped;
+        prepareMirroredHistory();
         if (!shouldCaptureCheckpoint(index, gameMsg)) return;
         const checkpoint = captureDuelCheckpoint(
           adapter,
@@ -211,6 +247,25 @@ export class LocalReplayStream {
           historyLog,
         );
         cache.set(checkpoint);
+      },
+      flipView: () => {
+        if (
+          !hasReplayLayoutOwner() ||
+          mountedCards.size === 0 ||
+          !replayStore.game ||
+          replayStore.swapped === appliedSwapped ||
+          placeStore.cancelPlacement ||
+          historySource !== historyStore.historys ||
+          mirroredHistory.length !== historySource.length
+        )
+          return false;
+        const previousHistory = historySource;
+        if (!flipReplayViewInPlace(adapter, mirroredHistory)) return false;
+        resetDuelDialogs("replay-view");
+        historySource = historyStore.historys;
+        mirroredHistory = previousHistory;
+        appliedSwapped = replayStore.swapped;
+        return true;
       },
       prepareSeek: (target) => {
         const checkpoint = cache.findNearest(target);
@@ -254,6 +309,7 @@ export class LocalReplayStream {
         };
       },
       afterSeekReconcile: async (inPlace) => {
+        prepareMirroredHistory();
         // 精确命中快照时不会再次分发提示，增量重建也只展示目标帧的详情。
         const hint = matStore.hint;
         const code = hint.detailCardCode;
@@ -298,6 +354,8 @@ export class LocalReplayStream {
         historyLog.clear();
         beforeLayout = undefined;
         swappedChanged = false;
+        historySource = undefined;
+        mirroredHistory = proxy<HintHistory[]>([]);
       },
     };
   }

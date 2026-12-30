@@ -7,7 +7,7 @@ export default (
 ) => {
   console.info(`<ChainEnd>chain has been end`);
   const context = container.context;
-  context.matStore.chainCards = [];
+  if (context.matStore.chainCards.length) context.matStore.chainCards = [];
 
   while (true) {
     const chain = context.matStore.chains.pop();
@@ -24,9 +24,7 @@ export default (
   }
 
   // targeted 表示本次连锁的效果对象，连锁结束时清除，独立于玩家选卡的蓝框。
-  //
-  // TODO: 这里每次都要全部遍历一遍，后续可以优化下
   for (const card of context.cardStore.inner) {
-    card.targeted = false;
+    if (card.targeted) card.targeted = false;
   }
 };

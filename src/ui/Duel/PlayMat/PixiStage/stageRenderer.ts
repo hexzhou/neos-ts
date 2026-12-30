@@ -1,4 +1,3 @@
-import availableArt from "neos-filed/artwork/manifest.json";
 import {
   Application,
   Container,
@@ -13,7 +12,6 @@ import {
 import { subscribe } from "valtio";
 
 import { getCardImgUrl, ygopro } from "@/api";
-import { duelAssetUrl } from "@/api/duelAssets";
 import { isExtraDeckCard } from "@/common";
 import { useConfig } from "@/config";
 import { cardImageRegistry } from "@/infra/cardImageRegistry";
@@ -30,6 +28,10 @@ import { appearanceStore, sleeveUrl } from "@/stores/appearanceStore";
 import { fieldInspection } from "@/stores/fieldInspection";
 import { settingStore } from "@/stores/settingStore";
 
+import {
+  fieldArtworkCode,
+  fieldArtworkSources,
+} from "../Bg/fieldArtworkSources";
 import {
   directAttackPoint,
   faceupField,
@@ -72,23 +74,25 @@ import { StaticLayerCache } from "./staticLayerCache";
 
 const { DECK, EXTRA, GRAVE, HAND, MZONE, REMOVED, SZONE, TZONE } =
   ygopro.CardZone;
-const {
-  FACEUP,
-  FACEUP_ATTACK,
-  FACEUP_DEFENSE,
-  FACEDOWN,
-  FACEDOWN_ATTACK,
-  FACEDOWN_DEFENSE,
-} = ygopro.CardPosition;
+const { FACEDOWN, FACEDOWN_ATTACK, FACEDOWN_DEFENSE } = ygopro.CardPosition;
 
-const AVAILABLE_FIELD_ART = new Set<number>(availableArt);
 const BOARD_ZONES = [
   computeBoardZoneGeometries(0),
   computeBoardZoneGeometries(1),
 ];
 const PILE_ZONES = [DECK, EXTRA, GRAVE, REMOVED];
+function pileKey(controller: number, zone: number): number {
+  return controller * 256 + zone;
+}
+function materialKey(
+  controller: number,
+  zone: number,
+  sequence: number,
+): number {
+  return pileKey(controller, zone) * 256 + sequence;
+}
 const PILE_KEYS = [0, 1].flatMap((controller) =>
-  PILE_ZONES.map((zone) => `${controller}-${zone}`),
+  PILE_ZONES.map((zone) => pileKey(controller, zone)),
 );
 const HIGHLIGHT = 1;
 const DISABLED = 2;
@@ -221,6 +225,8 @@ interface CardVisualSlot {
   mesh: PerspectiveMesh;
   previewSprite: Sprite;
   previewMesh?: PerspectiveMesh;
+  activePreview?: Sprite | PerspectiveMesh;
+  previewStart: number;
   disabledSprite: Sprite;
   rims: Sprite[];
   quad?: ProjectedCardQuad;
@@ -233,8 +239,28 @@ interface CardVisualSlot {
 }
 
 interface CardOverlayBatch {
+  root: Container;
   graphics: Graphics;
+  breath: Graphics;
+  stream: Graphics;
+  streamSlots: CardVisualSlot[];
   cache: StaticLayerCache;
+}
+
+function createCardOverlayBatch(): CardOverlayBatch {
+  const root = new Container();
+  const graphics = new Graphics();
+  const breath = new Graphics();
+  const stream = new Graphics();
+  root.addChild(breath, graphics, stream);
+  return {
+    root,
+    graphics,
+    breath,
+    stream,
+    streamSlots: [],
+    cache: new StaticLayerCache(),
+  };
 }
 
 interface ShardMeshSlot {
@@ -273,14 +299,6 @@ function previewBrightness(elapsed: number): number {
     t -= error / (1.26 + 1.56 * t * (t - 1));
   }
   return 0.5 + 0.4 * t * t * (3 - 2 * t);
-}
-
-function isFaceupPosition(position: ygopro.CardPosition): boolean {
-  return (
-    position === FACEUP ||
-    position === FACEUP_ATTACK ||
-    position === FACEUP_DEFENSE
-  );
 }
 
 function isFacedownPosition(position: ygopro.CardPosition): boolean {
@@ -487,11 +505,7 @@ export class PixiDuelStageRenderer {
   private stackShuffleLayer = new Container();
   private overlayUnderlayLayer = new Container();
   private cardLayer = new Container();
-  private cardOverlayGraphics = new Graphics();
-  private readonly cardOverlayBatch: CardOverlayBatch = {
-    graphics: this.cardOverlayGraphics,
-    cache: new StaticLayerCache(),
-  };
+  private readonly cardOverlayBatch = createCardOverlayBatch();
   private relationGraphics = new Graphics();
   private combatTextLayer = new Container();
   private vfxShardLayer = new Container();
@@ -509,9 +523,19 @@ export class PixiDuelStageRenderer {
   );
   private readonly pileTops: (string | undefined)[] = [];
   private hasBoardGlow = false;
+  private hasPlacementChoice = false;
   private hasContinuousVisuals = false;
-  private readonly piles = new Map<string, PileVisual>();
-  private readonly pilePool = new Map<string, PileVisual>(
+  private readonly breathingRims: Array<Sprite | Graphics> = [];
+  private readonly breathingPreviews: CardVisualSlot[] = [];
+  private readonly breathingGridGlows: Graphics[] = [];
+  private readonly streamingBatches: CardOverlayBatch[] = [];
+  private readonly cardByUuid = new Map<string, CardType>();
+  private readonly relationshipCards: CardType[] = [];
+  private readonly fieldCodes = [0, 0];
+  private glowingPiles = 0;
+  private setShuffleBase = 50;
+  private readonly piles = new Map<number, PileVisual>();
+  private readonly pilePool = new Map<number, PileVisual>(
     PILE_KEYS.map((key) => [
       key,
       { cards: [], topIndex: -1, restingCount: 0, shuffling: false },
@@ -523,8 +547,8 @@ export class PixiDuelStageRenderer {
   private activeInspected?: string | null;
   private readonly activeRelations: ReturnType<typeof fieldRelations> = [];
   private readonly activeRelationUuids = new Set<string>();
-  private readonly overlayCounts = new Map<string, number>();
-  private readonly animatingOverlayHosts = new Set<string>();
+  private readonly overlayCounts = new Map<number, number>();
+  private readonly animatingOverlayHosts = new Set<number>();
 
   private fieldSprites: FieldArtVisualSet | null = null;
   private readonly cardSlotPool: CardVisualSlot[] = [];
@@ -546,6 +570,7 @@ export class PixiDuelStageRenderer {
   private readonly overlayUnderlaySprites: Sprite[] = [];
   private readonly shardMeshPool: ShardMeshSlot[] = [];
   private readonly destructionStates: DestructionVisualState[] = [];
+  private readonly visualPose = createCardPose3D();
   private readonly auxPose = createCardPose3D();
   private readonly auxQuad = createProjectedCardQuad();
   private readonly stackBottomQuad = createProjectedCardQuad();
@@ -564,7 +589,8 @@ export class PixiDuelStageRenderer {
   private height = 720;
   private contextLost = false;
   private destroyed = false;
-  private needsRedraw = true;
+  private sceneDirty = true;
+  private motionInProgress = false;
   private hintExpiresAt = 0;
   private hintTimestamp?: number;
   private hintView = 0;
@@ -662,7 +688,7 @@ export class PixiDuelStageRenderer {
       this.stackShuffleLayer,
       this.overlayUnderlayLayer,
       this.cardLayer,
-      this.cardOverlayGraphics,
+      this.cardOverlayBatch.root,
       this.relationGraphics,
       this.combatTextLayer,
       this.vfxShardLayer,
@@ -680,34 +706,30 @@ export class PixiDuelStageRenderer {
         Ticker.system.stop();
         return;
       }
-      const nowMs = performance.now();
-      Ticker.system.update(nowMs);
-      const moving = this.animator.step(nowMs, true, 1000 / app.ticker.minFPS);
+      this.renderFrame(performance.now());
       if (
-        this.needsRedraw ||
-        this.animator.isVisualDirty() ||
-        this.hasContinuousVisuals
+        !this.sceneDirty &&
+        !this.motionInProgress &&
+        !this.hasContinuousVisuals
       ) {
-        this.renderFrame(nowMs);
-      }
-      if (!this.needsRedraw && !moving && !this.hasContinuousVisuals) {
         app.ticker.stop();
         Ticker.system.stop();
       }
     });
 
     // 立即绘制首帧，仅在存在在途运动或连续相位特效时按需启动 ticker
-    const firstNow = performance.now();
-    const moving = this.animator.step(firstNow, true);
-    this.renderFrame(firstNow);
-    if (this.needsRedraw || moving || this.hasContinuousVisuals) {
+    if (!this.isRestoringReplay()) this.renderFrame(performance.now());
+    if (
+      !this.isRestoringReplay() &&
+      (this.sceneDirty || this.motionInProgress || this.hasContinuousVisuals)
+    ) {
       app.ticker.start();
     }
   }
 
   /** 标记舞台需要重绘，并在休眠态下按需唤醒 Pixi ticker。 */
   private wake(): void {
-    this.needsRedraw = true;
+    this.sceneDirty = true;
     if (
       this.app &&
       !this.destroyed &&
@@ -744,6 +766,13 @@ export class PixiDuelStageRenderer {
     this.destroyed = true;
     clearTimeout(this.hintTimer);
     this.previewStartedAt.clear();
+    this.nextPreviewStartedAt.clear();
+    this.breathingRims.length = 0;
+    this.breathingPreviews.length = 0;
+    this.breathingGridGlows.length = 0;
+    this.streamingBatches.length = 0;
+    this.cardByUuid.clear();
+    this.relationshipCards.length = 0;
     this.animator.setWakeListener(undefined);
     this.animator.setPreloadListener(undefined);
     for (const unsub of this.storeUnsubscribers) {
@@ -841,13 +870,24 @@ export class PixiDuelStageRenderer {
       subscribe(fieldInspection, markDirty),
       subscribe(replayStore, (ops) => {
         // 增量重放只更新协议状态，等牌面落位后再提交画布。
-        if (
-          ops.some(
-            ([, [field]]) => field === "renderPending" || field === "seeking",
-          ) &&
-          !this.isRestoringReplay()
-        )
-          this.wake();
+        if (this.isRestoringReplay()) {
+          this.app?.ticker.stop();
+          Ticker.system.stop();
+          return;
+        }
+        for (const [, [field]] of ops) {
+          if (
+            field === "renderPending" ||
+            field === "seeking" ||
+            field === "isReplay" ||
+            field === "paused" ||
+            field === "waiting" ||
+            field === "ended"
+          ) {
+            this.wake();
+            break;
+          }
+        }
       }),
       subscribe(settingStore, markDirty),
       subscribe(appearanceStore, markDirty),
@@ -874,12 +914,11 @@ export class PixiDuelStageRenderer {
       this.animator.snapAllToResting();
       // 3. 立即重绘恢复画面，并在存在连续动画时重新唤醒 ticker
       this.pinnedFrontUrlsDirty = true;
-      this.needsRedraw = true;
-      this.renderFrame(performance.now());
+      this.sceneDirty = true;
+      if (!this.isRestoringReplay()) this.renderFrame(performance.now());
       if (
-        this.needsRedraw ||
-        this.animator.hasActiveMotion() ||
-        this.hasContinuousVisuals
+        !this.isRestoringReplay() &&
+        (this.sceneDirty || this.motionInProgress || this.hasContinuousVisuals)
       ) {
         this.app?.ticker.start();
       }
@@ -889,38 +928,6 @@ export class PixiDuelStageRenderer {
     this.canvas.addEventListener(
       "webglcontextrestored",
       this.handleRestoredBound,
-    );
-  }
-
-  /**
-   * 查询最新盘面，常规帧通过牌堆遍历同时收集此状态。
-   */
-  private hasContinuousVisualAnimation(): boolean {
-    if (!settingStore.animation.enabled) return false;
-    const meController = isMe(0) ? 0 : 1;
-    return cardStore.inner.some((card) =>
-      this.cardHasContinuousEffects(card, meController),
-    );
-  }
-
-  private cardHasContinuousEffects(
-    card: CardType,
-    meController: number,
-  ): boolean {
-    if (card.selectInfo.selectable || card.selectInfo.selected) return true;
-    if (this.animator.getFlags(card.uuid).focusing) return true;
-    const { zone, controller, position, is_overlay } = card.location;
-    if (is_overlay) return false;
-    return (
-      (card.targeted && zone !== TZONE) ||
-      (card.idleInteractivities.length > 0 &&
-        (zone === MZONE ||
-          zone === SZONE ||
-          zone === HAND ||
-          zone === TZONE ||
-          (controller === meController &&
-            (zone === EXTRA || zone === GRAVE || zone === REMOVED)))) ||
-      (zone === SZONE && isFacedownPosition(position) && card.code > 0)
     );
   }
 
@@ -937,7 +944,7 @@ export class PixiDuelStageRenderer {
 
   private refreshPinnedFrontUrls(
     cards: readonly CardType[],
-    piles: ReadonlyMap<string, PileVisual>,
+    piles: ReadonlyMap<number, PileVisual>,
   ): void {
     this.currentPinnedFrontUrls.clear();
     const activeAnimUuids = this.animator.getActiveAnimationUuids();
@@ -954,7 +961,7 @@ export class PixiDuelStageRenderer {
       if (zone === MZONE || zone === SZONE || zone === HAND) {
         this.currentPinnedFrontUrls.add(getCardImgUrl(frontCode));
       } else {
-        const pile = piles.get(`${controller}-${zone}`);
+        const pile = piles.get(pileKey(controller, zone));
         if (pile?.top?.uuid === c.uuid) {
           this.currentPinnedFrontUrls.add(getCardImgUrl(frontCode));
         }
@@ -987,6 +994,7 @@ export class PixiDuelStageRenderer {
         sprite,
         mesh,
         previewSprite,
+        previewStart: 0,
         disabledSprite,
         rims: [],
         effects: 0,
@@ -1075,8 +1083,35 @@ export class PixiDuelStageRenderer {
 
   private renderFrame(nowMs: number): void {
     const pool = this.pool;
-    if (!pool || !this.app) return;
-    this.needsRedraw = false;
+    const app = this.app;
+    if (!pool || !app) return;
+    const sync =
+      this.sceneDirty || this.motionInProgress || this.animator.isVisualDirty();
+    if (sync) {
+      Ticker.system.update(nowMs);
+      this.motionInProgress = this.animator.step(
+        nowMs,
+        true,
+        1000 / app.ticker.minFPS,
+      );
+      this.syncSceneGraph(nowMs, pool);
+    }
+    if (this.hasContinuousVisuals) this.updateContinuousVisuals(nowMs);
+    if (sync || this.hasContinuousVisuals) app.render();
+  }
+
+  private syncSceneGraph(nowMs: number, pool: PixiCardTexturePool): void {
+    this.sceneDirty = false;
+    this.breathingRims.length = 0;
+    this.breathingPreviews.length = 0;
+    this.breathingGridGlows.length = 0;
+    this.streamingBatches.length = 0;
+    const animate =
+      settingStore.animation.enabled &&
+      !(
+        replayStore.isReplay &&
+        (replayStore.paused || replayStore.waiting || replayStore.ended)
+      );
 
     const viewport = this.animator.getViewport();
     const cards = cardStore.inner;
@@ -1084,8 +1119,9 @@ export class PixiDuelStageRenderer {
     const piles = this.collectPiles(cards, meController);
     const inspected = fieldInspection.hovered ?? fieldInspection.pinned;
     const relations = (this.relations ??= fieldRelations(
-      cards,
+      this.relationshipCards,
       matStore.chainCards,
+      this.cardByUuid,
     ));
 
     // 1. 刷新当前场上/手牌/活跃显示卡的正面 URL 钉住集合并积极预热已知卡图
@@ -1097,15 +1133,24 @@ export class PixiDuelStageRenderer {
     }
 
     // 2. 绘制柔和渐变遮罩的场地魔法背景艺术图
-    this.renderFieldArtwork(cards, viewport, pool);
+    this.renderFieldArtwork(viewport, pool);
 
     // 3. 绘制 24+ 个棋盘格子底座、可选高亮、禁用红叉、连接与区域提示
-    this.renderBoardGrid(cards, meController, viewport, nowMs, inspected);
+    this.renderBoardGrid(meController, viewport, nowMs, inspected, animate);
 
     // 4. 底座和顶牌共用同一份静止牌统计，洗切时整叠改用逐张卡套。
     this.renderStackThicknessAndShuffle(piles, viewport, pool, meController);
     // 5. 绘制可见卡片、素材和卡面特效。
-    this.renderCards(cards, piles, viewport, pool, nowMs, relations, inspected);
+    this.renderCards(
+      cards,
+      piles,
+      viewport,
+      pool,
+      nowMs,
+      relations,
+      inspected,
+      animate,
+    );
 
     // 6. 绘制关联贝塞尔虚线与攻击宣言光箭
     this.renderRelationsAndAttack(relations, inspected, viewport);
@@ -1116,12 +1161,46 @@ export class PixiDuelStageRenderer {
     // 8. 按帧合并上传所有脏图集页（每页每帧至多调用 1 次 page.source.update()）
     pool.flushUpdates();
 
+    // 单独展示已知盖卡时保留静态预览；只有可操作高亮或特效才持续唤醒画布。
+    this.hasContinuousVisuals =
+      this.breathingRims.length > 0 ||
+      this.breathingGridGlows.length > 0 ||
+      this.streamingBatches.length > 0 ||
+      (this.hasPlacementChoice && this.breathingPreviews.length > 0);
     this.animator.clearDirtyFlag();
-    this.app.render();
+  }
+
+  /** 相位帧只更新可见特效，无需再次读卡片、投影或查询纹理。 */
+  private updateContinuousVisuals(nowMs: number): void {
+    if (this.breathingRims.length > 0) {
+      const wave = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(nowMs * 0.00314));
+      for (let i = 0; i < this.breathingRims.length; i++) {
+        this.breathingRims[i].alpha = wave;
+      }
+    }
+    for (let i = 0; i < this.breathingPreviews.length; i++) {
+      const slot = this.breathingPreviews[i];
+      const preview = slot.activePreview!;
+      const brightness = previewBrightness(nowMs - slot.previewStart);
+      preview.alpha = brightness;
+      preview.tint = Math.round(brightness * 255) * 0x010101;
+    }
+    if (this.breathingGridGlows.length > 0) {
+      const pulse = 0.5 + 0.5 * Math.sin(nowMs * 0.004);
+      this.breathingGridGlows[0].alpha = 0.24 + 0.16 * pulse;
+      this.breathingGridGlows[1].alpha = 0.75 + 0.25 * pulse;
+    }
+    if (this.streamingBatches.length > 0) {
+      // 对象流光需要更新线段，只重画正在播放流光的卡片。
+      const phase = (nowMs % 2000) / 2000;
+      const scale = Math.max(0.01, this.animator.getViewport().scale);
+      for (let i = 0; i < this.streamingBatches.length; i++) {
+        this.drawTargetStreams(this.streamingBatches[i], scale, phase);
+      }
+    }
   }
 
   private renderFieldArtwork(
-    cards: readonly CardType[],
     viewport: ViewportProjectionParams,
     pool: PixiCardTexturePool,
   ): void {
@@ -1130,27 +1209,15 @@ export class PixiDuelStageRenderer {
     this.fieldSprites.op.visible = false;
     if (!settingStore.duel.fieldArtwork) return;
 
-    const releaseImg = useConfig().releaseResource.img;
     const artW = MAT_BOARD_BASE_WIDTH * 1.36;
     const artH = MAT_BOARD_BASE_HEIGHT * 0.5;
 
-    for (let i = 0; i < cards.length; i++) {
-      const card = cards[i];
-      if (
-        card.location.zone !== SZONE ||
-        card.location.sequence !== 5 ||
-        card.location.is_overlay ||
-        !isFaceupPosition(card.location.position) ||
-        card.code <= 0
-      ) {
-        continue;
-      }
-      const remoteUrl = `${releaseImg}/field/${card.code}.jpg`;
-      const primaryUrl = AVAILABLE_FIELD_ART.has(card.code)
-        ? duelAssetUrl(`fields/${card.code}.webp`)
-        : remoteUrl;
-      const player = matStore.isMe(card.location.controller) ? "me" : "op";
-      const tex = pool.getFieldTexture(primaryUrl, remoteUrl, player);
+    for (let i = 0; i < this.fieldCodes.length; i++) {
+      const code = this.fieldCodes[i];
+      if (!code) continue;
+      const { primary, remote } = fieldArtworkSources(code);
+      const player = i === 0 ? "me" : "op";
+      const tex = pool.getFieldTexture(primary, remote, player);
       if (!tex) continue;
 
       const sprite = this.fieldSprites[player];
@@ -1221,35 +1288,23 @@ export class PixiDuelStageRenderer {
   }
 
   private renderBoardGrid(
-    cards: readonly CardType[],
     meController: number,
     viewport: ViewportProjectionParams,
     nowMs: number,
-    inspected = fieldInspection.hovered ?? fieldInspection.pinned,
+    inspected: string | null,
+    animate: boolean,
   ): void {
     this.updateZoneHints(nowMs, meController);
-    const card = inspected ? cardStore.byUuid(inspected) : undefined;
+    const card = inspected ? this.cardByUuid.get(inspected) : undefined;
     const linkedZones =
       card?.location.zone === MZONE ? linkedZoneKeys(card) : undefined;
     const zones = BOARD_ZONES[meController];
     const snap = placeStore.inner;
-    let glowingZones = 0;
-    for (let i = 0; i < cards.length; i++) {
-      const c = cards[i];
-      const { zone, controller, is_overlay } = c.location;
-      if (
-        !is_overlay &&
-        controller === meController &&
-        (zone === EXTRA || zone === GRAVE || zone === REMOVED) &&
-        c.idleInteractivities.length > 0
-      ) {
-        glowingZones |= 1 << zone;
-      }
-    }
-
+    this.hasPlacementChoice = false;
     for (let i = 0; i < zones.length; i++) {
       const z = zones[i];
       let state = this.resolveZoneState(z, snap);
+      if (state & HIGHLIGHT) this.hasPlacementChoice = true;
       if (z.sequence !== undefined && !(state & HIGHLIGHT)) {
         if (
           z.zone === MZONE &&
@@ -1267,7 +1322,7 @@ export class PixiDuelStageRenderer {
       } else if (
         z.sequence === undefined &&
         z.isMeSide &&
-        glowingZones & (1 << z.zone)
+        this.glowingPiles & (1 << z.zone)
       ) {
         state |= GLOWING;
       }
@@ -1322,11 +1377,12 @@ export class PixiDuelStageRenderer {
 
     // 呼吸只更新透明度，棋盘与光晕的几何保持不变。
     if (this.hasBoardGlow) {
-      const pulse = settingStore.animation.enabled
-        ? 0.5 + 0.5 * Math.sin(nowMs * 0.004)
-        : 0.5;
-      this.boardGlowFill.alpha = 0.24 + 0.16 * pulse;
-      this.boardGlowStroke.alpha = 0.75 + 0.25 * pulse;
+      if (animate)
+        this.breathingGridGlows.push(this.boardGlowFill, this.boardGlowStroke);
+      else {
+        this.boardGlowFill.alpha = 0.32;
+        this.boardGlowStroke.alpha = 0.875;
+      }
     }
   }
 
@@ -1481,29 +1537,54 @@ export class PixiDuelStageRenderer {
   private collectPiles(
     cards: readonly CardType[],
     meController = isMe(0) ? 0 : 1,
-  ): Map<string, PileVisual> {
+  ): Map<number, PileVisual> {
     const extraStackIndices = (this.extraStackIndices ??=
       computeExtraDeckStackIndices(cards));
     const piles = this.piles;
     piles.clear();
-    const animate = settingStore.animation.enabled;
-    let needsContinuousFrames = false;
+    this.cardByUuid.clear();
+    this.relationshipCards.length = 0;
+    this.fieldCodes.fill(0);
+    this.overlayCounts.clear();
+    this.animatingOverlayHosts.clear();
+    this.glowingPiles = 0;
+    this.setShuffleBase = 50;
     const active = this.animator.getActiveAnimationUuids();
     for (const card of cards) {
-      if (
-        animate &&
-        !needsContinuousFrames &&
-        this.cardHasContinuousEffects(card, meController)
-      ) {
-        needsContinuousFrames = true;
-      }
       const { controller, zone, sequence, is_overlay } = card.location;
+      this.cardByUuid.set(card.uuid, card);
+      if (zone === MZONE || zone === SZONE) {
+        const flags = this.animator.getFlags(card.uuid);
+        if (is_overlay) {
+          const key = materialKey(controller, zone, sequence);
+          if (flags.overlayAnimation) this.animatingOverlayHosts.add(key);
+          else
+            this.overlayCounts.set(key, (this.overlayCounts.get(key) ?? 0) + 1);
+        } else {
+          if (faceupField(card)) this.relationshipCards.push(card);
+          const fieldCode = fieldArtworkCode(card);
+          if (fieldCode) this.fieldCodes[isMe(controller) ? 0 : 1] = fieldCode;
+          if (flags.shuffling) {
+            this.setShuffleBase = Math.min(
+              this.setShuffleBase,
+              this.animator.getPose(card.uuid)?.zIndex ?? 50,
+            );
+          }
+        }
+        continue;
+      }
       if (
         is_overlay ||
         (zone !== DECK && zone !== EXTRA && zone !== GRAVE && zone !== REMOVED)
       )
         continue;
-      const key = `${controller}-${zone}`;
+      if (
+        controller === meController &&
+        zone !== DECK &&
+        card.idleInteractivities.length > 0
+      )
+        this.glowingPiles |= 1 << zone;
+      const key = pileKey(controller, zone);
       let pile = piles.get(key);
       if (!pile) {
         pile = this.pilePool.get(key);
@@ -1528,7 +1609,6 @@ export class PixiDuelStageRenderer {
         pile.top = card;
       }
     }
-    this.hasContinuousVisuals = needsContinuousFrames;
     for (let i = 0; i < PILE_KEYS.length; i++) {
       const top = piles.get(PILE_KEYS[i])?.top?.uuid;
       if (this.pileTops[i] !== top) {
@@ -1540,7 +1620,7 @@ export class PixiDuelStageRenderer {
   }
 
   private renderStackThicknessAndShuffle(
-    piles: ReadonlyMap<string, PileVisual>,
+    piles: ReadonlyMap<number, PileVisual>,
     viewport: ViewportProjectionParams,
     pool: PixiCardTexturePool,
     meController = isMe(0) ? 0 : 1,
@@ -1550,7 +1630,7 @@ export class PixiDuelStageRenderer {
   }
 
   private renderStackShuffle(
-    piles: ReadonlyMap<string, PileVisual>,
+    piles: ReadonlyMap<number, PileVisual>,
     viewport: ViewportProjectionParams,
     pool: PixiCardTexturePool,
   ): void {
@@ -1589,7 +1669,7 @@ export class PixiDuelStageRenderer {
   }
 
   private renderStackThickness(
-    piles: ReadonlyMap<string, PileVisual>,
+    piles: ReadonlyMap<number, PileVisual>,
     viewport: ViewportProjectionParams,
     meController: number,
   ): void {
@@ -1691,34 +1771,16 @@ export class PixiDuelStageRenderer {
 
   private renderCards(
     cards: readonly CardType[],
-    piles: ReadonlyMap<string, PileVisual>,
+    piles: ReadonlyMap<number, PileVisual>,
     viewport: ViewportProjectionParams,
     pool: PixiCardTexturePool,
     nowMs: number,
-    relations = fieldRelations(cards, matStore.chainCards),
-    inspected = fieldInspection.hovered ?? fieldInspection.pinned,
+    relations: ReturnType<typeof fieldRelations>,
+    inspected: string | null,
+    animate: boolean,
   ): void {
     // 盖卡展开时整组层级一起回落，叠放次序只由实际深度决定。
-    let setShuffleBase = 50;
-    const { overlayCounts, animatingOverlayHosts } = this;
-    overlayCounts.clear();
-    animatingOverlayHosts.clear();
-    for (let i = 0; i < cards.length; i++) {
-      const loc = cards[i].location;
-      if (loc.zone !== MZONE && loc.zone !== SZONE) continue;
-      const flags = this.animator.getFlags(cards[i].uuid);
-      if (!loc.is_overlay && flags.shuffling) {
-        setShuffleBase = Math.min(
-          setShuffleBase,
-          this.animator.getPose(cards[i].uuid)?.zIndex ?? 50,
-        );
-      }
-      if (loc.is_overlay) {
-        const key = `${loc.controller}-${loc.zone}-${loc.sequence}`;
-        if (flags.overlayAnimation) animatingOverlayHosts.add(key);
-        else overlayCounts.set(key, (overlayCounts.get(key) ?? 0) + 1);
-      }
-    }
+    const { overlayCounts, animatingOverlayHosts, setShuffleBase } = this;
 
     this.updateActiveRelations(relations, inspected);
     const { activeRelationUuids } = this;
@@ -1727,11 +1789,6 @@ export class PixiDuelStageRenderer {
     let usedSlots = 0;
     let usedUnderlays = 0;
     let hasGraphicOverlays = false;
-    const animate = settingStore.animation.enabled;
-    const glowWave = animate
-      ? 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(nowMs * 0.00314))
-      : 0.675;
-    const streamPhase = animate ? (nowMs % 2000) / 2000 : 0;
     const previews = this.nextPreviewStartedAt;
     previews.clear();
     const active = this.animator.getActiveAnimationUuids();
@@ -1753,7 +1810,7 @@ export class PixiDuelStageRenderer {
         !is_overlay &&
         (zone === DECK || zone === EXTRA || zone === GRAVE || zone === REMOVED)
       ) {
-        const pile = piles.get(`${controller}-${zone}`);
+        const pile = piles.get(pileKey(controller, zone));
         if (pile?.shuffling) continue;
         if (
           pile?.top?.uuid !== card.uuid &&
@@ -1767,7 +1824,11 @@ export class PixiDuelStageRenderer {
 
       const knownHand = zone === HAND && card.code > 0;
       const isHoveredMyHand = this.animator.isHandCardLifted(card.uuid);
-      const visualPose = this.animator.getVisualPose(card, pose);
+      const visualPose = this.animator.getVisualPoseInto(
+        card.uuid,
+        this.visualPose,
+        card,
+      )!;
 
       // 若是拥有超量素材的场上宿主，在其下方绘制 1~3 层错位素材卡背
       if (
@@ -1776,7 +1837,7 @@ export class PixiDuelStageRenderer {
         !flags.presenting &&
         (zone === MZONE || zone === SZONE)
       ) {
-        const key = `${controller}-${zone}-${sequence}`;
+        const key = materialKey(controller, zone, sequence);
         const matCount = animatingOverlayHosts.has(key)
           ? 0
           : overlayCounts.get(key) ?? 0;
@@ -1809,7 +1870,7 @@ export class PixiDuelStageRenderer {
       }
 
       const slot = this.acquireCardSlot(usedSlots++);
-      const quad = this.animator.getVisualProjection(card, pose, visualPose);
+      const quad = this.animator.getVisualProjection(card, visualPose);
       slot.quad = quad;
       slot.root.zIndex = cardDrawOrder(
         visualPose,
@@ -1878,12 +1939,11 @@ export class PixiDuelStageRenderer {
         !flags.shuffling;
       slot.previewSprite.visible = false;
       if (slot.previewMesh) slot.previewMesh.visible = false;
+      slot.activePreview = undefined;
       if (previewSetCard) {
         const start = this.previewStartedAt.get(card.uuid) ?? nowMs;
         if (animate) previews.set(card.uuid, start);
         if (frontTex) {
-          const v = animate ? previewBrightness(nowMs - start) : 0.7;
-          const tint = Math.round(v * 255) * 0x010101;
           if (quad.needsPerspectiveMesh) {
             if (!slot.previewMesh) {
               slot.previewMesh = new PerspectiveMesh({
@@ -1899,9 +1959,8 @@ export class PixiDuelStageRenderer {
             const mesh = slot.previewMesh;
             mesh.visible = true;
             mesh.texture = frontTex;
-            mesh.alpha = v;
-            mesh.tint = tint;
             setMeshCorners(mesh, quad);
+            slot.activePreview = mesh;
           } else {
             const sprite = slot.previewSprite;
             sprite.visible = true;
@@ -1910,8 +1969,13 @@ export class PixiDuelStageRenderer {
             sprite.width = quad.projectedWidth;
             sprite.height = quad.projectedHeight;
             sprite.rotation = cardRotRad;
-            sprite.alpha = v;
-            sprite.tint = tint;
+            slot.activePreview = sprite;
+          }
+          slot.activePreview.alpha = 0.7;
+          slot.activePreview.tint = 0xb3b3b3;
+          if (animate) {
+            slot.previewStart = start;
+            this.breathingPreviews.push(slot);
           }
         }
       }
@@ -1982,7 +2046,7 @@ export class PixiDuelStageRenderer {
           Math.max(5, scale * quad.center.k * 8),
       );
 
-      this.renderAffineCardRims(slot, pool, quad, cardRotRad, glowWave);
+      this.renderAffineCardRims(slot, pool, quad, cardRotRad, animate);
     }
 
     this.nextPreviewStartedAt = this.previewStartedAt;
@@ -1994,12 +2058,7 @@ export class PixiDuelStageRenderer {
     for (let i = usedUnderlays; i < this.overlayUnderlaySprites.length; i++) {
       this.overlayUnderlaySprites[i].visible = false;
     }
-    this.renderCardOverlays(
-      hasGraphicOverlays,
-      viewport,
-      glowWave,
-      streamPhase,
-    );
+    this.renderCardOverlays(hasGraphicOverlays, viewport, animate);
   }
 
   private renderAffineCardRims(
@@ -2007,21 +2066,22 @@ export class PixiDuelStageRenderer {
     pool: PixiCardTexturePool,
     quad: ProjectedCardQuad,
     rotation: number,
-    glowWave: number,
+    animate: boolean,
   ): void {
     let used = 0;
     const effects = slot.effects & ~slot.graphicEffects;
     if (effects & CARD_BREATHING) {
       const color = effects & CARD_SELECTED ? 0x0099ff : PLAYABLE_COLOR;
-      this.setCardRim(
+      const halo = this.setCardRim(
         slot,
         used++,
         quad,
         rotation,
         pool.getCardRimTexture("breath"),
         color,
-        glowWave,
+        0.675,
       );
+      if (animate) this.breathingRims.push(halo);
       this.setCardRim(
         slot,
         used++,
@@ -2118,7 +2178,7 @@ export class PixiDuelStageRenderer {
     color: number | string,
     alpha: number,
     expand = 1,
-  ): void {
+  ): Sprite {
     let sprite = slot.rims[index];
     if (!sprite) {
       sprite = new Sprite(texture);
@@ -2141,13 +2201,13 @@ export class PixiDuelStageRenderer {
     sprite.tint = color;
     sprite.alpha = alpha;
     sprite.visible = true;
+    return sprite;
   }
 
   private renderCardOverlays(
     enabled: boolean,
     viewport: ViewportProjectionParams,
-    glowWave: number,
-    streamPhase: number,
+    animate: boolean,
   ): void {
     const pending = this.pendingGraphicSlots;
     let usedBatches = 0;
@@ -2167,8 +2227,7 @@ export class PixiDuelStageRenderer {
             this.acquireDepthOverlayBatch(usedBatches++, slot.root),
             pending,
             viewport,
-            glowWave,
-            streamPhase,
+            animate,
           );
           pending.length = 0;
           break;
@@ -2180,12 +2239,13 @@ export class PixiDuelStageRenderer {
       this.cardOverlayBatch,
       pending,
       viewport,
-      glowWave,
-      streamPhase,
+      animate,
     );
     pending.length = 0;
     for (let i = usedBatches; i < this.depthOverlayBatches.length; i++) {
-      this.depthOverlayBatches[i].graphics.visible = false;
+      const batch = this.depthOverlayBatches[i];
+      batch.root.visible = false;
+      batch.graphics.visible = false;
     }
   }
 
@@ -2195,16 +2255,16 @@ export class PixiDuelStageRenderer {
   ): CardOverlayBatch {
     let batch = this.depthOverlayBatches[index];
     if (!batch) {
-      batch = { graphics: new Graphics(), cache: new StaticLayerCache() };
+      batch = createCardOverlayBatch();
       this.depthOverlayBatches.push(batch);
-      this.cardLayer.addChild(batch.graphics);
+      this.cardLayer.addChild(batch.root);
     }
-    const { graphics } = batch;
-    graphics.zIndex = upperCard.zIndex;
-    const from = this.cardLayer.getChildIndex(graphics);
+    const { root } = batch;
+    root.zIndex = upperCard.zIndex;
+    const from = this.cardLayer.getChildIndex(root);
     const to = this.cardLayer.getChildIndex(upperCard);
     const insert = from < to ? to - 1 : to;
-    if (from !== insert) this.cardLayer.setChildIndex(graphics, insert);
+    if (from !== insert) this.cardLayer.setChildIndex(root, insert);
     return batch;
   }
 
@@ -2212,12 +2272,13 @@ export class PixiDuelStageRenderer {
     batch: CardOverlayBatch,
     slots: readonly CardVisualSlot[],
     viewport: ViewportProjectionParams,
-    glowWave: number,
-    streamPhase: number,
+    animate: boolean,
   ): void {
-    const g = batch.graphics;
-    g.visible = slots.length > 0;
-    if (!g.visible) return;
+    const { root, graphics: g, breath, stream, streamSlots } = batch;
+    g.visible = root.visible = slots.length > 0;
+    if (!root.visible) return;
+    streamSlots.length = 0;
+    let hasBreathing = false;
     const signature = this.overlaySignature;
     signature.length = 0;
     for (const slot of slots) {
@@ -2238,25 +2299,36 @@ export class PixiDuelStageRenderer {
         bl.x,
         bl.y,
       );
-      if (mask & CARD_BREATHING) signature.push(glowWave);
-      if (mask & CARD_TARGETED) signature.push(streamPhase);
+      if (mask & CARD_BREATHING) hasBreathing = true;
+      if (mask & CARD_TARGETED) streamSlots.push(slot);
       if (mask & CARD_FOCUS_FLASH) signature.push(slot.focusFlash);
       if (mask & CARD_FOCUS_OUTLINE)
         signature.push(slot.focusScale, slot.focusOpacity);
     }
-    if (!batch.cache.changed(viewport, 0, signature)) return;
-    g.clear();
     const scale = Math.max(0.01, viewport.scale);
-    for (const slot of slots)
-      this.drawCardOverlay(g, slot, scale, glowWave, streamPhase);
+    const changed = batch.cache.changed(viewport, 0, signature);
+    if (changed) {
+      g.clear();
+      breath.clear();
+      for (const slot of slots) this.drawCardOverlay(g, breath, slot, scale);
+    }
+    breath.visible = hasBreathing;
+    if (hasBreathing) {
+      if (animate) this.breathingRims.push(breath);
+      else breath.alpha = 0.675;
+    }
+    stream.visible = streamSlots.length > 0;
+    if (stream.visible) {
+      if (animate) this.streamingBatches.push(batch);
+      else this.drawTargetStreams(batch, scale, 0);
+    }
   }
 
   private drawCardOverlay(
     g: Graphics,
+    breath: Graphics,
     slot: CardVisualSlot,
     viewportScale: number,
-    glowWave: number,
-    streamPhase: number,
   ): void {
     const { graphicEffects: mask } = slot;
     const quad = slot.quad!;
@@ -2264,16 +2336,16 @@ export class PixiDuelStageRenderer {
     const opacity = slot.root.alpha;
     if (mask & CARD_BREATHING) {
       const color = mask & CARD_SELECTED ? 0x0099ff : PLAYABLE_COLOR;
-      drawQuad(g, quad, 1.055).stroke({
+      drawQuad(breath, quad, 1.055).stroke({
         width: Math.max(4.5, 6.8 * scale),
         color,
-        alpha: opacity * 0.2 * glowWave,
+        alpha: opacity * 0.2,
         join: "round",
       });
-      drawQuad(g, quad, 1.026).stroke({
+      drawQuad(breath, quad, 1.026).stroke({
         width: Math.max(2.8, 4.2 * scale),
         color,
-        alpha: opacity * 0.42 * glowWave,
+        alpha: opacity * 0.42,
         join: "round",
       });
       drawQuad(g, quad).stroke({
@@ -2341,6 +2413,20 @@ export class PixiDuelStageRenderer {
         alpha: opacity * 0.24,
         join: "round",
       });
+    }
+  }
+
+  private drawTargetStreams(
+    batch: CardOverlayBatch,
+    viewportScale: number,
+    streamPhase: number,
+  ): void {
+    const g = batch.stream.clear();
+    for (let i = 0; i < batch.streamSlots.length; i++) {
+      const slot = batch.streamSlots[i];
+      const quad = slot.quad!;
+      const opacity = slot.root.alpha;
+      const scale = viewportScale * quad.center.k;
       const { tl, tr, br, bl } = quad;
       const corners = this.overlayCorners;
       corners[0] = tl;
@@ -2420,9 +2506,9 @@ export class PixiDuelStageRenderer {
   ): void {
     this.updateActiveRelations(relations, inspected);
     const decl = matStore.attackDeclaration;
-    const attacker = decl ? cardStore.byUuid(decl.attackerUuid) : undefined;
+    const attacker = decl ? this.cardByUuid.get(decl.attackerUuid) : undefined;
     const target = decl?.targetUuid
-      ? cardStore.byUuid(decl.targetUuid)
+      ? this.cardByUuid.get(decl.targetUuid)
       : undefined;
     const canDrawAttack =
       attacker &&

@@ -12,7 +12,11 @@ import { Button } from "@/ui/controls";
 import i18next from "@/ui/I18N/resources";
 
 import { cancelOnRightClick } from "../../cancelOnRightClick";
-import { useDecisionPriority } from "../../useDecisionPriority";
+import { useDuelOverlayFlag } from "../../duelOverlayFlags";
+import {
+  useDecisionPriority,
+  useTouchDuelLayout,
+} from "../../useDecisionPriority";
 import { usePanelBounds } from "../../usePanelBounds";
 import { CardChoices } from "./CardChoices";
 import styles from "./index.module.scss";
@@ -31,18 +35,20 @@ export const FieldSelection = () => {
   const required = new Set(field.mandatory);
   const gallery = !!(other.size || required.size);
   const hasChoices = gallery || !!field.effects.length;
+  const touch = useTouchDuelLayout() !== null;
   const slots =
-    options && gallery
+    touch && options && gallery
       ? [
           ...options.selectables.filter((_, i) => !other.has(i)),
           ...options.mustSelects.filter((_, i) => !required.has(i)),
         ].flatMap(({ location }) => (location ? [location] : []))
       : [];
   const [folded, setFolded] = useState(false);
-  const { touch, crowded, centered } = usePickerBoard(
+  const { crowded, centered } = usePickerBoard(
     gallery ? bar : null,
     slots,
     folded,
+    touch,
   );
   // A direct tap can select a card or ask which effect to use.
   useLayoutEffect(
@@ -50,6 +56,12 @@ export const FieldSelection = () => {
     [state.id, field.fieldTapVersion, touch],
   );
   const expanded = gallery && !folded;
+  useDuelOverlayFlag("data-duel-field-prompt", !!options);
+  useDuelOverlayFlag("data-duel-field-gallery", touch && !!options && expanded);
+  useDuelOverlayFlag(
+    "data-duel-picker-centered",
+    touch && !!options && expanded && centered,
+  );
   useDecisionPriority(options);
   if (!options) return null;
   const controls = duelSelection.controls(state.id);
@@ -82,6 +94,7 @@ export const FieldSelection = () => {
       data-testid="field-selection"
       data-select-single={!!incremental}
       data-select-is-chain={!!options.isChain}
+      data-inline-choices={(!gallery && hasChoices && !folded) || undefined}
       onContextMenu={cancelOnRightClick(
         cancelable ? () => controls.cancel() : undefined,
       )}
@@ -107,8 +120,8 @@ export const FieldSelection = () => {
           onClick={() => setFolded(!folded)}
         />
       )}
-      {hasChoices && !folded && (
-        <CardChoices kind={gallery ? "mixed" : "effects"} />
+      {hasChoices && (
+        <CardChoices kind={gallery ? "mixed" : "effects"} hidden={folded} />
       )}
       {options.isChain &&
         !field.effects.length &&

@@ -1,6 +1,7 @@
 import { useConfig } from "@/config";
 import { getCardImageLocale } from "@/infra/language";
 import sqliteMiddleWare, {
+  readCardReadonly,
   searchCardAsync as searchCardAsyncMiddleware,
   sqliteCmd,
 } from "@/middleware/sqlite";
@@ -10,11 +11,30 @@ import { formatCardName } from "./cardText";
 import { isSuperReleaseCard } from "./superPreRelease";
 
 const { assetsPath, releaseResource, preReleaseResource } = useConfig();
+const assetsBase =
+  import.meta.env.BASE_URL === "/"
+    ? assetsPath
+    : `${import.meta.env.BASE_URL}${assetsPath}`;
+const cardBackUrl = `${assetsBase}/card_back.webp`;
+const prereleaseImageUrls = new Map<number, string>();
+const imageUrlsByLocale = new Map<
+  string,
+  {
+    base: string;
+    urls: Map<number, string>;
+  }
+>();
 
 export interface CardMeta {
   id: number;
   data: CardData;
   text: CardText;
+}
+
+export interface ReadonlyCardMeta {
+  readonly id: number;
+  readonly data: Readonly<CardData>;
+  readonly text: Readonly<CardText>;
 }
 
 export interface CardData {
@@ -62,6 +82,22 @@ export function fetchCard(id: number): CardMeta {
   return res.selectResult ? res.selectResult : { id, data: {}, text: {} };
 }
 
+const emptyCardFields = Object.freeze({});
+const unknownCard = Object.freeze({
+  id: 0,
+  data: emptyCardFields,
+  text: emptyCardFields,
+});
+
+/** 展示组件可共享冻结的卡片资料。对局需要修改资料时仍使用 fetchCard。 */
+export function fetchCardReadonly(id: number): ReadonlyCardMeta {
+  if (id === 0) return unknownCard;
+  return (
+    readCardReadonly(id) ??
+    Object.freeze({ id, data: emptyCardFields, text: emptyCardFields })
+  );
+}
+
 /** 按实时 alias 显示卡名，数据库中的同名卡别名不视为效果改名。 */
 export function getCardDisplayName(meta: CardMeta, originalData?: CardData) {
   const originalName = { name: meta.text.name, renamed: false };
@@ -71,11 +107,11 @@ export function getCardDisplayName(meta: CardMeta, originalData?: CardData) {
     meta.id === 0 ||
     alias <= 0 ||
     alias === meta.id ||
-    alias === (originalData ?? fetchCard(meta.id).data).alias
+    alias === (originalData ?? fetchCardReadonly(meta.id).data).alias
   )
     return originalName;
 
-  const name = fetchCard(alias).text.name;
+  const name = fetchCardReadonly(alias).text.name;
   return name ? { name, renamed: true } : originalName;
 }
 
@@ -121,18 +157,29 @@ export function getCardStr(meta: CardMeta, idx: number): string | undefined {
 
 /** 按当前语言读取正式卡图，超先行卡沿用 JPG 资源。 */
 export function getCardImgUrl(code: number, back = false) {
-  const ASSETS_BASE =
-    import.meta.env.BASE_URL === "/"
-      ? assetsPath
-      : `${import.meta.env.BASE_URL}${assetsPath}`;
-  if (back || code === 0) {
-    return `${ASSETS_BASE}/card_back.webp`;
-  } else if (isSuperReleaseCard(code)) {
-    // 超先行资源只提供 JPG，不能沿用正式卡图的 WebP 后缀。
-    return `${preReleaseResource.img}/${code}.jpg`;
-  } else {
-    const imgUrl = releaseResource.img.replace("zh-CN", getCardImageLocale());
-
-    return `${imgUrl}/${code}.webp`;
+  if (back || code === 0) return cardBackUrl;
+  // 超先行资格可能在运行时刷新，先判断来源再查对应的缓存。
+  if (isSuperReleaseCard(code)) {
+    let url = prereleaseImageUrls.get(code);
+    if (url === undefined) {
+      url = `${preReleaseResource.img}/${code}.jpg`;
+      prereleaseImageUrls.set(code, url);
+    }
+    return url;
   }
+  const locale = getCardImageLocale();
+  let cache = imageUrlsByLocale.get(locale);
+  if (!cache) {
+    cache = {
+      base: releaseResource.img.replace("zh-CN", locale),
+      urls: new Map(),
+    };
+    imageUrlsByLocale.set(locale, cache);
+  }
+  let url = cache.urls.get(code);
+  if (url === undefined) {
+    url = `${cache.base}/${code}.webp`;
+    cache.urls.set(code, url);
+  }
+  return url;
 }

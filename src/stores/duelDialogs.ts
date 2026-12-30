@@ -1,14 +1,18 @@
 // 弹窗状态独立于场上数据，退出对局时需要一起清理。
 // Presentations survive receipt of a queued result, but stop on real disconnect.
 type Preservation = boolean | "presentation";
-const resets = new Map<() => void, Preservation>();
+const resets = new Map<
+  () => void,
+  { preserve: Preservation; keepReplayBoard: boolean }
+>();
 
 export function registerDuelDialogReset(
   reset: () => void,
   // 结算弹窗可在意外断线后保留；主动退出仍会统一关闭。
   preserve: Preservation = false,
+  keepReplayBoard = false,
 ) {
-  resets.set(reset, preserve);
+  resets.set(reset, { preserve, keepReplayBoard });
   return () => {
     resets.delete(reset);
   };
@@ -32,9 +36,16 @@ export function runDuelCleanup(reset: () => void) {
   }
 }
 
-export function resetDuelDialogs(preserveResult: boolean | "result" = false) {
-  resets.forEach((preserve, reset) => {
-    if (preserveResult && preserve === true) return;
+export function resetDuelDialogs(
+  preserveResult: boolean | "result" | "replay-view" = false,
+) {
+  resets.forEach(({ preserve, keepReplayBoard }, reset) => {
+    if (preserveResult === "replay-view" && keepReplayBoard) return;
+    if (
+      (preserveResult === true || preserveResult === "result") &&
+      preserve === true
+    )
+      return;
     if (preserveResult === "result" && preserve === "presentation") return;
     runDuelCleanup(reset);
   });

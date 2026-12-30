@@ -37,7 +37,7 @@
     content: "";
     position: absolute;
     inset: 0 auto 0 0;
-    width: 55%;
+    width: 100%;
     background: linear-gradient(
       110deg,
       transparent 10%,
@@ -45,16 +45,6 @@
       #9ce1ed55 50%,
       transparent 65%
     );
-    animation: trace-sweep 12s linear infinite;
-  }
-}
-
-@keyframes trace-sweep {
-  from {
-    transform: translateX(-100%);
-  }
-  to {
-    transform: translateX(185%);
   }
 }
 

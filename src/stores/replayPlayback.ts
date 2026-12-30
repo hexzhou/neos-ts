@@ -133,6 +133,8 @@ export interface ReplaySeekPlan {
 }
 
 export interface ReplayCheckpointHooks {
+  /** 仅在当前消息已结束时尝试翻转已发布的牌面。 */
+  flipView?: () => boolean;
   /** 每执行完第 index 帧协议消息后回调，用于按周期与回合节点录制快照 */
   afterDispatch?: (index: number, gameMsg: string | undefined) => void;
   /** 在 seek 开始重建前规划最优最近快照路径 */
@@ -152,6 +154,7 @@ interface SeekRequest {
   inspection?: ReplayInspection;
   index: number;
   beforeRestore?: Promise<void>;
+  flipView?: boolean;
   resolve: (completed: boolean) => void;
 }
 
@@ -252,6 +255,14 @@ export class ReplayPlayback {
 
   /** 从开局重建并执行目标消息，渲染完成返回 true，取消或无法定位返回 false。 */
   seek(index: number, inspection?: ReplayInspection): Promise<boolean> {
+    return this.requestSeek(index, inspection);
+  }
+
+  private requestSeek(
+    index: number,
+    inspection?: ReplayInspection,
+    flipView = false,
+  ): Promise<boolean> {
     if (!this.canSeek() || !Number.isFinite(index))
       return Promise.resolve(false);
     const target = Math.max(
@@ -262,13 +273,19 @@ export class ReplayPlayback {
     this.state.seeking = true;
     this.state.ended = false;
     this.presentation.seeking = true;
-    this.cancelPresentation();
+    if (!flipView) this.cancelPresentation();
     this.state.revision += 1;
     this.activeAdvanceMask = undefined;
     const promise = new Promise<boolean>((resolve) => {
       // 定位状态先交给界面提交，快照恢复仍须等待当前消息处理完成。
-      const beforeRestore = inspection ? undefined : this.delay(0);
-      const request = { index: target, resolve, inspection, beforeRestore };
+      const beforeRestore = inspection || flipView ? undefined : this.delay(0);
+      const request = {
+        index: target,
+        resolve,
+        inspection,
+        beforeRestore,
+        flipView,
+      };
       this.seekRequest = request;
       this.session!.seek = request;
     });
@@ -296,8 +313,16 @@ export class ReplayPlayback {
 
   swapView() {
     if (!this.canSeek()) return Promise.resolve(false);
+    const { currentIndex, paused, waiting, ended } = this.state;
+    const session = this.session!;
+    const flipView =
+      !!session.checkpoints?.flipView &&
+      paused &&
+      (waiting || ended) &&
+      currentIndex >= 0 &&
+      session.cursor === currentIndex + 1;
     this.state.swapped = !this.state.swapped;
-    return this.seek(Math.max(0, this.state.currentIndex));
+    return this.requestSeek(Math.max(0, currentIndex), undefined, flipView);
   }
 
   finishRender(revision: number) {
@@ -415,13 +440,25 @@ export class ReplayPlayback {
             await request.beforeRestore;
             if (this.session !== session || session.closed) return;
           }
+          const flipped =
+            request.flipView &&
+            session.cursor === request.index + 1 &&
+            session.checkpoints?.flipView?.();
+          if (request.flipView && !flipped) {
+            this.cancelPresentation();
+            await this.delay(0);
+            if (this.session !== session || session.closed) return;
+          }
           const seekPlan =
-            !request.inspection && session.checkpoints?.prepareSeek
+            !flipped && !request.inspection && session.checkpoints?.prepareSeek
               ? session.checkpoints.prepareSeek(request.index)
               : undefined;
           let startIndex = 0;
           let inPlace = false;
-          if (seekPlan && seekPlan.checkpointIndex >= 0) {
+          if (flipped) {
+            inPlace = true;
+            startIndex = request.index + 1;
+          } else if (seekPlan && seekPlan.checkpointIndex >= 0) {
             // 命中最近 Checkpoint：同局且决斗盘已挂载时保持 rebuilding=false 不卸载 DOM。
             inPlace = seekPlan.inPlace;
             if (!inPlace) this.state.rebuilding = true;

@@ -20,7 +20,10 @@ const scrollProps: OverlayScrollbarsComponentProps = {
   },
 };
 
-export const SortCardModal = () => {
+export const SortCardModal = () =>
+  useSnapshot(sortState).list ? <SortCardModalContent /> : null;
+
+const SortCardModalContent = () => {
   const { options, list } = useSnapshot(sortState);
   const selecteds = list?.selected ?? [];
   const complete = options.length > 0 && selecteds.length === options.length;
@@ -67,7 +70,11 @@ export const SortCardModal = () => {
     >
       <div data-testid="duel-sort-card-modal">
         <p className={styles.hint}>{i18next.t("Duel:SortHint")}</p>
-        <ScrollableArea className={styles.cards} scrollProps={scrollProps}>
+        <ScrollableArea
+          mode="native"
+          className={styles.cards}
+          scrollProps={scrollProps}
+        >
           {options.map((option) => (
             <SortCardOption
               key={option.response}

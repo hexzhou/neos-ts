@@ -417,7 +417,7 @@ const { outputFiles: liveTimingBundle } = await build({
       export { Container } from "@/container";
       export { getUIContainer, initUIContainer } from "@/container/compat";
       export { registerDuelPresentation } from "@/infra/duelPresentationBus";
-      export { notifyDuelStageMounted } from "@/infra/duelPresentationBus";
+      export { mountedCards, notifyDuelStageMounted, registerReplayLayoutOwner } from "@/infra/duelPresentationBus";
       export { LocalReplayStream } from "@/infra/localReplayStream";
       export { presentationDelay } from "@/infra/presentationDelay";
       export { settingStore } from "@/stores/settingStore";
@@ -449,6 +449,7 @@ const { outputFiles: liveTimingBundle } = await build({
         matStore,
         placeStore,
         replayStore,
+        resetDuel,
         resetUniverse,
         roomStore,
       } from "@/stores";
@@ -498,6 +499,7 @@ const { outputFiles: liveTimingBundle } = await build({
             export const sqliteCmd = {};
             export const emptySearchConditions = {};
             export const isCardDatabaseReady = () => false;
+            export const readCardReadonly = () => undefined;
             export const searchCardAsync = async () => [];
             export default () => ({});
           `,
@@ -719,6 +721,8 @@ const {
   getUIContainer,
   initUIContainer,
   registerDuelPresentation,
+  mountedCards,
+  registerReplayLayoutOwner,
   notifyDuelStageMounted,
   LocalReplayStream,
   presentationDelay,
@@ -748,6 +752,7 @@ const {
   decodeStartSelfType,
   matStore,
   placeStore,
+  resetDuel,
   resetUniverse,
   roomStore,
 } = liveTimingMod.exports as {
@@ -756,6 +761,8 @@ const {
   getUIContainer: typeof import("../../src/container/compat.ts").getUIContainer;
   initUIContainer: (conn: unknown) => void;
   registerDuelPresentation: typeof import("../../src/infra/duelPresentationBus.ts").registerDuelPresentation;
+  mountedCards: Set<string>;
+  registerReplayLayoutOwner: () => () => void;
   notifyDuelStageMounted: typeof import("../../src/infra/duelPresentationBus.ts").notifyDuelStageMounted;
   LocalReplayStream: typeof import("../../src/infra/localReplayStream.ts").LocalReplayStream;
   presentationDelay: typeof import("../../src/infra/presentationDelay.ts").presentationDelay;
@@ -821,6 +828,7 @@ const {
   decodeStartSelfType: typeof import("../../src/stores/matStore/store.ts").decodeStartSelfType;
   matStore: typeof import("../../src/stores/matStore/store.ts").matStore;
   placeStore: typeof import("../../src/stores/placeStore.ts").placeStore;
+  resetDuel: () => void;
   resetUniverse: () => void;
   roomStore: typeof import("../../src/stores/roomStore.ts").roomStore;
 };
@@ -892,7 +900,10 @@ function playPackets(t: TestContext, packets: Uint8Array[]) {
   replayStore.setTimeline(timeline.names);
   const stream = new LocalReplayStream(
     { ...timeline, resolveCode: (code) => code },
-    resetUniverse,
+    () => {
+      resetDuel();
+      replayStore.game = 0;
+    },
   );
   initUIContainer(stream);
   const running = stream.execute(async ({ data }) => {
@@ -1034,6 +1045,126 @@ test("精确命中第 64 帧的卡片提示恢复详情，增量到胜负帧只�
     wins.map((h) => h.card),
     [89631139],
   );
+});
+
+test("sparse monster updates preserve identity and apply explicit zero values", async (t) => {
+  const conn = openLive(t);
+  const { MZONE } = ygopro.CardZone;
+  const location = new ygopro.CardLocation({
+    controller: 0,
+    zone: MZONE,
+    sequence: 0,
+  });
+  cardStore.inner = [
+    {
+      uuid: "sparse-monster-update",
+      code: 1000002,
+      location,
+      meta: {
+        id: 1000002,
+        data: { type: 1, atk: 1000, def: 2 },
+        text: { name: "Original" },
+      },
+      counters: {},
+      idleInteractivities: [],
+      status: 0,
+      isToken: false,
+      targeted: false,
+      selectInfo: { selectable: false, selected: false },
+    },
+  ];
+  const card = cardStore.inner[0];
+  const update = (
+    fields: Partial<Parameters<typeof onMsgUpdateData>[1]["actions"][number]>,
+  ) =>
+    onMsgUpdateData(getUIContainer(), {
+      player: 0,
+      zone: MZONE,
+      actions: [
+        new ygopro.StocGameMessage.MsgUpdateData.Action({
+          location,
+          ...fields,
+        }),
+      ],
+    });
+  await update({ attack: 2400, defense: 1900 });
+  assert.equal(card.code, 1000002);
+  assert.deepEqual(card.meta.data, { type: 1, atk: 2400, def: 1900 });
+  await update({ alias: 1000001, attack: 0 });
+  assert.deepEqual(card.meta.data, {
+    type: 1,
+    atk: 0,
+    def: 1900,
+    alias: 1000001,
+  });
+  await update({ code: 0 });
+  assert.equal(card.code, 0);
+  assert.equal(conn.cancelled, false);
+});
+
+test("稳定回放无需重放消息即可原地换边，结果与从开局定位一致", async (t) => {
+  const advance = playPackets(t, [
+    makeStartPacket(0).exData,
+    new wire.YGOProMsgDraw()
+      .fromPartial({ player: 0, count: 1, cards: [46986414] })
+      .toPayload(),
+    new wire.YGOProMsgDamage()
+      .fromPartial({ player: 1, value: 1900 })
+      .toPayload(),
+    new wire.YGOProMsgHint()
+      .fromPartial({ type: 11, player: 0, desc: (1 << 5) | (1 << 22) })
+      .toPayload(),
+  ]);
+  notifyDuelStageMounted(true);
+  const unregister = registerReplayLayoutOwner();
+  t.after(() => {
+    unregister();
+    mountedCards.clear();
+  });
+  await advance(10);
+  await advance(1000);
+  for (let i = 0; i < 8 && !replayStore.ended; i++) await advance(10);
+  assert.equal(replayStore.ended, true);
+  const target = replayStore.currentIndex;
+  const cards = cardStore.inner;
+  mountedCards.add(cards[0].uuid);
+  const readBoard = () =>
+    JSON.parse(
+      JSON.stringify({
+        view: [matStore.selfType, matStore.observerSide],
+        life: [matStore.initInfo.me, matStore.initInfo.op],
+        players: roomStore.players,
+        cards: cardStore.inner.map(
+          ({ code, location, sleeveOwner, sleeveType }) => [
+            code,
+            location,
+            sleeveOwner,
+            sleeveType,
+          ],
+        ),
+        history: getUIContainer().context.historyStore.historys,
+        hint: [matStore.hint.esHint, matStore.hint.zones],
+        slots: placeStore.snapshotNonDefaultSlots(),
+      }),
+    ) as unknown;
+  const flip = replayStore.swapView();
+  await flush();
+  assert.equal(replayStore.renderPending, true);
+  assert.equal(cardStore.inner, cards);
+  assert.equal(replayStore.currentIndex, target);
+  replayStore.finishRender(replayStore.revision);
+  assert.equal(await flip, true);
+  const afterFlip = readBoard();
+  const seek = replayPlayback.seek(target, {
+    records: new Set(),
+    afterRender: async () => {},
+  });
+  for (let i = 0; i < 20 && !replayStore.renderPending; i++) await advance(100);
+  assert.equal(replayStore.renderPending, true);
+  replayStore.finishRender(replayStore.revision);
+  assert.equal(await seek, true);
+  assert.notEqual(cardStore.inner, cards);
+  assert.deepEqual(readBoard(), afterFlip);
 });
 
 test("同帧 reset_time 和旁路读秒按原包序生效，选择请求激活较晚的 95 秒", async (t) => {

@@ -90,7 +90,7 @@
   outline-offset: 2px;
 }
 :where(button, [role="button"]):enabled:active {
-  filter: brightness(0.82);
+  opacity: 0.82;
 }
 :where(button:disabled, [aria-disabled="true"]) {
   cursor: not-allowed;
@@ -120,16 +120,6 @@
     sans-serif;
   cursor: pointer;
   touch-action: manipulation;
-  &:enabled:where(:not([aria-disabled="true"]))::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    box-shadow: var(--neos-pressed-shadow, inset 0 3px 8px #0008);
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.14s;
-  }
   &:enabled:hover {
     background: var(--hover);
     border-color: var(--signal);
@@ -141,11 +131,7 @@
     box-shadow: 0 0 0 2px var(--void);
   }
   &:enabled:active:where(:not([aria-disabled="true"])) {
-    box-shadow: none;
-
-    &::before {
-      opacity: 1;
-    }
+    box-shadow: var(--neos-pressed-shadow, inset 0 3px 8px #0008);
   }
 }
 .neos-btn {
@@ -621,6 +607,29 @@
 @keyframes glassFadeIn {
   from {
     opacity: 0;
+  }
+}
+
+.neos-dropdown.neos-fast-menu {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: max-content;
+  max-width: calc(var(--duel-surface-width, 100dvw) - 12px);
+  visibility: hidden;
+
+  .neos-dropdown-menu {
+    animation: none;
+    overflow-wrap: anywhere;
+  }
+  > .neos-dropdown-arrow {
+    position: absolute;
+    left: var(--fast-menu-arrow-x, 50%);
+    bottom: 0;
+  }
+  &.neos-dropdown-placement-bottom > .neos-dropdown-arrow {
+    top: 0;
+    bottom: auto;
   }
 }
 

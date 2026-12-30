@@ -42,14 +42,20 @@ export function bindFieldCards(
   close: () => void,
 ) {
   for (const card of container.context.cardStore.inner)
-    card.idleInteractivities = [];
+    if (card.idleInteractivities.length) card.idleInteractivities = [];
   fieldInteraction.click = handle;
   reset = close;
   fieldInteraction.active = true;
   return () => {
     if (fieldInteraction.click !== handle) return;
     for (const card of cards)
-      if (card) card.selectInfo = { selectable: false, selected: false };
+      if (
+        card &&
+        (card.selectInfo.selectable ||
+          card.selectInfo.selected ||
+          card.selectInfo.response !== undefined)
+      )
+        card.selectInfo = { selectable: false, selected: false };
     fieldInteraction.click = undefined;
     reset = undefined;
     fieldInteraction.active = false;

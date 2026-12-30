@@ -21,7 +21,22 @@ export function LobbyDialog({
   ...modal
 }: ModalProps & { flush?: boolean; showEmblem?: boolean }) {
   const motion = useLobbyMotion();
+  const duel = /^\/duel\/?$/.test(window.location.pathname);
+  const animate = motion && !duel;
   const [animateEntry, setAnimateEntry] = useState(motion);
+  const restoreFocus = modal.focusTriggerAfterClose !== false;
+  useLayoutEffect(() => {
+    if (!duel || !modal.open || !restoreFocus) return;
+    const opener = document.activeElement;
+    if (!(opener instanceof HTMLElement) || opener === document.body) return;
+    return () => {
+      // Duel prompts can unmount immediately. Don't steal focus from a replacement prompt.
+      queueMicrotask(() => {
+        if (document.activeElement === document.body && opener.isConnected)
+          opener.focus({ preventScroll: true });
+      });
+    };
+  }, [modal.open, duel, restoreFocus]);
   useLayoutEffect(() => {
     // Once motion stops, re-arm the entrance only after this opening closes.
     if (!motion || !modal.open) setAnimateEntry(motion);
@@ -30,17 +45,19 @@ export function LobbyDialog({
   // rc-dialog focuses and restores its own panel. Keep the visual entrance
   // independent of that lifecycle so focus does not wait for animationend.
   const enter =
-    animateEntry && motion && modal.open && modal.transitionName === undefined;
+    animateEntry && animate && modal.open && modal.transitionName === undefined;
+  const duelEnter = duel && animateEntry && motion && modal.open;
   const { assetsPath } = useConfig();
   return (
     <Modal
       centered
       width={600}
       {...modal}
+      focusTriggerAfterClose={duel ? false : modal.focusTriggerAfterClose}
       transitionName={
-        motion ? modal.transitionName ?? (modal.open ? "" : "neos-dialog") : ""
+        animate ? modal.transitionName ?? (modal.open ? "" : "neos-dialog") : ""
       }
-      maskTransitionName={motion ? modal.maskTransitionName : ""}
+      maskTransitionName={animate ? modal.maskTransitionName : ""}
       rootClassName={classNames(
         styles.root,
         !inPlayRoute() && styles.lobbyRoot,
@@ -49,6 +66,7 @@ export function LobbyDialog({
       className={classNames(
         styles.dialog,
         enter && styles.enter,
+        duelEnter && "duel-prompt-enter",
         !flush && styles.padded,
         className,
       )}

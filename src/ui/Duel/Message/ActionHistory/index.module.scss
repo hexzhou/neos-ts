@@ -46,8 +46,18 @@
     gap: 8px;
 
     > * {
-      content-visibility: auto;
-      contain-intrinsic-size: auto 64px;
+      contain: layout style paint;
+    }
+
+    &[data-virtual-history] {
+      position: relative;
+      padding: 0;
+      > * {
+        position: absolute;
+        inset: 0 0 auto;
+        content-visibility: visible;
+        contain-intrinsic-size: none;
+      }
     }
 
     .history {

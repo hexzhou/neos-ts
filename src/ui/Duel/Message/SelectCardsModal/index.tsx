@@ -21,9 +21,13 @@ export type { CardSelectionOption as Option } from "@/stores/cardSelectionTypes"
 import { ScrollableArea, YgoCard } from "@/ui/Shared";
 import dialogStyles from "@/ui/Shared/LobbyDialog/index.module.scss";
 
+import { useDuelOverlayFlag } from "../../duelOverlayFlags";
 import { CardChoices } from "../../PlayMat/FieldSelection/CardChoices";
 import picker from "../../PlayMat/FieldSelection/index.module.scss";
-import { useDecisionPriority } from "../../useDecisionPriority";
+import {
+  useDecisionPriority,
+  useTouchDuelLayout,
+} from "../../useDecisionPriority";
 import { useDisplayedSelectionControls } from "../../useDisplayedSelectionControls";
 import { groupBy } from "../../utils";
 import { showCardModal } from "../CardModal";
@@ -72,10 +76,26 @@ export const SelectCardsModal: React.FC<SelectCardsModalProps> = ({
   const state = useSnapshot(process.state);
   useDecisionPriority(state.request);
   const hint = useSnapshot(matStore.hint);
-  const { t: i18n } = useTranslation("SelectCardModal");
+  const { t: i18n, i18n: translator } = useTranslation("SelectCardModal");
   const { request, id: requestId } = state;
+  const portrait = useTouchDuelLayout() === "portrait";
+  useDuelOverlayFlag(
+    "data-duel-choice-gallery",
+    !!(state.active && request?.horizontal),
+  );
+  useDuelOverlayFlag(
+    "data-duel-picker-centered",
+    portrait && !!(state.active && request?.horizontal),
+  );
   const controls = useDisplayedSelectionControls(process, requestId, request);
   const grouped = useGroupedCards(request);
+  const resourceLanguage = translator.language;
+  const zoneTitles = useMemo(() => {
+    void resourceLanguage;
+    return new Map(
+      grouped.map(([zone]) => [zone, fetchStrings(Region.System, zone + 1000)]),
+    );
+  }, [grouped, resourceLanguage]);
   if (!state.active || !request) return null;
   const selected = new Set(state.selected);
   const {
@@ -166,6 +186,7 @@ export const SelectCardsModal: React.FC<SelectCardsModalProps> = ({
     <NeosModal
       movable
       dock
+      cardPrompt="choice"
       rootClassName="duel-card-choice"
       className={
         horizontal
@@ -308,7 +329,12 @@ export const SelectCardsModal: React.FC<SelectCardsModalProps> = ({
               </section>
             )}
             {grouped.map(([zone, cards]) => (
-              <CardZoneGroup zone={zone} horizontal={multipleZones} key={zone}>
+              <CardZoneGroup
+                zone={zone}
+                label={zoneTitles.get(zone)!}
+                horizontal={multipleZones}
+                key={zone}
+              >
                 <div
                   className={classnames(styles["check-group"], {
                     [styles["horizontal-group"]]: multipleZones,
@@ -404,11 +430,10 @@ const SelectableCard = memo(function SelectableCard({
 const CardZoneGroup: React.FC<
   React.PropsWithChildren<{
     zone: ygopro.CardZone;
+    label: string;
     horizontal: boolean;
   }>
-> = ({ zone, horizontal, children }) => {
-  const label = fetchStrings(Region.System, zone + 1000);
-
+> = ({ zone, label, horizontal, children }) => {
   return (
     <section
       className={styles.container}
@@ -423,6 +448,8 @@ const CardZoneGroup: React.FC<
       >
         {horizontal ? (
           <ScrollableArea
+            mode="native"
+            nativeRail="x"
             className={styles["row-content"]}
             scrollProps={rowScrollProps}
           >

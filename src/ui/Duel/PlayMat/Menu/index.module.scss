@@ -2,6 +2,7 @@
 @use "/src/styles/utils.scss";
 
 .menu-container {
+  contain: layout style;
   position: fixed;
   display: flex;
   align-items: center;
@@ -30,7 +31,7 @@
 }
 
 // Keep the destructive action out of reach until the player minimizes or submits.
-:global(html[data-duel-portrait] body:has(.duel-card-choice .neos-modal-mask)) .surrender {
+:global(html[data-duel-portrait] :where(#neos-portal-root)[data-duel-choice-mask]) .surrender {
   visibility: hidden;
 }
 
@@ -142,7 +143,7 @@
     > * { flex-shrink: 0; }
 
     // A live player needs all three icon targets without scrolling.
-    &:has(> .surrender) {
+    &[data-can-surrender] {
       align-self: flex-end;
       align-items: stretch;
       min-width: min-content;
@@ -151,7 +152,7 @@
 }
 
 :global(html:is([data-duel-landscape], [data-duel-portrait])) {
-  .menu-container:has(> .surrender) > .caseButton {
+  .menu-container[data-can-surrender] > .caseButton {
     flex-shrink: 1;
     padding: 1px 2px;
     border-radius: 10px;

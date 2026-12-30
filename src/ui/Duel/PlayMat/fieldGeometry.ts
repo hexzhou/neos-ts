@@ -16,15 +16,13 @@ export const linkDirections = [
 ];
 
 export function faceupField(card: Pick<CardType, "location">) {
-  const { location } = card;
+  const { zone, position, is_overlay } = card.location;
   return (
-    !location.is_overlay &&
-    [ygopro.CardZone.MZONE, ygopro.CardZone.SZONE].includes(location.zone) &&
-    [
-      ygopro.CardPosition.FACEUP,
-      ygopro.CardPosition.FACEUP_ATTACK,
-      ygopro.CardPosition.FACEUP_DEFENSE,
-    ].includes(location.position)
+    !is_overlay &&
+    (zone === ygopro.CardZone.MZONE || zone === ygopro.CardZone.SZONE) &&
+    (position === ygopro.CardPosition.FACEUP ||
+      position === ygopro.CardPosition.FACEUP_ATTACK ||
+      position === ygopro.CardPosition.FACEUP_DEFENSE)
   );
 }
 /** 将双方协议序号映射到同一棋盘；两方的额外怪兽区域共享实际坐标。 */

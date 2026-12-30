@@ -31,7 +31,6 @@ export function openActiveActions(
   const { conn } = container;
   const { player } = input.message;
   runDuelCleanup(() => matStore.clearPhaseCommands());
-  for (const card of cardStore.inner) card.idleInteractivities = [];
   const actions: ActiveAction<CardType>[] = [];
   const add = (
     interactType: InteractType | undefined,
@@ -171,12 +170,22 @@ export function openActiveActions(
       },
       clear: () => {
         if (matStore.phase.command?.id === id) matStore.phase.command = null;
-        for (const card of cardStore.inner) card.idleInteractivities = [];
+        for (const card of cardStore.inner)
+          if (card.idleInteractivities.length) card.idleInteractivities = [];
       },
     },
   );
-  for (const { card, ...action } of actions)
-    card.idleInteractivities.push({ ...action, responseSource: input.source });
+  const byCard = new Map<CardType, CardType["idleInteractivities"]>();
+  for (const { card, ...action } of actions) {
+    let offered = byCard.get(card);
+    if (!offered) byCard.set(card, (offered = []));
+    offered.push({ ...action, responseSource: input.source });
+  }
+  for (const card of cardStore.inner) {
+    const offered = byCard.get(card);
+    if (offered) card.idleInteractivities = offered;
+    else if (card.idleInteractivities.length) card.idleInteractivities = [];
+  }
   matStore.phase.command = { id, type: input.source, player };
   matStore.phase.enableBp = phases.battle !== undefined;
   matStore.phase.enableM2 = phases.main2 !== undefined;

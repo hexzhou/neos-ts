@@ -22,7 +22,7 @@ html {
   --neos-adaptive-height: 100vh;
 }
 
-html:has([data-native-pinch-zoom]) {
+html[data-native-pinch-zoom] {
   touch-action: manipulation;
 }
 
@@ -100,6 +100,7 @@ html[data-neos-animation="disabled"] {
 }
 
 .duel-mat {
+  contain: strict;
   position: absolute;
   width: 100%;
   left: 0;
@@ -166,10 +167,20 @@ html[data-neos-animation="disabled"] {
   display: contents;
 }
 
+html[data-duel-stage] :is(
+    .neos-modal-content,
+    .neos-modal-body,
+    .neos-drawer-content,
+    .neos-drawer-body,
+    .neos-dropdown-menu
+  ) {
+  contain: layout style paint;
+}
+
 // Bound the portals themselves so their wrappers cannot intercept field taps.
 @include utils.portrait-duel-phone {
   .duel-mat {
-    translate: 0 var(--duel-board-offset-y, 0px);
+    translate: var(--picker-offset, 0 var(--duel-board-offset-y, 0px));
   }
 
   .duel-right-rail {
@@ -218,17 +229,17 @@ html[data-neos-animation="disabled"] {
   }
 
   // Keep a selected card readable beside a pile, even with a choice open.
-  body:has(.duel-docked) {
-    &:has(.duel-inspection-list.neos-drawer-open) .duel-inspection-detail {
+  :where(#neos-portal-root)[data-duel-dock-open] {
+    &[data-duel-inspection-list-open] .duel-inspection-detail {
       right: 38%;
     }
-    &:has(.duel-inspection-detail.neos-drawer-open) .duel-inspection-list {
+    &[data-duel-inspection-detail-open] .duel-inspection-list {
       left: 63%;
     }
   }
   .duel-history,
   .duel-chat,
-  body:has(.duel-docked) .duel-inspection-detail,
+  :where(#neos-portal-root)[data-duel-dock-open] .duel-inspection-detail,
   .duel-inspection-list {
     // Secondary readers can overlay the lower edge of a very short board.
     --reader-height: 100px;
@@ -254,15 +265,8 @@ html[data-duel-portrait] {
   --duel-bottom-inset: env(safe-area-inset-bottom, 0px);
   --duel-dock-inset: 8px;
   --duel-dock-width: calc(100% - 16px);
-  --duel-dock-top: var(--duel-player-edge, 44px);
   // Panels fit the fixed hand envelope. Their contents never resize it.
   --duel-hand-gap: calc((100dvh - var(--duel-scaled-height)) / 2 - 4px);
-  --duel-dock-limit: min(
-    222px,
-    calc(
-      var(--duel-hand-gap) + var(--duel-board-offset-y) - var(--duel-dock-top)
-    )
-  );
   --duel-lower-space: calc(
     var(--duel-hand-gap) - var(--duel-board-offset-y) - max(
         8px,
@@ -270,30 +274,38 @@ html[data-duel-portrait] {
       )
   );
 
+  :where(#neos-portal-root) {
+    --duel-dock-top: var(--duel-player-edge, 44px);
+    --duel-dock-limit: min(
+      222px,
+      calc(var(--duel-hand-gap) + var(--duel-board-offset-y) - var(--duel-dock-top))
+    );
+  }
+
   .duel-right-rail {
     --duel-control-size: 36px;
     --duel-toolbar-height: calc(var(--duel-control-size) + 4px);
     --duel-tools-height: var(--duel-toolbar-height);
     max-height: var(--duel-lower-space);
-    &:has(> [data-live-menu]) {
-      // Two targets share the space below the hand. Reserve the selection
-      // padding and borders (8px), row gap (4px) and toolbar chrome (4px).
-      --duel-control-size: clamp(
-        36px,
-        min(10vw, (var(--duel-lower-space) - 16px) / 2),
-        44px
-      );
-      --duel-control-text: calc(var(--duel-control-size) / 3);
-      // Three icons, the translated two-line label and the gaps/borders.
-      --duel-menu-column: fit-content(calc(5.4 * var(--duel-control-size) + 14px));
-    }
-    &:has(.duel-chain-panel) {
-      --duel-tools-height: 104px;
-    }
     .neos-btn {
       padding-inline: 7px;
       font-size: var(--duel-control-text, 12px);
     }
+  }
+  :where(#neos-portal-root)[data-duel-rail-live-menu] .duel-right-rail {
+    // Two targets share the space below the hand. Reserve the selection
+    // padding and borders (8px), row gap (4px) and toolbar chrome (4px).
+    --duel-control-size: clamp(
+      36px,
+      min(10vw, (var(--duel-lower-space) - 16px) / 2),
+      44px
+    );
+    --duel-control-text: calc(var(--duel-control-size) / 3);
+    // Three icons, the translated two-line label and the gaps/borders.
+    --duel-menu-column: fit-content(calc(5.4 * var(--duel-control-size) + 14px));
+  }
+  :where(#neos-portal-root)[data-duel-chain-open] .duel-right-rail {
+    --duel-tools-height: 104px;
   }
   .duel-inspection-detail .neos-drawer-title {
     font-size: 13px;
@@ -301,8 +313,8 @@ html[data-duel-portrait] {
 
   // Both halves of the inspector replace the transient reader until closed.
   &[data-duel-reader="inspection-list"]
-    body:has(.duel-docked):has(
-      :is(.duel-inspection-list, .duel-inspection-detail).neos-drawer-open
+    :where(#neos-portal-root)[data-duel-dock-open]:is(
+      [data-duel-inspection-list-open], [data-duel-inspection-detail-open]
     ) {
     .duel-history,
     .duel-chat {
@@ -312,8 +324,9 @@ html[data-duel-portrait] {
 
   // Live controls share one row at every portrait height. Larger menus
   // only need this arrangement when the hand leaves too little space.
-  &[data-duel-compact-tools] .duel-right-rail:has(.duel-chain-panel),
-  .duel-right-rail:has(> [data-live-menu]):has(.duel-chain-panel) {
+  &[data-duel-compact-tools]
+    :where(#neos-portal-root)[data-duel-chain-open] .duel-right-rail,
+  :where(#neos-portal-root)[data-duel-rail-live-menu][data-duel-chain-open] .duel-right-rail {
     --duel-tools-height: var(--duel-toolbar-height);
     display: grid;
     grid-template-columns:
@@ -407,35 +420,34 @@ html:is([data-duel-portrait], [data-duel-landscape]) {
 
 html[data-duel-landscape] {
   --duel-dock-width: var(--duel-rail);
-  --duel-detail-start: calc(var(--duel-op-height, 32px) + 4px);
-  --duel-notice-space: 0px;
-  // Give a transient message one row and its gap beside a pending decision.
-  &:has(
-      .duel-notices
-        :is(.neos-notification-notice, .neos-message-notice, [role="status"])
-    ) {
-    --duel-notice-space: 42px;
+  :where(#neos-portal-root) {
+    --duel-detail-start: calc(var(--duel-op-height, 32px) + 4px);
+    --duel-notice-space: 0px;
+    // Give a transient message one row and its gap beside a pending decision.
+    &[data-duel-notice-open] {
+      --duel-notice-space: 42px;
+    }
+    --duel-dock-limit: min(
+      235px,
+      calc(var(--duel-surface-height) - 48px - var(--duel-notice-space))
+    );
   }
-  --duel-dock-limit: min(
-    235px,
-    calc(var(--duel-surface-height) - 48px - var(--duel-notice-space))
-  );
   // The latest decision wins over a previously open reader. The player can
   // still inspect a pile or open chat during that decision, then return to it.
   @each $reader in chat, history, inspection-list {
     &[data-duel-decision]:not([data-duel-reader="#{$reader}"]) .duel-#{$reader},
     &[data-duel-reader="#{$reader}"]
-      body:has(.duel-#{$reader}.neos-drawer-open)
+      :where(#neos-portal-root)[data-duel-#{$reader}-open]
       .duel-docked {
       visibility: hidden;
     }
   }
-  body:has(.duel-docked) {
+  :where(#neos-portal-root)[data-duel-dock-open] {
     .duel-right-rail {
       top: calc(var(--duel-prompt-height, 0px) + 4px);
     }
     @media (min-height: 301px) {
-      &:has(.duel-chain-panel) {
+      &[data-duel-chain-open] {
         --duel-dock-limit: min(
           220px,
           calc(var(--duel-surface-height) - 130px - var(--duel-notice-space))
@@ -450,7 +462,7 @@ html[data-duel-landscape] {
         width: var(--duel-rail);
         max-height: 72px;
       }
-      &:has(.duel-chain-panel) {
+      &[data-duel-chain-open] {
         --duel-detail-start: calc(var(--duel-op-height, 32px) + 80px);
       }
     }
@@ -553,7 +565,7 @@ html[data-duel-landscape] {
 // 选卡和确认卡片时，允许操作居中弹窗左侧的详情抽屉。
 @media (min-width: 960px) {
   html:not([data-duel-portrait], [data-duel-landscape])
-    body:has(:is(.duel-card-choice, .duel-card-confirm) .neos-modal-mask)
+    :where(#neos-portal-root):is([data-duel-choice-mask], [data-duel-confirm-mask])
     .duel-inspection-detail {
     z-index: 1101;
     @media (max-width: 1199px) {
@@ -567,7 +579,7 @@ html[data-duel-landscape] {
 // outside the centered prompt should receive pointer events.
 @media (min-width: 1200px) {
   html:not([data-duel-portrait], [data-duel-landscape])
-    body:has(.duel-card-choice .neos-modal-mask) {
+    :where(#neos-portal-root)[data-duel-choice-mask] {
     .duel-chain-panel,
     .duel-inspection-detail {
       z-index: 1101;

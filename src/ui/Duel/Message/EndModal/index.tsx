@@ -30,7 +30,10 @@ import {
 import { NeosModal } from "../NeosModal";
 import styles from "./index.module.scss";
 
-export const EndModal: React.FC = () => {
+export const EndModal: React.FC = () =>
+  useSnapshot(endModalStore).isOpen ? <EndModalContent /> : null;
+
+const EndModalContent = () => {
   const { t } = useTranslation("ReplayModal");
   const container = getUIContainer();
   const { message } = useFeedback();

@@ -1,70 +1,124 @@
 import classNames from "classnames";
-import React, { memo, useLayoutEffect, useState } from "react";
+import React, {
+  memo,
+  useLayoutEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { createPortal } from "react-dom";
-import { useSnapshot } from "valtio";
+import { snapshot, useSnapshot } from "valtio";
 
 import { descriptionHintText } from "@/api/duelHints";
 import { duelAnimation, presentationDuration } from "@/infra/duelAnimation";
 import { isRebuilding } from "@/infra/replayPresentation";
+import { agentStatus } from "@/service/duel/agent/bridge";
 import { isMe, matStore, replayStore, roomStore } from "@/stores";
 import { connectionStore } from "@/stores/connectionStore";
 import { remainingTime } from "@/stores/matStore/clock";
 import { settingStore } from "@/stores/settingStore";
+import { getPortalRoot } from "@/ui/controls/portalRoot";
 import i18next from "@/ui/I18N/resources";
 
 import { usePanelBounds } from "../../usePanelBounds";
+import {
+  createPublishedDuelSource,
+  stableView,
+  watchFields,
+} from "../publishedDuel";
 import styles from "./index.module.scss";
 import { playerTimer } from "./playerTimer";
 import { useClockNow } from "./useClockNow";
 
 const noHints: Readonly<Record<number, number>> = {};
 
+const lifeView = createPublishedDuelSource(
+  stableView(() => ({
+    init: snapshot(matStore.initInfo),
+    clock: snapshot(matStore.timeLimits),
+    myName: roomStore.getMePlayer()?.name ?? "?",
+    otherName: roomStore.getOpPlayer()?.name ?? "?",
+    timeLimit: roomStore.timeLimit,
+    isReplay: replayStore.isReplay,
+    hints: snapshot(matStore.playerHints),
+    me: isMe(0) ? 0 : 1,
+    ownTurn: isMe(matStore.currentPlayer),
+    ownClock:
+      matStore.timeLimits.activePlayer !== null &&
+      isMe(matStore.timeLimits.activePlayer),
+    opponentClock:
+      matStore.timeLimits.activePlayer !== null &&
+      !isMe(matStore.timeLimits.activePlayer),
+  })),
+  (notify) => {
+    const offMat = watchFields(
+      matStore,
+      [
+        "initInfo",
+        "timeLimits",
+        "playerHints",
+        "selfType",
+        "observerSide",
+        "currentPlayer",
+      ],
+      notify,
+    );
+    const offRoom = watchFields(
+      roomStore,
+      ["players", "timeLimit", "tagSeats", "selfType", "mode"],
+      notify,
+    );
+    return () => {
+      offMat();
+      offRoom();
+    };
+  },
+);
+
 export const LifeBar: React.FC = () => {
   const [players, setPlayers] = useState<HTMLDivElement | null>(null);
   usePanelBounds(players, "--duel-player-edge");
-  const snapInitInfo = useSnapshot(matStore.initInfo);
-  const snapPlayer = useSnapshot(roomStore);
-  const { isReplay } = useSnapshot(replayStore);
-  const view = useSnapshot(matStore);
-  const { currentPlayer, playerHints } = view;
-  const me = isMe(0, view) ? 0 : 1;
-
-  const clock = useSnapshot(matStore.timeLimits);
-  const myClockActive =
-    clock.activePlayer !== null && isMe(clock.activePlayer, view);
-  const opClockActive =
-    clock.activePlayer !== null && !isMe(clock.activePlayer, view);
+  const {
+    init,
+    clock,
+    myName,
+    otherName,
+    timeLimit,
+    isReplay,
+    hints,
+    me,
+    ownTurn,
+    ownClock,
+    opponentClock,
+  } = useSyncExternalStore(lifeView.subscribe, lifeView.getSnapshot);
   const totalTime =
-    isReplay || snapPlayer.timeLimit === 0
-      ? 0
-      : Math.max(clock.limit, snapPlayer.timeLimit ?? 0);
+    isReplay || timeLimit === 0 ? 0 : Math.max(clock.limit, timeLimit ?? 0);
 
   return createPortal(
     <div ref={setPlayers} className={styles.container}>
       <LifeBarItem
-        active={!isMe(currentPlayer, view)}
-        name={snapPlayer.getOpPlayer()?.name ?? "?"}
-        life={snapInitInfo.op.life}
+        active={!ownTurn}
+        name={otherName}
+        life={init.op.life}
         timeLimit={clock.op}
-        clockReceivedAt={opClockActive ? clock.receivedAt : 0}
-        clockActive={opClockActive}
+        clockReceivedAt={opponentClock ? clock.receivedAt : 0}
+        clockActive={opponentClock}
         totalTime={totalTime}
         isMe={false}
-        hints={playerHints[1 - me] ?? noHints}
+        hints={hints[1 - me] ?? noHints}
       />
       <LifeBarItem
-        active={isMe(currentPlayer, view)}
-        name={snapPlayer.getMePlayer()?.name ?? "?"}
-        life={snapInitInfo.me.life}
+        active={ownTurn}
+        name={myName}
+        life={init.me.life}
         timeLimit={clock.me}
-        clockReceivedAt={myClockActive ? clock.receivedAt : 0}
-        clockActive={myClockActive}
+        clockReceivedAt={ownClock ? clock.receivedAt : 0}
+        clockActive={ownClock}
         totalTime={totalTime}
         isMe={true}
-        hints={playerHints[me] ?? noHints}
+        hints={hints[me] ?? noHints}
       />
     </div>,
-    document.body,
+    getPortalRoot(),
   );
 };
 
@@ -93,7 +147,13 @@ const LifeBarItem = memo(function LifeBarItem({
 }: LifeBarItemProps) {
   const [player, setPlayer] = useState<HTMLDivElement | null>(null);
   const [lifeBar, setLifeBar] = useState<HTMLDivElement | null>(null);
-  usePanelBounds(player, isMe ? "--duel-me-height" : "--duel-op-height");
+  const { permission } = useSnapshot(agentStatus);
+  // The Agent mascot also needs to clear our life bar on desktop.
+  usePanelBounds(
+    player,
+    isMe ? "--duel-me-height" : "--duel-op-height",
+    isMe && Boolean(permission),
+  );
   const lifeValueRef = React.useRef<HTMLDivElement>(null);
   const animatedLife = useAnimatedLifeNumber(life, lifeValueRef);
   return (
@@ -106,6 +166,7 @@ const LifeBarItem = memo(function LifeBarItem({
     >
       <div
         ref={setLifeBar}
+        data-has-hints={Object.keys(hints).length > 0 || undefined}
         className={classNames(styles["life-bar"], {
           "life-bar-activated": active,
         })}

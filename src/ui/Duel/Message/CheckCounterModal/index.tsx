@@ -59,6 +59,7 @@ export const CheckCounterModal = () => {
         role="region"
         aria-label={i18next.t("Duel:RemoveCounters")}
         data-testid="field-counter"
+        data-inline-choices={other.length > 0 || undefined}
       >
         <span>{title}</span>
         <span>

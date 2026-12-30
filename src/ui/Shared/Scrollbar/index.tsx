@@ -18,6 +18,7 @@ import {
   createNativeOverlayInstance,
   mapOverflowBehavior,
 } from "./nativeAdapter";
+import { NativeScrollRail } from "./NativeScrollRail";
 
 const COARSE_POINTER_QUERY = "(any-pointer: coarse)";
 const FINE_POINTER_QUERY = "(pointer: fine)";
@@ -54,11 +55,10 @@ function getTouchOnlyPointerSnapshot(): boolean {
   return coarsePointer && !finePointer;
 }
 
-/**
- * @desc 创建漂亮的滚动条，包裹一些可能溢出的元素。
- * @why Chrome 113 之后移除了 overflow: overlay 支持，桌面与混合指针设备使用 OverlayScrollbars；
- *      纯触屏移动设备（coarsePointer 且主指针非 fine）走轻量原生惯性滚动并保持 ref API 完全等价。
- */
+const subscribeNever = () => () => undefined;
+const getDefaultPointerSnapshot = () => false;
+
+/** 未指定模式时，纯触屏设备使用原生滚动，其余设备使用 OverlayScrollbars。 */
 export const ScrollableArea = forwardRef<
   OverlayScrollbarsComponentRef<"div">,
   React.PropsWithChildren<{
@@ -66,6 +66,8 @@ export const ScrollableArea = forwardRef<
     elementProps?: React.HTMLAttributes<HTMLElement>;
     className?: string;
     style?: React.CSSProperties;
+    mode?: "native" | "overlay";
+    nativeRail?: "x" | "y";
     maxHeight?: string; // 如果不指定，默认"100%"
     "data-testid"?: string;
   }>
@@ -78,38 +80,37 @@ export const ScrollableArea = forwardRef<
       style,
       children,
       maxHeight,
+      mode,
+      nativeRail,
       "data-testid": testId,
     },
     ref,
   ) => {
     const isTouchOnlyPointer = useSyncExternalStore(
-      subscribeTouchOnlyPointer,
-      getTouchOnlyPointerSnapshot,
-      () => false,
+      mode ? subscribeNever : subscribeTouchOnlyPointer,
+      mode ? getDefaultPointerSnapshot : getTouchOnlyPointerSnapshot,
+      getDefaultPointerSnapshot,
     );
+    const native = mode ? mode === "native" : isTouchOnlyPointer;
     const osRef = useRef<OverlayScrollbarsComponentRef<"div">>(null);
     const nativeHostRef = useRef<HTMLDivElement>(null);
     const nativeViewportRef = useRef<HTMLDivElement>(null);
     const nativeContentRef = useRef<HTMLDivElement>(null);
+    const nativeInstance = useRef<ReturnType<
+      typeof createNativeOverlayInstance
+    > | null>(null);
 
     useImperativeHandle(
       ref,
       () => ({
         getElement: () =>
-          isTouchOnlyPointer
+          native
             ? nativeHostRef.current ?? nativeViewportRef.current
             : osRef.current?.getElement() ?? null,
-        osInstance: () => {
-          if (!isTouchOnlyPointer) {
-            return osRef.current?.osInstance() ?? null;
-          }
-          const viewport = nativeViewportRef.current;
-          return viewport
-            ? createNativeOverlayInstance(viewport, nativeContentRef.current)
-            : null;
-        },
+        osInstance: () =>
+          native ? nativeInstance.current : osRef.current?.osInstance() ?? null,
       }),
-      [isTouchOnlyPointer],
+      [native],
     );
 
     const { options, ...rest } = scrollProps;
@@ -137,16 +138,19 @@ export const ScrollableArea = forwardRef<
         : undefined;
 
     useLayoutEffect(() => {
-      if (!isTouchOnlyPointer || !nativeViewportRef.current) return;
-      initializedEventRef.current?.(
-        createNativeOverlayInstance(
-          nativeViewportRef.current,
-          nativeContentRef.current,
-        ),
+      if (!native || !nativeViewportRef.current) return;
+      const instance = createNativeOverlayInstance(
+        nativeViewportRef.current,
+        nativeContentRef.current,
       );
-    }, [isTouchOnlyPointer]);
+      nativeInstance.current = instance;
+      initializedEventRef.current?.(instance);
+      return () => {
+        nativeInstance.current = null;
+      };
+    }, [native]);
 
-    if (isTouchOnlyPointer) {
+    if (native) {
       const {
         element: _element,
         events: _events,
@@ -170,6 +174,7 @@ export const ScrollableArea = forwardRef<
           data-testid={testId}
           data-overlayscrollbars="native"
           className={scrollClassName}
+          data-native-rail={nativeRail}
           style={{
             display: "flex",
             flexDirection: "row",
@@ -203,6 +208,13 @@ export const ScrollableArea = forwardRef<
               {children}
             </div>
           </div>
+          {nativeRail && (
+            <NativeScrollRail
+              axis={nativeRail}
+              viewportRef={nativeViewportRef}
+              contentRef={nativeContentRef}
+            />
+          )}
         </div>
       );
     }

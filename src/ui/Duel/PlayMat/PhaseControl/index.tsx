@@ -1,5 +1,5 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
-import { useSnapshot } from "valtio";
+import { memo, useEffect, useState, useSyncExternalStore } from "react";
+import { snapshot, useSnapshot } from "valtio";
 
 import { ygopro } from "@/api";
 import { cardStore, matStore, replayStore } from "@/stores";
@@ -23,6 +23,11 @@ import {
   standbyPhase,
   unknown,
 } from "../labels";
+import {
+  createPublishedDuelSource,
+  stableView,
+  watchFields,
+} from "../publishedDuel";
 import { createIdleActionAvailability } from "./idleActionAvailability";
 import styles from "./index.module.scss";
 
@@ -65,18 +70,52 @@ const idleActions = createIdleActionAvailability(cardStore);
 const subscribeToInactivePhase = () => () => {};
 const noIdleActions = () => false;
 
-export const PhaseControl = () => {
-  const { phase, turnCount, currentPlayer, selfType, duelEnd } =
-    useSnapshot(matStore);
-  const { isReplay } = useSnapshot(replayStore);
+const phaseView = createPublishedDuelSource(
+  stableView(() => ({
+    phase: snapshot(matStore.phase),
+    turnCount: matStore.turnCount,
+    currentPlayer: matStore.currentPlayer,
+    selfType: matStore.selfType,
+    duelEnd: matStore.duelEnd,
+    ownTurn:
+      matStore.currentPlayer >= 0 && matStore.isMe(matStore.currentPlayer),
+    isReplay: replayStore.isReplay,
+  })),
+  (notify) =>
+    watchFields(
+      matStore,
+      [
+        "phase",
+        "turnCount",
+        "currentPlayer",
+        "selfType",
+        "observerSide",
+        "duelEnd",
+      ],
+      notify,
+    ),
+);
+const noPhases: readonly string[] = [];
+
+export const PhaseControl = memo(function PhaseControl() {
+  const {
+    phase,
+    turnCount,
+    currentPlayer,
+    selfType,
+    duelEnd,
+    ownTurn,
+    isReplay,
+  } = useSyncExternalStore(phaseView.subscribe, phaseView.getSnapshot);
   const { offline } = useSnapshot(connectionStore);
   const { active: selecting } = useSnapshot(fieldInteraction);
   const [open, setOpen] = useState(false);
   const currentId = phaseIds[phase.currentPhase];
   const displayedRequestId = phase.command?.id;
   const current = phases.find(({ id }) => id === currentId);
-  const available = matStore.activeActions.phases(currentId);
-  const ownTurn = currentPlayer >= 0 && matStore.isMe(currentPlayer);
+  const available = isReplay
+    ? noPhases
+    : matStore.activeActions.phases(currentId);
   const active =
     !!phase.command &&
     [1, 2].includes(selfType) &&
@@ -151,69 +190,72 @@ export const PhaseControl = () => {
           </span>
         </button>
       </div>
-      <LobbyDialog
-        transitionName=""
-        open={open && active}
-        onCancel={() => setOpen(false)}
-        wrapProps={{
-          onContextMenu: cancelOnRightClick(
-            open && active ? () => setOpen(false) : undefined,
-          ),
-        }}
-        footer={null}
-        closable={false}
-        width="min(940px, calc(100vw - 24px))"
-        wrapClassName={styles.wrap}
-        title={i18next.t("Duel:Phase")}
-        destroyOnClose
-      >
-        <div data-testid="duel-phase-picker">
-          <div className={styles.pickerTurn}>
-            {i18next.t("Duel:Turn", { turn: turnCount || "—" })}
-          </div>
-          <div className={styles.phases}>
-            {phases.map(({ id, label }) => {
-              const selected = id === current?.id;
-              const enabled = available.includes(id);
-              return (
-                <button
-                  type="button"
-                  key={id}
-                  className={styles.node}
-                  data-testid={`duel-phase-${id}`}
-                  data-phase={id}
-                  data-current={selected}
-                  data-available={!!enabled && !selected}
-                  aria-label={label}
-                  aria-current={selected ? "step" : undefined}
-                  title={label}
-                  disabled={!selected && !enabled}
-                  onClick={() => choose(id)}
-                >
-                  <span className={styles.disc}>
-                    <PhaseIcon phase={id} />
-                    <span>{i18next.t(`Duel:${id}`)}</span>
-                  </span>
-                  <span className={styles.nodeMark} aria-hidden="true">
-                    {selected ? "◆" : enabled ? "›" : ""}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-          {available.includes("shuffle") && (
-            <Button onClick={() => choose("shuffle")}>
-              {i18next.t("Duel:Shuffle")}
+      {open && active && (
+        <LobbyDialog
+          transitionName=""
+          maskTransitionName=""
+          open={open && active}
+          onCancel={() => setOpen(false)}
+          wrapProps={{
+            onContextMenu: cancelOnRightClick(
+              open && active ? () => setOpen(false) : undefined,
+            ),
+          }}
+          footer={null}
+          closable={false}
+          width="min(940px, calc(100vw - 24px))"
+          wrapClassName={styles.wrap}
+          title={i18next.t("Duel:Phase")}
+          destroyOnClose
+        >
+          <div data-testid="duel-phase-picker">
+            <div className={styles.pickerTurn}>
+              {i18next.t("Duel:Turn", { turn: turnCount || "—" })}
+            </div>
+            <div className={styles.phases}>
+              {phases.map(({ id, label }) => {
+                const selected = id === current?.id;
+                const enabled = available.includes(id);
+                return (
+                  <button
+                    type="button"
+                    key={id}
+                    className={styles.node}
+                    data-testid={`duel-phase-${id}`}
+                    data-phase={id}
+                    data-current={selected}
+                    data-available={!!enabled && !selected}
+                    aria-label={label}
+                    aria-current={selected ? "step" : undefined}
+                    title={label}
+                    disabled={!selected && !enabled}
+                    onClick={() => choose(id)}
+                  >
+                    <span className={styles.disc}>
+                      <PhaseIcon phase={id} />
+                      <span>{i18next.t(`Duel:${id}`)}</span>
+                    </span>
+                    <span className={styles.nodeMark} aria-hidden="true">
+                      {selected ? "◆" : enabled ? "›" : ""}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {available.includes("shuffle") && (
+              <Button onClick={() => choose("shuffle")}>
+                {i18next.t("Duel:Shuffle")}
+              </Button>
+            )}
+            <Button className={styles.cancel} onClick={() => setOpen(false)}>
+              {i18next.t("Menu:Cancel")}
             </Button>
-          )}
-          <Button className={styles.cancel} onClick={() => setOpen(false)}>
-            {i18next.t("Menu:Cancel")}
-          </Button>
-        </div>
-      </LobbyDialog>
+          </div>
+        </LobbyDialog>
+      )}
     </>
   );
-};
+});
 
 const paths: Record<PhaseId, string> = {
   draw: "M8 4h12v16H8zM4 8v16h12M11 9h6M11 13h6",

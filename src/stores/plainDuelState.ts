@@ -96,7 +96,7 @@ export interface DuelHint extends HintState {
   detailCardCode?: number;
 }
 
-interface HintHistory extends History {
+export interface HintHistory extends History {
   rawHint?: RawHint;
 }
 
@@ -293,6 +293,112 @@ function makeLocation(
     overlay_sequence: loc.overlay_sequence,
     ...(loc.revealed && { revealed: true }),
   };
+}
+
+export function mirrorReplayHistoryItem(
+  item: HintHistory,
+  hintZones: DuelStoreAdapter["hintZones"],
+  isMe: MatState["isMe"],
+): HintHistory {
+  const raw = item.rawHint;
+  return {
+    card: item.card,
+    rawHint: raw,
+    opponent: !item.opponent,
+    currentLocation: item.currentLocation,
+    operation: item.operation,
+    target: item.target,
+    text:
+      raw?.rawHintType === HINT_ZONE
+        ? formatZoneHint(hintZones(raw.rawHintData, raw.rawHintPlayer), isMe)
+            .text
+        : item.text,
+    player: item.player,
+    chainIndex: item.chainIndex,
+  };
+}
+
+/** Only viewpoint-dependent fields move. Controllers, cards and relation IDs stay in wire order. */
+export function flipReplayViewInPlace(
+  adapter: DuelStoreAdapter,
+  history: HintHistory[],
+): boolean {
+  const { matStore: mat, placeStore, historyStore, roomStore } = adapter;
+  const previousHint = mat.hint;
+  const hintedAt = previousHint.zoneHintAt;
+  const expiredHint =
+    hintedAt !== undefined && Date.now() - hintedAt >= ZONE_HINT_DURATION_MS;
+  if (
+    (mat.selfType !== PLAYER_FIRST &&
+      mat.selfType !== PLAYER_SECOND &&
+      mat.selfType !== PLAYER_OBSERVER) ||
+    mat.duelEnd ||
+    mat.waitingForPlayer ||
+    mat.phase.command ||
+    mat.tossResult ||
+    (expiredHint && previousHint.zones?.length) ||
+    history.length !== historyStore.historys.length
+  )
+    return false;
+
+  mat.observerSide ^= 1;
+  if (mat.selfType !== PLAYER_OBSERVER) {
+    mat.selfType = mat.selfType === PLAYER_FIRST ? PLAYER_SECOND : PLAYER_FIRST;
+  }
+  const ownLife = mat.initInfo.me;
+  mat.initInfo.me = mat.initInfo.op;
+  mat.initInfo.op = ownLife;
+  const ownHandResult = mat.handResults.me;
+  mat.handResults.me = mat.handResults.op;
+  mat.handResults.op = ownHandResult;
+
+  const activeZone = hintedAt !== undefined && !expiredHint;
+  if (
+    previousHint.rawHint ||
+    previousHint.zoneHint ||
+    previousHint.zoneHintAt !== undefined
+  ) {
+    mat.hint = hintForReplayView(adapter, previousHint, true, activeZone);
+  }
+  for (const key of Object.keys(placeStore.inner)) {
+    const sides = placeStore.inner[Number(key)];
+    const me = sides.me;
+    sides.me = sides.op;
+    sides.op = me;
+  }
+  if (history !== historyStore.historys) historyStore.historys = history;
+  for (let index = 0; index < roomStore.players.length; index++) {
+    const player = roomStore.players[index];
+    if (player) {
+      const own = mat.isMe(index);
+      if (player.isMe !== own) player.isMe = own;
+    }
+  }
+  return true;
+}
+
+function hintForReplayView(
+  adapter: DuelStoreAdapter,
+  previous: DuelHint,
+  flipView: boolean,
+  activeZone: boolean,
+) {
+  const mine = adapter.matStore.isMe;
+  const zoneHint = ({ rawHintData, rawHintPlayer }: RawHint) =>
+    formatZoneHint(adapter.hintZones(rawHintData, rawHintPlayer), mine);
+  const hint = cloneDuelHint(previous);
+  const raw = hint.rawHint;
+  if (flipView && raw && hint.rawHintText !== undefined) {
+    const own = mine(raw.rawHintPlayer);
+    if (hint.esHint === formatPlayerHint(!own, hint.rawHintText)) {
+      if (raw.rawHintType === HINT_ZONE) hint.rawHintText = zoneHint(raw).text;
+      hint.esHint = formatPlayerHint(own, hint.rawHintText);
+    }
+  }
+  if (flipView && hint.zones?.length && hint.zoneHint)
+    hint.zones = zoneHint(hint.zoneHint).zones;
+  hint.zoneHintAt = activeZone && hint.zones?.length ? Date.now() : undefined;
+  return hint;
 }
 
 /** 共享的纯数据历史池（按 game 隔离），各 Checkpoint 仅存储整数游标 historyLength。 */
@@ -943,22 +1049,12 @@ export function reconcileDuelCheckpoint(
       adapter.hintZones(rawHintData, rawHintPlayer),
       matStore.isMe,
     );
-  const hint = cloneDuelHint(mat.hint);
-  const raw = hint.rawHint;
-  if (flipView && raw && hint.rawHintText !== undefined) {
-    const mine = matStore.isMe(raw.rawHintPlayer);
-    const previous = formatPlayerHint(!mine, hint.rawHintText);
-    if (hint.esHint === previous) {
-      if (raw.rawHintType === HINT_ZONE) hint.rawHintText = zoneHint(raw).text;
-      hint.esHint = formatPlayerHint(mine, hint.rawHintText);
-    }
-  }
-  if (flipView && hint.zones?.length && hint.zoneHint) {
-    hint.zones = zoneHint(hint.zoneHint).zones;
-  }
-  hint.zoneHintAt =
-    mat.zoneHintActive && hint.zones?.length ? Date.now() : undefined;
-  matStore.hint = hint;
+  matStore.hint = hintForReplayView(
+    adapter,
+    mat.hint,
+    flipView,
+    mat.zoneHintActive,
+  );
 
   // 2. 原地 UUID 稳定复用调和 cardStore.inner
   const existing = cardStore.inner;

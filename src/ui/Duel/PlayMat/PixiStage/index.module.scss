@@ -30,15 +30,6 @@
   position: relative;
   pointer-events: none;
 
-  // 场地图视觉已由底层 Pixi Canvas 高清渐变遮罩绘制，此处仅保留零重影零合成层语义探测节点。
-  > img[data-testid="duel-field-artwork"] {
-    opacity: 0 !important;
-    mask-image: none !important;
-    -webkit-mask-image: none !important;
-    transform: none !important;
-    pointer-events: none !important;
-  }
-
   // 召唤冲击波法阵在平面桥接层内去除 3D Z 偏移，保证桌面与竖屏手机模式下圆心与怪兽格 100% 重合且位于画布上方。
   [data-testid="duel-summon-effect"] {
     transform: none;
@@ -53,6 +44,7 @@
 }
 
 .anchorRoot {
+  contain: strict;
   position: absolute;
   inset: 0;
   overflow: visible;
@@ -96,6 +88,7 @@
 }
 
 .cardAnchor {
+  contain: layout style;
   position: absolute;
   height: var(--deck-card-height, 120px);
   width: calc(var(--deck-card-height, 120px) * var(--card-ratio, 0.6860465));
@@ -139,8 +132,8 @@
   outline-offset: 2px;
 }
 
-// 悬停或打开菜单的手牌上浮后，通过伪元素向下补齐原静止卡底命中区（不计入 getBoundingClientRect，彻底杜绝边缘缩底振荡）。
-.cardAnchor[data-card-hovered="true"] .hitSurface::after {
+// 常驻垫片补齐静止卡底的热区，也不会改变菜单定位用的包围盒。
+.cardAnchor[data-own-hand] .hitSurface::after {
   content: "";
   position: absolute;
   left: -2px;
@@ -148,6 +141,13 @@
   top: 100%;
   height: 16px;
   background: transparent;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.cardAnchor[data-own-hand][data-card-hovered="true"] .hitSurface::after {
+  pointer-events: auto;
+  visibility: visible;
 }
 
 .chainMarkers {
@@ -206,10 +206,14 @@
   transform: translate(-50%, -50%);
   pointer-events: none;
   opacity: 0.7;
-  animation: setCardReveal 3.14s ease-in-out infinite;
 }
 
-@keyframes setCardReveal {
+// The marker exposes the preview's curve for inspection. Pixi draws and animates the card.
+:global(html[data-neos-animation="enabled"]) .setPreviewMarker {
+  animation: setPreviewOpacity 3.14s ease-in-out both paused;
+}
+
+@keyframes setPreviewOpacity {
   0%,
   100% {
     opacity: 0.5;

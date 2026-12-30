@@ -52,14 +52,14 @@ export const YgoCard: React.FC<Props> = ({
       ? backSrc
       : getCardImgUrl(code, isBack);
   const isFullReady = cardImageRegistry.isReady(fullSrc);
-  // 已在全局内存保活池解码就绪的图像零网络开销，强制 eager + sync 首帧直出避免画廊/弹窗白闪；未就绪图像严格保留 lazy 懒加载。
-  const effectiveLoading = isFullReady
-    ? "eager"
-    : loading ?? (thumbnail ? "lazy" : "eager");
+  // Keep explicit lazy loading even when visible results have already warmed the image.
+  const effectiveLoading =
+    loading ?? (isFullReady || !thumbnail ? "eager" : "lazy");
 
   // 记录当前原图地址的缩略图失效与高清原图预解码状态。
   const [failedThumbUrl, setFailedThumbUrl] = useState<string | null>(null);
   const [decodedFullSrc, setDecodedFullSrc] = useState<string | null>(null);
+  const [displayedSrc, setDisplayedSrc] = useState<string>();
 
   const cachedThumb = showingBack ? undefined : getCachedThumbUrl(fullSrc);
   const usableThumb =
@@ -104,6 +104,8 @@ export const YgoCard: React.FC<Props> = ({
 
   const handleLoad = (event: SyntheticEvent<HTMLImageElement>) => {
     const targetEl = event.currentTarget;
+    if (targetEl.currentSrc && targetEl.currentSrc !== targetEl.src) return;
+    setDisplayedSrc(imgSrc);
     const wasAlreadyReady = cardImageRegistry.isReady(fullSrc);
     if (imgSrc === fullSrc) {
       cardImageRegistry.adopt(fullSrc, targetEl);
@@ -142,21 +144,24 @@ export const YgoCard: React.FC<Props> = ({
       onClick={onClick}
     >
       <img
-        key={fullSrc}
         className={classNames(styles.image, {
           [styles["back-image"]]: showingBack,
         })}
         src={imgSrc}
+        /* A pending src can leave the previously decoded pixels visible. */
+        style={
+          displayedSrc !== undefined &&
+          displayedSrc !== imgSrc &&
+          !(isFullReady && imgSrc === fullSrc)
+            ? { visibility: "hidden" }
+            : undefined
+        }
         crossOrigin={
           shouldUseAnonymousCrossOrigin(imgSrc) ? "anonymous" : undefined
         }
         alt=""
         loading={effectiveLoading}
-        decoding={
-          isFullReady && imgSrc === fullSrc && effectiveLoading === "eager"
-            ? "sync"
-            : "async"
-        }
+        decoding={isFullReady && imgSrc === fullSrc ? "sync" : "async"}
         draggable={false}
         onLoad={handleLoad}
         onError={handleError}

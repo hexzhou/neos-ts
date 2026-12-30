@@ -2972,6 +2972,159 @@ test.describe("Neos DOM vs PixiJS WebGL 4 维自动化 A/B 对拍与极致性能
     expect(webgl.seekLongTasks).toBe(0);
   });
 
+  test("波次 1：手牌悬停不做布局，呼吸帧跳过整盘同步，暂停回放停止绘制", async ({
+    browser,
+  }, testInfo) => {
+    const { context, page } = await createDuelHarnessPage(browser, "webgl");
+    try {
+      await page.evaluate(() =>
+        (window as unknown as AbHarnessWindow).__abPopulateFullBoard(),
+      );
+      await page.waitForTimeout(650);
+      const hand = page
+        .locator('[data-testid="duel-card"][data-own-hand]')
+        .last();
+      const box = (await visualCardSurface(hand).boundingBox())!;
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("Performance.enable");
+      const layoutCount = async () =>
+        (await cdp.send("Performance.getMetrics")).metrics.find(
+          ({ name }) => name === "LayoutCount",
+        )!.value;
+      const beforeHover = await layoutCount();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await expect(hand).toHaveAttribute("data-card-hovered", "true");
+      await page.waitForTimeout(270);
+      await page.mouse.move(1, 1);
+      await expect(hand).toHaveAttribute("data-card-hovered", "false");
+      await page.waitForTimeout(270);
+      const hoverLayouts = (await layoutCount()) - beforeHover;
+
+      await page.evaluate(
+        async (uuid) => {
+          const { cardStore } = await import("/src/stores/index.ts");
+          const { ygopro } = await import("/src/api/index.ts");
+          cardStore.byUuid(uuid!)!.selectInfo = {
+            selected: false,
+            selectable: true,
+          };
+          const field = cardStore.byUuid("full-0-szone-4")!;
+          field.code = 1000009;
+          field.location = { ...field.location, sequence: 5 };
+          const cover = cardStore.byUuid("full-0-szone-0")!;
+          cover.location = {
+            ...cover.location,
+            position: ygopro.CardPosition.FACEDOWN_DEFENSE,
+          };
+        },
+        await hand.getAttribute("data-card-uuid"),
+      );
+      const artwork = page.getByTestId("duel-field-artwork");
+      await expect(artwork).toHaveAttribute("data-card-code", "1000009");
+      expect(await artwork.evaluate((node) => node.tagName)).toBe("SPAN");
+      await page.waitForTimeout(350);
+      await cdp.send("Profiler.enable");
+      await cdp.send("Profiler.start");
+      const phase = await page.evaluate(async () => {
+        const { PixiDuelStageRenderer } = await import(
+          "/src/ui/Duel/PlayMat/PixiStage/stageRenderer.ts"
+        );
+        const renderer = PixiDuelStageRenderer.prototype as unknown as {
+          syncSceneGraph: (...args: unknown[]) => void;
+          updateContinuousVisuals: (now: number) => void;
+        };
+        const sync = renderer.syncSceneGraph;
+        const update = renderer.updateContinuousVisuals;
+        let sceneSyncs = 0;
+        const phaseMs: number[] = [];
+        renderer.syncSceneGraph = function (...args) {
+          sceneSyncs++;
+          sync.apply(this, args);
+        };
+        renderer.updateContinuousVisuals = function (now) {
+          const started = performance.now();
+          update.call(this, now);
+          phaseMs.push(performance.now() - started);
+        };
+        try {
+          const sample = await (
+            window as unknown as AbHarnessWindow
+          ).__abPerfProbe.measureIdleWindow(800);
+          return { ...sample, sceneSyncs, phaseMs };
+        } finally {
+          renderer.syncSceneGraph = sync;
+          renderer.updateContinuousVisuals = update;
+        }
+      });
+      const { profile } = await cdp.send("Profiler.stop");
+      await testInfo.attach("wave1-phase.cpuprofile", {
+        body: JSON.stringify(profile),
+        contentType: "application/json",
+      });
+
+      const replayBytes = [
+        ...(await readFile("tests/e2e/fixtures/replays/1/replay.yrp3d")),
+      ];
+      await page.evaluate(async (bytes) => {
+        const harness = window as unknown as AbHarnessWindow;
+        await harness.__abLoadReplay(bytes);
+        const { cardStore, replayStore } = await import("/src/stores/index.ts");
+        const { ygopro } = await import("/src/api/index.ts");
+        replayStore.pause();
+        await replayStore.seek(1);
+        await harness.__abPopulateFullBoard();
+        const cover = cardStore.byUuid("full-0-szone-0")!;
+        cover.location = {
+          ...cover.location,
+          position: ygopro.CardPosition.FACEDOWN_DEFENSE,
+        };
+        cardStore.byUuid("full-0-hand-5")!.selectInfo = {
+          selected: false,
+          selectable: true,
+        };
+      }, replayBytes);
+      await expect(page.getByTestId("replay-toggle")).toHaveAttribute(
+        "data-replay-paused",
+        "true",
+      );
+      await expect(page.getByTestId("duel-set-card-preview")).toHaveCount(1);
+      await page.waitForTimeout(650);
+      const paused = await page.evaluate(() =>
+        (window as unknown as AbHarnessWindow).__abPerfProbe.measureIdleWindow(
+          800,
+        ),
+      );
+      const { phaseMs, ...phaseCounts } = phase;
+      await testInfo.attach("wave1-rendering.json", {
+        body: JSON.stringify(
+          {
+            hoverLayouts,
+            phase: {
+              ...phaseCounts,
+              frames: phaseMs.length,
+              phaseP95Ms: quantile(
+                phaseMs.sort((a, b) => a - b),
+                0.95,
+              ),
+            },
+            paused,
+          },
+          null,
+          2,
+        ),
+        contentType: "application/json",
+      });
+      expect(hoverLayouts).toBe(0);
+      expect(phase.sceneSyncs).toBe(0);
+      expect(phase.phaseMs.length).toBeGreaterThan(5);
+      expect(phase.webglDrawCalls).toBeGreaterThan(0);
+      expect(paused.rafCallbacks).toBe(0);
+      expect(paused.webglDrawCalls).toBe(0);
+    } finally {
+      await context.close();
+    }
+  });
+
   test.afterAll(() => {
     const anim = summaryResults.animation;
     const pt = summaryResults.pointing;

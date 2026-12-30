@@ -2,6 +2,7 @@
 @use "/src/styles/utils.scss";
 
 .panel {
+  contain: layout style;
   position: fixed;
   right: max(12px, env(safe-area-inset-right));
   top: 50%;
@@ -283,7 +284,7 @@
 }
 
 :global(html[data-duel-compact-tools]),
-:global(html[data-duel-portrait] .duel-right-rail:has(> [data-live-menu])) {
+:global(html[data-duel-portrait] :where(#neos-portal-root)[data-duel-rail-live-menu] .duel-right-rail) {
   .panel {
     margin: 0;
     height: var(--duel-toolbar-height);

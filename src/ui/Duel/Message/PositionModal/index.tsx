@@ -14,7 +14,10 @@ import i18next from "@/ui/I18N/resources";
 import { NeosModal } from "../NeosModal";
 import styles from "./index.module.scss";
 
-export const PositionModal = () => {
+export const PositionModal = () =>
+  useSnapshot(positionState).request ? <PositionModalContent /> : null;
+
+const PositionModalContent = () => {
   const { request, code } = useSnapshot(positionState);
   const positions = request?.answers ?? [];
   const submit = request?.submit;

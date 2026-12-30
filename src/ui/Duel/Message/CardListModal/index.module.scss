@@ -12,6 +12,7 @@
 }
 
 .card {
+  contain: layout style;
   display: flex;
   flex-direction: column;
   flex: none;

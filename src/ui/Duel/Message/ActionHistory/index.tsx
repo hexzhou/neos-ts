@@ -1,29 +1,30 @@
 import { RightOutlined } from "@ant-design/icons";
-import type {
-  OverlayScrollbarsComponentProps,
-  OverlayScrollbarsComponentRef,
-} from "overlayscrollbars-react";
-import React, { memo, useCallback, useEffect, useRef } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import type { OverlayScrollbarsComponentRef } from "overlayscrollbars-react";
+import React, { memo, useCallback, useLayoutEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { proxy, useSnapshot } from "valtio";
 
 import { fetchStrings, Region, ygopro } from "@/api";
 import { useConfig } from "@/config";
-import { History, HistoryOp, historyStore, matStore } from "@/stores";
+import { HistoryOp, historyStore, isMe, matStore } from "@/stores";
 import { registerDuelDialogReset } from "@/stores/duelDialogs";
 import { Drawer } from "@/ui/controls";
+import i18next from "@/ui/I18N/resources";
 import { ScrollableArea, YgoCard } from "@/ui/Shared";
 
 import { cancelOnRightClick } from "../../cancelOnRightClick";
+import { useDuelOverlayFlag } from "../../duelOverlayFlags";
 import { focusReader } from "../../useDecisionPriority";
 import styles from "./index.module.scss";
 
 const { assetsPath } = useConfig();
 
-const scrollProps: OverlayScrollbarsComponentProps = {
-  defer: false,
-  options: { scrollbars: { autoHide: "never", theme: "os-theme-light" } },
-};
+const MAX_INLINE_HISTORY = 25;
+const SLOT_INDICES = {
+  2: [0, 1],
+  5: [0, 1, 2, 3, 4],
+} as const;
 
 const defaultStore = {
   isOpen: false,
@@ -33,13 +34,18 @@ const store = proxy({ ...defaultStore });
 registerDuelDialogReset(() => Object.assign(store, defaultStore));
 
 export const ActionHistory: React.FC = () => {
-  const { t } = useTranslation("Menu");
   const { isOpen } = useSnapshot(store);
-  const scrollToBottomRef = useRef<(() => void) | null>(null);
+  useDuelOverlayFlag("data-duel-history-open", isOpen);
+  return isOpen ? <HistoryDrawer /> : null;
+};
+
+function HistoryDrawer() {
+  const { t, i18n } = useTranslation("Menu");
 
   return (
     <Drawer
-      open={isOpen}
+      open
+      deferFocus
       destroyOnClose
       placement="right"
       width="min(340px, calc(100vw - 24px))"
@@ -57,71 +63,99 @@ export const ActionHistory: React.FC = () => {
           {node}
         </div>
       )}
-      afterOpenChange={(open) => {
-        if (open) scrollToBottomRef.current?.();
-      }}
       title={t("History")}
     >
-      {/* 抽屉关闭时不挂载时间轴与微缩卡图，避免后台持续重渲染并加载全尺寸卡图。 */}
-      {isOpen && <ActionHistoryContent scrollToBottomRef={scrollToBottomRef} />}
+      <ActionHistoryContent language={i18n.language} />
     </Drawer>
   );
-};
+}
 
-const ActionHistoryContent: React.FC<{
-  scrollToBottomRef: React.MutableRefObject<(() => void) | null>;
-}> = ({ scrollToBottomRef }) => {
+function ActionHistoryContent({ language }: { language: string }) {
   const { historys } = useSnapshot(historyStore);
-  const { selfType } = useSnapshot(matStore);
-  const viewingPlayer =
-    selfType === ygopro.StocTypeChange.SelfType.PLAYER2 ? 1 : 0;
+  const view = useSnapshot(matStore);
+  const viewingPlayer = isMe(0, view) ? 0 : 1;
   const scrollRef = useRef<OverlayScrollbarsComponentRef<"div">>(null);
-  const scrollFrame = useRef<number>();
-  const scrollToBottom = useCallback(() => {
-    if (scrollFrame.current !== undefined) return;
-    scrollFrame.current = requestAnimationFrame(() => {
-      scrollFrame.current = undefined;
-      const viewport = scrollRef.current?.osInstance()?.elements().viewport;
-      if (viewport) viewport.scrollTop = viewport.scrollHeight;
+  const getScrollElement = useCallback(
+    () => scrollRef.current?.osInstance()?.elements().viewport ?? null,
+    [],
+  );
+  const length = historys.length;
+  const useVirtualRows = length > MAX_INLINE_HISTORY;
+  const virtual = useVirtualizer({
+    count: length,
+    enabled: useVirtualRows,
+    getScrollElement,
+    estimateSize: (index) =>
+      historys[index].operation === HistoryOp.HINT ? 44 : 84,
+    overscan: 6,
+    gap: 8,
+  });
+  useLayoutEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      const viewport = getScrollElement();
+      if (!viewport) return;
+      if (useVirtualRows) virtual.scrollToIndex(length - 1, { align: "end" });
+      viewport.scrollTop = viewport.scrollHeight;
     });
-  }, []);
+    return () => cancelAnimationFrame(frame);
+  }, [length, useVirtualRows, virtual, getScrollElement]);
 
-  useEffect(() => {
-    scrollToBottomRef.current = scrollToBottom;
-    return () => {
-      scrollToBottomRef.current = null;
-      if (scrollFrame.current !== undefined) {
-        cancelAnimationFrame(scrollFrame.current);
-        scrollFrame.current = undefined;
-      }
-    };
-  }, [scrollToBottom, scrollToBottomRef]);
-
-  // 首次打开与新记录追加都自动滚到底部。
-  useEffect(() => {
-    scrollToBottom();
-  }, [historys.length, scrollToBottom]);
-
+  const labels = historyLabels(language);
   return (
     <ScrollableArea
+      mode="native"
+      nativeRail="y"
       ref={scrollRef}
       className={styles.container}
-      scrollProps={scrollProps}
     >
-      <div className={styles.timeline}>
-        {historys.map((history, idx) => (
-          <HistoryItem
-            key={idx}
-            {...(history as History)}
-            viewingPlayer={viewingPlayer}
-          />
-        ))}
-      </div>
+      {useVirtualRows ? (
+        <div
+          className={styles.timeline}
+          data-virtual-history
+          style={{ height: virtual.getTotalSize() }}
+        >
+          {virtual.getVirtualItems().map(({ index, start }) => {
+            // Measure and render the row from the same history snapshot.
+            // eslint-disable-next-line valtio/state-snapshot-rule
+            const entry = historys[index];
+            return (
+              <HistoryItem
+                key={index}
+                {...entry}
+                labels={labels}
+                viewingPlayer={viewingPlayer}
+                index={index}
+                start={start}
+                measure={virtual.measureElement}
+              />
+            );
+          })}
+        </div>
+      ) : (
+        <div className={styles.timeline}>
+          {historys.map((history, index) => (
+            <HistoryItem
+              key={index}
+              {...history}
+              labels={labels}
+              viewingPlayer={viewingPlayer}
+            />
+          ))}
+        </div>
+      )}
     </ScrollableArea>
   );
-};
+}
 
-const HistoryItem: React.FC<History & { viewingPlayer: number }> = memo(
+const HistoryItem: React.FC<
+  (typeof historyStore.historys)[number] & {
+    viewingPlayer: number;
+    labels: ReturnType<typeof historyLabels>;
+    index?: number;
+    start?: number;
+    measure?: (element: HTMLElement | null) => void;
+  }
+> = memo(
   ({
     card,
     currentLocation,
@@ -131,70 +165,64 @@ const HistoryItem: React.FC<History & { viewingPlayer: number }> = memo(
     text,
     player,
     chainIndex,
+    labels,
+    index,
+    start,
+    measure,
   }) => {
-    const { t } = useTranslation("Menu");
+    const placement =
+      start === undefined
+        ? undefined
+        : { transform: "translateY(" + start + "px)" };
     return operation === HistoryOp.HINT ? (
-      <div className={styles.note} data-testid="duel-history-hint">
-        <small>
-          {player === viewingPlayer ? t("HistoryOwn") : t("HistoryOther")}
-        </small>
+      <div
+        className={styles.note}
+        data-testid="duel-history-hint"
+        ref={measure}
+        data-index={index}
+        style={placement}
+      >
+        <small>{player === viewingPlayer ? labels.own : labels.other}</small>
         {card > 0 && <YgoCard width={30} code={card} thumbnail />}
         <span>{text}</span>
       </div>
     ) : (
-      <div className={styles.history} data-testid="duel-history-item">
+      <div
+        className={styles.history}
+        data-testid="duel-history-item"
+        ref={measure}
+        data-index={index}
+        style={placement}
+      >
         <div className={styles["card-container"]}>
           <YgoCard className={styles.card} code={card} thumbnail />
           {currentLocation && (
             <HistoryLocation
               location={currentLocation}
               viewingPlayer={viewingPlayer}
+              labels={labels}
             />
           )}
         </div>
         <div className={styles["op-container"]}>
           <div className={styles["op-text"]}>
             {operation === HistoryOp.TARGETED && chainIndex
-              ? t("HistoryTargetChain", { index: chainIndex })
-              : operationText(operation, t)}
+              ? i18next.t("Menu:HistoryTargetChain", { index: chainIndex })
+              : labels.operation[operation]}
           </div>
-          {operation === HistoryOp.MOVE ? (
-            <img
-              src={`${assetsPath}/arrow.svg`}
-              className={styles["op-icon"]}
-            />
-          ) : operation === HistoryOp.EFFECT ? (
-            <img
-              src={`${assetsPath}/effect.png`}
-              className={styles["op-icon"]}
-            />
-          ) : operation === HistoryOp.TARGETED ? (
-            <img
-              src={`${assetsPath}/targeted.png`}
-              className={styles["op-icon"]}
-            />
-          ) : operation === HistoryOp.CONFIRMED ? (
-            <img
-              src={`${assetsPath}/confirmed.png`}
-              className={styles["op-icon"]}
-            />
-          ) : operation === HistoryOp.ATTACK ? (
-            <img
-              src={`${assetsPath}/attack.png`}
-              className={styles["op-icon"]}
-            />
-          ) : operation === HistoryOp.SET ? (
-            <img src={`${assetsPath}/set.png`} className={styles["op-icon"]} />
-          ) : (
-            <img
-              src={`${assetsPath}/summon.png`}
-              className={styles["op-icon"]}
-            />
-          )}
+          <img
+            alt=""
+            src={operationIcons[operation]}
+            className={styles["op-icon"]}
+          />
         </div>
         {target && (
           <div className={styles.target}>
-            <HistoryLocation location={target} viewingPlayer={viewingPlayer} />
+            <HistoryLocation
+              location={target}
+              viewingPlayer={viewingPlayer}
+              labels={labels}
+            />
           </div>
         )}
       </div>
@@ -205,12 +233,12 @@ const HistoryItem: React.FC<History & { viewingPlayer: number }> = memo(
 const HistoryLocation: React.FC<{
   location: ygopro.CardLocation;
   viewingPlayer: number;
-}> = ({ location, viewingPlayer }) => {
-  const { t } = useTranslation("Menu");
+  labels: ReturnType<typeof historyLabels>;
+}> = memo(({ location, viewingPlayer, labels }) => {
   const { zone, sequence, controller, is_overlay } = location;
   const { MZONE, SZONE } = ygopro.CardZone;
   const opponent = controller !== viewingPlayer;
-  const side = opponent ? t("HistoryOther") : t("HistoryOwn");
+  const side = opponent ? labels.other : labels.own;
   const onField = !is_overlay && [MZONE, SZONE].includes(zone);
   const mainRow = onField && sequence < 5;
   const extraRow = onField && zone === MZONE && sequence >= 5 && sequence <= 6;
@@ -221,17 +249,21 @@ const HistoryLocation: React.FC<{
   // 与当前场地视角一致：对方区域从右向左编号。
   const visualIndex = opponent ? slots - 1 - index : index;
   const name = is_overlay
-    ? t("HistoryMaterial")
+    ? labels.material
     : zone === SZONE && sequence === 5
-    ? t("HistoryFieldZone")
+    ? labels.field
     : extraRow
-    ? t("HistoryExtraZone")
+    ? labels.extra
     : pendulumRow
-    ? t("HistoryPendulumZone")
-    : zone2Text(zone);
+    ? labels.pendulum
+    : labels.zone(zone);
   const label = slots
-    ? t("HistorySlot", { side, zone: name, index: visualIndex + 1 })
-    : t("HistoryZone", { side, zone: name });
+    ? i18next.t("Menu:HistorySlot", {
+        side,
+        zone: name,
+        index: visualIndex + 1,
+      })
+    : i18next.t("Menu:HistoryZone", { side, zone: name });
 
   return (
     <div
@@ -245,47 +277,72 @@ const HistoryLocation: React.FC<{
     >
       <span className={styles.side}>{side}</span>
       <span>{name}</span>
-      {slots > 0 && (
+      {slots !== 0 && (
         <span className={styles["zone-map"]} aria-hidden="true">
-          {Array.from({ length: slots }, (_, slot) => (
+          {SLOT_INDICES[slots].map((slot) => (
             <i key={slot} data-active={slot === visualIndex} />
           ))}
         </span>
       )}
     </div>
   );
+});
+
+const operationIcons: Partial<Record<HistoryOp, string>> = {
+  [HistoryOp.MOVE]: assetsPath + "/arrow.svg",
+  [HistoryOp.EFFECT]: assetsPath + "/effect.png",
+  [HistoryOp.TARGETED]: assetsPath + "/targeted.png",
+  [HistoryOp.CONFIRMED]: assetsPath + "/confirmed.png",
+  [HistoryOp.ATTACK]: assetsPath + "/attack.png",
+  [HistoryOp.SUMMON]: assetsPath + "/summon.png",
+  [HistoryOp.SP_SUMMON]: assetsPath + "/summon.png",
+  [HistoryOp.FLIP_SUMMON]: assetsPath + "/summon.png",
+  [HistoryOp.SET]: assetsPath + "/set.png",
 };
 
-function zone2Text(zone: ygopro.CardZone): string {
-  return fetchStrings(Region.System, zone + 1000);
+function createHistoryLabels() {
+  const zones = new Map<number, string>();
+  return {
+    own: i18next.t("Menu:HistoryOwn"),
+    other: i18next.t("Menu:HistoryOther"),
+    material: i18next.t("Menu:HistoryMaterial"),
+    field: i18next.t("Menu:HistoryFieldZone"),
+    extra: i18next.t("Menu:HistoryExtraZone"),
+    pendulum: i18next.t("Menu:HistoryPendulumZone"),
+    zone(zone: number) {
+      let text = zones.get(zone);
+      if (text === undefined) {
+        text = fetchStrings(Region.System, zone + 1000);
+        if (text !== "?") zones.set(zone, text);
+      }
+      return text;
+    },
+    operation: {
+      [HistoryOp.MOVE]: i18next.t("Menu:HistoryMove"),
+      [HistoryOp.EFFECT]: fetchStrings(Region.System, 1150),
+      [HistoryOp.TARGETED]: i18next.t("Menu:HistoryTargeted"),
+      [HistoryOp.CONFIRMED]: i18next.t("Menu:HistoryReveal"),
+      [HistoryOp.ATTACK]: fetchStrings(Region.System, 1157),
+      [HistoryOp.SUMMON]: fetchStrings(Region.System, 1151),
+      [HistoryOp.SP_SUMMON]: fetchStrings(Region.System, 1152),
+      [HistoryOp.FLIP_SUMMON]: fetchStrings(Region.System, 1154),
+      [HistoryOp.SET]: fetchStrings(Region.System, 1153),
+      [HistoryOp.HINT]: i18next.t("Menu:HistoryHint"),
+    },
+  };
 }
 
-function operationText(
-  op: HistoryOp,
-  t: ReturnType<typeof useTranslation<"Menu">>["t"],
-): string {
-  switch (op) {
-    case HistoryOp.MOVE:
-      return t("HistoryMove");
-    case HistoryOp.EFFECT:
-      return fetchStrings(Region.System, 1150);
-    case HistoryOp.TARGETED:
-      return t("HistoryTargeted");
-    case HistoryOp.CONFIRMED:
-      return t("HistoryReveal");
-    case HistoryOp.ATTACK:
-      return fetchStrings(Region.System, 1157);
-    case HistoryOp.SUMMON:
-      return fetchStrings(Region.System, 1151);
-    case HistoryOp.SP_SUMMON:
-      return fetchStrings(Region.System, 1152);
-    case HistoryOp.FLIP_SUMMON:
-      return fetchStrings(Region.System, 1154);
-    case HistoryOp.SET:
-      return fetchStrings(Region.System, 1153);
-    case HistoryOp.HINT:
-      return t("HistoryHint");
+const labelsByLanguage = new Map<
+  string,
+  ReturnType<typeof createHistoryLabels>
+>();
+function historyLabels(language: string) {
+  let labels = labelsByLanguage.get(language);
+  if (!labels) {
+    labels = createHistoryLabels();
+    labelsByLanguage.set(language, labels);
   }
+  return labels;
 }
 
 export const displayActionHistory = () => {

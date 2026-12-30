@@ -10,7 +10,10 @@ import { useDecisionPriority } from "../../useDecisionPriority";
 import { NeosModal } from "../NeosModal";
 import styles from "./index.module.scss";
 
-export const YesNoModal: React.FC = () => {
+export const YesNoModal: React.FC = () =>
+  useSnapshot(yesNoState).request ? <YesNoModalContent /> : null;
+
+const YesNoModalContent = () => {
   const { request, msg, code, confirmOnly } = useSnapshot(yesNoState);
   useDecisionPriority(request?.id);
   const submit = request?.submit;
@@ -25,11 +28,6 @@ export const YesNoModal: React.FC = () => {
       open={!!request}
       onRightClickCancel={confirmOnly ? undefined : () => submit?.(false)}
       width="min(460px, calc(100vw - 24px))"
-      afterClose={() => {
-        if (yesNoState.request) return;
-        yesNoState.msg = "";
-        yesNoState.code = 0;
-      }}
       footer={
         <>
           {!confirmOnly && (

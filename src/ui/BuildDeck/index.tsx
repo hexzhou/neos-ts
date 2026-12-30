@@ -14,6 +14,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -152,6 +153,11 @@ export const Component: React.FC = () => (
 Component.displayName = "Build";
 
 const Workbench = () => {
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.setAttribute("data-native-pinch-zoom", "");
+    return () => root.removeAttribute("data-native-pinch-zoom");
+  }, []);
   const dragDrop = useDragDropManager();
   const { progress } = useSnapshot(initStore.sqlite);
   const [tour, setTour] = useState<

@@ -2,6 +2,7 @@
 @use "/src/styles/utils.scss";
 
 .bar {
+  contain: layout style;
   position: fixed;
   z-index: 950;
   left: 50%;
@@ -28,7 +29,7 @@
 
 // Both panels end above the toolbar and share the same zoom. Reserve
 // the wrapped choice height in the drawer's own layout units.
-:global(html[data-duel-desktop] body):has(.bar) :global(.duel-inspection-list) {
+:global(html[data-duel-desktop] :where(#neos-portal-root)[data-duel-field-prompt] .duel-inspection-list) {
   margin-bottom: calc(var(--duel-field-choice-height, 0px) + 12px);
 }
 
@@ -69,7 +70,7 @@
 :global(html[data-duel-landscape]) {
   // A keyboard can leave less height than the minimum rows combined.
   // Keep the toolbar in view and let the player scroll to a lower link.
-  :global(.duel-right-rail):has(> .bar) {
+  :global(:where(#neos-portal-root)[data-duel-field-prompt] .duel-right-rail) {
     overflow-y: auto;
     scroll-padding-bottom: 48px;
     > :global(.duel-chain-panel) {
@@ -122,14 +123,19 @@
   }
 }
 
+.choices[hidden],
+.track[data-picker-folded] {
+  display: none !important;
+}
+
 @include utils.portrait-duel-phone {
   // A field action and the toolbar can use the entire lower strip. Put
   // incoming notices in the upper strip without displacing the submit button.
-  :global(body):has(.bar) {
+  :global(:where(#neos-portal-root)[data-duel-field-prompt]) {
     --inspection-bottom: calc(
       100dvh - var(--duel-hand-gap) - var(--duel-board-offset-y)
     );
-    &:has(.gallery) {
+    &:global([data-duel-field-gallery]) {
       --inspection-bottom: max(
         calc(100dvh - var(--duel-hand-gap) - var(--duel-board-offset-y)),
         calc(50dvh + var(--duel-field-choice-height, 0px) / 2 + 4px)
@@ -143,14 +149,7 @@
       inset: auto 8px var(--inspection-bottom);
       width: auto;
     }
-    &:has(
-        :global(.duel-notices)
-          :is(
-            :global(.neos-notification-notice),
-            :global(.neos-message-notice),
-            [role="status"]
-          )
-      )
+    &:global([data-duel-notice-open])
       :global(.duel-inspection-detail) {
       bottom: calc(var(--inspection-bottom) + 38px);
     }
@@ -190,7 +189,7 @@
       overflow-y: auto;
       overscroll-behavior: contain;
     }
-    &:not(.gallery) > span:first-child:has(~ .choices) {
+    &[data-inline-choices] > span:first-child {
       flex: 0 1 auto;
       max-width: 38%;
     }
@@ -206,10 +205,13 @@
 
 :global(html:is([data-duel-portrait], [data-duel-landscape])) {
   // Apply the same transform to the DOM board or to the canvas and hit anchors.
-  :global(body):has(.gallery) :global(.duel-mat) {
-    translate: 0 var(--picker-offset, 0px);
-    scale: var(--picker-zoom, 1);
+  :global(.duel-mat) {
+    scale: var(--picker-zoom, none);
   }
+}
+
+:global(html[data-duel-landscape] .duel-mat) {
+  translate: var(--picker-offset, none);
 }
 
 // Keep the action row anchored. Only the card row scrolls.
@@ -281,20 +283,20 @@
         margin-inline-end: auto;
       }
       @container (width >= 260px) {
-        &:has(> button:nth-child(3):last-child) > button {
+        &[data-count-bucket="3"] > button {
           max-width: calc((100% - 12px) / 3);
         }
       }
       // Leave part of the next card visible after three cards and three
       // 6px gaps. Narrow landscapes have space for two full cards.
-      &:has(> button:nth-child(4)) > button {
+      &:is([data-count-bucket="4"], [data-count-bucket="5"], [data-count-bucket="6"]) > button {
         width: calc((100% - 18px) / 3.4);
         .location {
           font-size: clamp(11px, 4cqi, 12px);
         }
       }
       @container (width < 260px) {
-        &:has(> button:nth-child(3)) > button {
+        &:is([data-count-bucket="3"], [data-count-bucket="4"], [data-count-bucket="5"], [data-count-bucket="6"]) > button {
           width: calc((100% - 12px) / 2.4);
         }
       }
@@ -346,12 +348,12 @@
         cursor: grabbing;
       }
       > div {
-        position: relative;
-        left: var(--thumb-left);
-        width: var(--thumb-width);
+        width: 100%;
         height: 100%;
         background: var(--signal);
         border-radius: inherit;
+        transform-origin: left center;
+        pointer-events: none;
       }
     }
     .effectNumber {
@@ -387,7 +389,7 @@
 
 // Keep both hands on screen and the inspector above the centered board.
 :global(html[data-duel-portrait]) {
-  :global(body):has(.betweenRows) {
+  :global(body[data-duel-picker-centered]) {
     --duel-board-offset-y: 0px;
   }
   .bar.gallery.betweenRows {
@@ -511,7 +513,7 @@
     }
   }
 }
-:global(html[data-duel-landscape] body):has(.dialog) :global(.duel-right-rail) {
+:global(html[data-duel-landscape] :where(#neos-portal-root)[data-duel-dock-open][data-duel-choice-gallery] .duel-right-rail) {
   top: 0;
 }
 // 非手机视口（桌面鼠标、触屏笔记本、随航及平板大屏）统一采用宽敞画廊，避免落入 320px 手机窄框。
@@ -542,11 +544,10 @@
 
   .choices {
     @container (width >= 490px) {
-      > button,
-      &:has(> button:nth-child(4)) > button {
+      > button {
         width: min(112px, (100% - 24px) / 5);
       }
-      &:has(> button:nth-child(6)) > button {
+      &[data-count-bucket="6"] > button {
         width: calc((100% - 30px) / 5.4);
       }
     }

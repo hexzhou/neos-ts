@@ -23,6 +23,7 @@ import {
   Type2StringCodeMap,
 } from "../../../../common";
 import { cancelOnRightClick } from "../../cancelOnRightClick";
+import { useDuelOverlayFlag } from "../../duelOverlayFlags";
 import { focusReader } from "../../useDecisionPriority";
 import { useDuelDrawerPresence } from "../../useDuelDrawerPresence";
 import { CardHints } from "../CardHints";
@@ -57,6 +58,7 @@ registerDuelDialogReset(() => Object.assign(store, defaultStore));
 
 export const CardModal = () => {
   const { isOpen } = useSnapshot(store);
+  useDuelOverlayFlag("data-duel-inspection-detail-open", isOpen);
   const { present, afterOpenChange } = useDuelDrawerPresence(isOpen);
   if (!present) return null;
   return <CardModalShell isOpen={isOpen} afterOpenChange={afterOpenChange} />;
@@ -85,7 +87,6 @@ const CardModalShell: React.FC<{
 
   // 实时 alias 只影响显示卡名，效果描述和悬停原名仍来自这张卡自身的文本。
   const { name, renamed } = getCardDisplayName(meta, liveCard?.originalData);
-  const types = extraCardTypes(meta?.data.type ?? 0);
   const race = meta?.data.race;
   const attribute = meta?.data.attribute;
   const desc = isPendulumMonster(meta.data.type ?? 0)
@@ -148,11 +149,15 @@ const CardModalShell: React.FC<{
               {!!((meta.data.type ?? 0) & 1) && (
                 <AtkLine
                   atk={atk}
-                  def={types.includes(TYPE_LINK) ? undefined : def}
+                  def={(meta.data.type ?? 0) & TYPE_LINK ? undefined : def}
                 />
               )}
               <CounterLine counters={counters} />
-              <AttLine types={types} race={race} attribute={attribute} />
+              <AttLine
+                type={meta.data.type ?? 0}
+                race={race}
+                attribute={attribute}
+              />
               {/* TODO: 展示星级/LINK数 */}
             </div>
           </div>
@@ -195,11 +200,11 @@ const CardModalShell: React.FC<{
   );
 };
 
-const AttLine = (props: {
-  types: number[];
+const AttLine = React.memo(function AttLine(props: {
+  type: number;
   race?: number;
   attribute?: number;
-}) => {
+}) {
   const race = props.race
     ? fetchStrings(Region.System, Race2StringCodeMap.get(props.race) || 0)
     : undefined;
@@ -209,7 +214,7 @@ const AttLine = (props: {
         Attribute2StringCodeMap.get(props.attribute) || 0,
       )
     : undefined;
-  const types = props.types
+  const types = extraCardTypes(props.type)
     .map((t) => fetchStrings(Region.System, Type2StringCodeMap.get(t) || 0))
     .join("/");
   return (
@@ -223,7 +228,7 @@ const AttLine = (props: {
       {types && <Tag>{types}</Tag>}
     </div>
   );
-};
+});
 
 const AtkLine = (props: { atk?: number; def?: number }) => (
   <Space
@@ -296,15 +301,18 @@ export const showCardModal = (
   ) {
     focusReader("inspection-list");
   }
-  store.isOpen = true;
-  store.meta = card?.meta ?? defaultStore.meta;
-  store.counters = card?.counters ?? defaultStore.counters;
   // 选卡窗口可公开牌堆卡号，场上同一位置的数据可能仍是未知卡或旧卡。
-  const target = card.location ? cardStore.find(card.location) : undefined;
-  store.cardUuid =
-    card.uuid ??
-    (target?.meta.id === card.meta?.id ? target?.uuid : undefined) ??
-    null;
+  const target =
+    !card.uuid && card.location ? cardStore.find(card.location) : undefined;
+  Object.assign(store, {
+    isOpen: true,
+    meta: card.meta ?? defaultStore.meta,
+    counters: card.counters ?? defaultStore.counters,
+    cardUuid:
+      card.uuid ??
+      (target?.meta.id === card.meta?.id ? target?.uuid : undefined) ??
+      null,
+  });
 };
 
 export const closeCardModal = () => {

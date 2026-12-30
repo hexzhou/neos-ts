@@ -166,7 +166,6 @@ export async function displaySortCardModal(
   await request.result;
 }
 
-// Keep the title and illustration through the exit animation.
 export const yesNoState = proxy({
   msg: "",
   code: 0,
@@ -175,6 +174,8 @@ export const yesNoState = proxy({
 });
 const yesNoChoice = new DuelChoice<boolean>(() => {
   yesNoState.request = undefined;
+  yesNoState.msg = "";
+  yesNoState.code = 0;
 });
 
 export async function displayYesNoModal(

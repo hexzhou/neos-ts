@@ -18,6 +18,8 @@ import {
 
 import i18next from "@/ui/I18N/resources";
 
+import { getPortalRoot } from "./portalRoot";
+
 export type { InputNumberProps, InputRef };
 
 type Size = "small" | "middle" | "large";
@@ -165,6 +167,7 @@ export function Select<T>({
   className,
   loading,
   suffixIcon,
+  getPopupContainer = getPortalRoot,
   ...props
 }: ChoiceProps<T>) {
   return (
@@ -176,6 +179,7 @@ export function Select<T>({
       className={cx(className, size && "neos-select-" + size)}
       dropdownClassName={popupClassName}
       dropdownMatchSelectWidth={popupMatchSelectWidth}
+      getPopupContainer={getPopupContainer}
       suffixIcon={
         loading ? (
           <LoadingOutlined aria-hidden />

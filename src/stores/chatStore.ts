@@ -1,6 +1,6 @@
-import { proxy } from "valtio";
+import { proxy, subscribe } from "valtio";
 
-import { type NeosStore } from "./shared";
+import type { NeosStore } from "./shared.ts";
 
 export class ChatStore implements NeosStore {
   sender: number = -1;
@@ -21,3 +21,36 @@ export class ChatStore implements NeosStore {
 }
 
 export const chatStore = proxy<ChatStore>(new ChatStore());
+
+/** Deliver each received packet and batch direct sender/message updates as one message. */
+export function subscribeChatMessages(notify: () => void) {
+  let dirty = false;
+  let queued = false;
+  const stop = subscribe(
+    chatStore,
+    (ops) => {
+      for (const [, [field]] of ops) {
+        if (field === "sequence") {
+          // receive() has already written both fields. It owns this delivery.
+          dirty = false;
+          notify();
+        } else if (field === "sender" || field === "message") {
+          dirty = true;
+          if (queued) continue;
+          queued = true;
+          queueMicrotask(() => {
+            queued = false;
+            if (!dirty) return;
+            dirty = false;
+            notify();
+          });
+        }
+      }
+    },
+    true,
+  );
+  return () => {
+    dirty = false;
+    stop();
+  };
+}

@@ -54,6 +54,7 @@ function groupEffects(cards: readonly Pick<CardSelectionOption, "location">[]) {
 
 interface CardChoicesProps {
   kind: "mixed" | "effects" | "dialog";
+  hidden?: boolean;
 }
 
 type ChoiceCard = Omit<CardSelectionOption, "card">;
@@ -70,7 +71,7 @@ function useChoiceOrder(
   }, [options]);
 }
 
-export function CardChoices({ kind }: CardChoicesProps) {
+export function CardChoices({ kind, hidden = false }: CardChoicesProps) {
   const field = useSnapshot(fieldSelection);
   const state = useSnapshot(duelSelection.state);
   const { request: options, id: requestId } = state;
@@ -88,7 +89,7 @@ export function CardChoices({ kind }: CardChoicesProps) {
       ? state.selected[0] ?? (dialog ? undefined : field.effects[0])
       : undefined;
   const { choices, picked, track, trackHandlers } = usePickerScroll(
-    gallery && options ? requestId : undefined,
+    gallery && options && !hidden ? requestId : undefined,
     // Keep a partially visible dialog option under the mouse between
     // clicks. The current pick will still be revealed on resize.
     dialog ? undefined : singlePick,
@@ -109,7 +110,9 @@ export function CardChoices({ kind }: CardChoicesProps) {
       <div
         key={state.id}
         ref={choices}
-        data-testid="field-selection-choices"
+        hidden={hidden}
+        data-testid={hidden ? undefined : "field-selection-choices"}
+        data-count-bucket={Math.min(indices.length + mandatory.length, 6)}
         className={styles.choices}
         aria-label={t("Choices")}
       >
@@ -144,9 +147,10 @@ export function CardChoices({ kind }: CardChoicesProps) {
       {gallery && (
         <div
           ref={track}
-          data-testid="field-selection-scroll-track"
+          data-testid={hidden ? undefined : "field-selection-scroll-track"}
           className={styles.track}
           aria-hidden
+          data-picker-folded={hidden || undefined}
           hidden
           {...trackHandlers}
         >

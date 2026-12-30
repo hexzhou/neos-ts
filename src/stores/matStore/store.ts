@@ -420,17 +420,21 @@ export class MatStore implements MatState, NeosStore {
  * 具体介绍可以点进`MatState`去看
  */
 export const matStore = proxy<MatStore>(new MatStore());
-registerDuelDialogReset(() => matStore.clearAttack(), "presentation");
-registerDuelDialogReset(() => {
-  if (!runDuelCleanup(() => matStore.clearPhaseCommands()))
-    runDuelCleanup(() => matStore.activeActions.reset());
+registerDuelDialogReset(() => matStore.clearAttack(), "presentation", true);
+registerDuelDialogReset(
+  () => {
+    if (!runDuelCleanup(() => matStore.clearPhaseCommands()))
+      runDuelCleanup(() => matStore.activeActions.reset());
 
-  matStore.chainCards = [];
-  matStore.playerHints = {};
-  matStore.waitingForPlayer = false;
-  matStore.hint.zones = [];
-  matStore.hint.detailCardCode = undefined;
-});
+    matStore.chainCards = [];
+    matStore.playerHints = {};
+    matStore.waitingForPlayer = false;
+    matStore.hint.zones = [];
+    matStore.hint.detailCardCode = undefined;
+  },
+  false,
+  true,
+);
 
 declare global {
   interface Window {
