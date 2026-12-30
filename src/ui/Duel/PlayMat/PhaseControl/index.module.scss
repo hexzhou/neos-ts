@@ -22,6 +22,7 @@
 
 .button {
   position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -45,10 +46,7 @@
   font-family: inherit;
   cursor: pointer;
   touch-action: manipulation;
-  transition:
-    filter 200ms,
-    border-color 200ms,
-    transform 120ms;
+  transition: transform 120ms;
   animation: turn-in 300ms ease-out;
 
   &::before {
@@ -75,9 +73,6 @@
   &[data-active="true"]::before {
     opacity: 1;
     box-shadow: 0 0 12px #73e1ff45;
-  }
-  &:hover:not(:disabled) {
-    filter: brightness(1.3);
   }
   &:active:not(:disabled) {
     transform: translateY(3px);
@@ -192,7 +187,6 @@
   }
   &:hover:not(:disabled) .disc {
     transform: translateY(-3px);
-    filter: brightness(1.25);
   }
   &:active:not(:disabled) .disc {
     transform: translateY(2px);
@@ -206,6 +200,8 @@
   }
 }
 .disc {
+  position: relative;
+  isolation: isolate;
   width: 100%;
   aspect-ratio: 1;
   border: 2px solid #93a9b7;
@@ -216,9 +212,7 @@
   justify-content: center;
   gap: 5px;
   background: radial-gradient(circle at 50% 20%, #344758, #162331 70%);
-  transition:
-    transform 150ms,
-    filter 150ms;
+  transition: transform 150ms;
   svg {
     width: 34%;
     height: 34%;
@@ -227,6 +221,37 @@
     font-size: clamp(10px, 1.6vw, 17px);
     line-height: 1.2;
   }
+}
+// Only the lit surface fades; the labels and the breathing ring stay separate.
+.turn::before,
+.disc::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: 50%;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms;
+}
+.turn::before {
+  background: radial-gradient(
+    ellipse at 50% 28%,
+    #445764 0%,
+    #1e2e3d 57%,
+    #09121e 74%
+  );
+  box-shadow:
+    inset 0 0 0 4px #1b2733,
+    inset 0 0 0 6px #98a8b3;
+  transition-duration: 200ms;
+}
+.disc::before {
+  background: radial-gradient(circle at 50% 20%, #89b4e224, #668fc619 70%);
+}
+.button:hover:not(:disabled) .turn::before,
+.node:hover:not(:disabled) .disc::before {
+  opacity: 1;
 }
 .nodeMark {
   display: block;

@@ -99,6 +99,7 @@
 .neos-drawer-close,
 .neos-modal-close,
 .neos-notification-notice-close {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -119,9 +120,16 @@
     sans-serif;
   cursor: pointer;
   touch-action: manipulation;
-  transition:
-    box-shadow 0.14s,
-    border-color 0.14s;
+  &:enabled:where(:not([aria-disabled="true"]))::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: var(--neos-pressed-shadow, inset 0 3px 8px #0008);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.14s;
+  }
   &:enabled:hover {
     background: var(--hover);
     border-color: var(--signal);
@@ -132,12 +140,16 @@
     outline-offset: -3px;
     box-shadow: 0 0 0 2px var(--void);
   }
-  &:enabled:active {
-    box-shadow: inset 0 3px 8px #0008;
+  &:enabled:active:where(:not([aria-disabled="true"])) {
+    box-shadow: none;
+
+    &::before {
+      opacity: 1;
+    }
   }
 }
-.neos-btn:enabled:active {
-  box-shadow: var(--well);
+.neos-btn {
+  --neos-pressed-shadow: var(--well);
 }
 .neos-btn-icon {
   display: inline-flex;

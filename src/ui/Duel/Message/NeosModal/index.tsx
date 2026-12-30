@@ -1,6 +1,12 @@
 import { MinusOutlined, UpOutlined } from "@ant-design/icons";
 import classNames from "classnames";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import i18next from "@/ui/I18N/resources";
 import { LobbyDialog } from "@/ui/Shared/LobbyDialog";
@@ -10,6 +16,43 @@ import { isTouchDuel } from "../../useDecisionPriority";
 import { usePanelBounds } from "../../usePanelBounds";
 import styles from "./index.module.scss";
 
+interface Offset {
+  x: number;
+  y: number;
+}
+
+const origin: Offset = { x: 0, y: 0 };
+const translate = ({ x, y }: Offset) => `translate(${x}px, ${y}px)`;
+
+function readDragBounds(surface: HTMLDivElement, offset: Offset) {
+  const rect = surface.getBoundingClientRect();
+  const bounds = document.body.getBoundingClientRect();
+  const scale =
+    Number(getComputedStyle(surface).getPropertyValue("--duel-ui-scale")) || 1;
+  const margin = 8;
+  // 弹窗超过窗口高度时，仍保持标题区域可见。
+  const height = Math.min(rect.height, bounds.height - margin * 2);
+  return {
+    scale,
+    minX: offset.x + (bounds.left + margin - rect.left) / scale,
+    maxX: offset.x + (bounds.right - margin - rect.right) / scale,
+    minY: offset.y + (bounds.top + margin - rect.top) / scale,
+    maxY: offset.y + (bounds.bottom - margin - rect.top - height) / scale,
+  };
+}
+
+function moveWithinBounds(
+  offset: Offset,
+  x: number,
+  y: number,
+  { scale, minX, maxX, minY, maxY }: ReturnType<typeof readDragBounds>,
+) {
+  return {
+    x: Math.max(minX, Math.min(offset.x + x / scale, maxX)),
+    y: Math.max(minY, Math.min(offset.y + y / scale, maxY)),
+  };
+}
+
 export const NeosModal: React.FC<
   React.ComponentProps<typeof LobbyDialog> & {
     dock?: boolean;
@@ -18,62 +61,48 @@ export const NeosModal: React.FC<
   }
 > = ({ dock = false, movable = false, onRightClickCancel, ...props }) => {
   const [mini, setMini] = useState(false);
-  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const [offset, setOffset] = useState(origin);
   const [surface, setSurface] = useState<HTMLDivElement | null>(null);
   usePanelBounds(dock && props.open ? surface : null, "--duel-prompt-height");
   const drag = useRef<{
     pointerId: number;
     x: number;
     y: number;
+    offset: Offset;
+    bounds: ReturnType<typeof readDragBounds>;
   } | null>(null);
 
   const moveBy = (x: number, y: number) => {
-    if (!surface) return;
-    const rect = surface.getBoundingClientRect();
-    const bounds = document.body.getBoundingClientRect();
-    const margin = 8;
-    // 弹窗超过窗口高度时，仍保持标题区域可见。
-    const dx = Math.max(
-      bounds.left + margin - rect.left,
-      Math.min(x, bounds.right - margin - rect.right),
-    );
-    const dy = Math.max(
-      bounds.top + margin - rect.top,
-      Math.min(
-        y,
-        bounds.bottom -
-          margin -
-          rect.top -
-          Math.min(rect.height, bounds.height - margin * 2),
-      ),
-    );
-    const zoom =
-      Number(getComputedStyle(surface).getPropertyValue("--duel-ui-scale")) ||
-      1;
-    setOffset((current) => ({
-      x: current.x + dx / zoom,
-      y: current.y + dy / zoom,
-    }));
+    if (!surface || drag.current) return;
+    setOffset(moveWithinBounds(offset, x, y, readDragBounds(surface, offset)));
+  };
+
+  const resetPosition = useCallback(() => {
+    if (surface && drag.current) surface.style.transform = translate(origin);
+    drag.current = null;
+    setOffset(origin);
+  }, [surface]);
+
+  const finishDrag = (pointerId: number) => {
+    const current = drag.current;
+    if (!current || current.pointerId !== pointerId) return;
+    drag.current = null;
+    setOffset(current.offset);
   };
 
   useEffect(() => {
     if (!props.open) setMini(false);
-    setOffset({ x: 0, y: 0 });
-    drag.current = null;
-  }, [props.open]);
+    resetPosition();
+  }, [props.open, resetPosition]);
 
   useEffect(() => {
-    const resetPosition = () => {
-      setOffset({ x: 0, y: 0 });
-      drag.current = null;
-    };
     window.addEventListener("resize", resetPosition);
     window.visualViewport?.addEventListener("resize", resetPosition);
     return () => {
       window.removeEventListener("resize", resetPosition);
       window.visualViewport?.removeEventListener("resize", resetPosition);
     };
-  }, []);
+  }, [resetPosition]);
 
   // rc-dialog always sets aria-modal. A touch dock leaves the rest of the
   // duel available, including when rotating into or out of a tablet layout.
@@ -161,7 +190,7 @@ export const NeosModal: React.FC<
             tabIndex={0}
             aria-label={i18next.t("Controls:Move")}
             title={i18next.t("Controls:Drag")}
-            onDoubleClick={() => setOffset({ x: 0, y: 0 })}
+            onDoubleClick={resetPosition}
             onKeyDown={(event) => {
               const steps: Record<string, [number, number]> = {
                 ArrowLeft: [-16, 0],
@@ -176,7 +205,8 @@ export const NeosModal: React.FC<
               }
             }}
             onPointerDown={(event) => {
-              if (mini || event.button !== 0) return;
+              if (mini || event.button !== 0 || !surface || drag.current)
+                return;
               // A vertical swipe on the question reads the rest of a long prompt.
               if (
                 event.pointerType === "touch" &&
@@ -190,31 +220,36 @@ export const NeosModal: React.FC<
                 pointerId: event.pointerId,
                 x: event.clientX,
                 y: event.clientY,
+                offset,
+                bounds: readDragBounds(surface, offset),
               };
               event.currentTarget.setPointerCapture(event.pointerId);
               event.preventDefault();
             }}
             onPointerMove={(event) => {
-              const previous = drag.current;
-              if (!previous || previous.pointerId !== event.pointerId) return;
-              moveBy(event.clientX - previous.x, event.clientY - previous.y);
-              drag.current = {
-                pointerId: event.pointerId,
-                x: event.clientX,
-                y: event.clientY,
-              };
+              const current = drag.current;
+              if (!surface || !current || current.pointerId !== event.pointerId)
+                return;
+              const next = moveWithinBounds(
+                current.offset,
+                event.clientX - current.x,
+                event.clientY - current.y,
+                current.bounds,
+              );
+              if (next.x !== current.offset.x || next.y !== current.offset.y) {
+                surface.style.transform = translate(next);
+                current.offset = next;
+              }
+              current.x = event.clientX;
+              current.y = event.clientY;
             }}
             onPointerUp={(event) => {
+              finishDrag(event.pointerId);
               if (event.currentTarget.hasPointerCapture(event.pointerId))
                 event.currentTarget.releasePointerCapture(event.pointerId);
-              drag.current = null;
             }}
-            onPointerCancel={() => {
-              drag.current = null;
-            }}
-            onLostPointerCapture={() => {
-              drag.current = null;
-            }}
+            onPointerCancel={(event) => finishDrag(event.pointerId)}
+            onLostPointerCapture={(event) => finishDrag(event.pointerId)}
           >
             <span className={styles.grip} data-drag-grip aria-hidden="true">
               ⠿
@@ -234,9 +269,7 @@ export const NeosModal: React.FC<
                 ref={setSurface}
                 data-testid="duel-movable-selection"
                 style={{
-                  transform: `translate(${mini ? 0 : offset.x}px, ${
-                    mini ? 0 : offset.y
-                  }px)`,
+                  transform: translate(mini ? origin : offset),
                 }}
               >
                 {props.modalRender ? props.modalRender(node) : node}

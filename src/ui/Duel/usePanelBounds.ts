@@ -13,19 +13,27 @@ export function usePanelBounds(
   useLayoutEffect(() => {
     if (!element) return;
     const style = document.documentElement.style;
-    const resize = () => {
+    const reserveSpace = (height: number) => {
       // Ignore drag translations and entrance transforms when reserving space.
       const size =
         property === "--duel-player-edge"
-          ? element.offsetTop + element.offsetHeight + 4
-          : element.offsetHeight;
+          ? element.offsetTop + height + 4
+          : height;
       const value = `${size}px`;
       if (style.getPropertyValue(property) === value) return;
       style.setProperty(property, value);
     };
-    const observer = new ResizeObserver(resize);
-    observer.observe(element);
-    window.addEventListener("resize", resize);
+    const resize = () => reserveSpace(element.offsetHeight);
+    const observer = new ResizeObserver(([entry]) => {
+      const height = entry?.borderBoxSize?.[0]?.blockSize;
+      reserveSpace(
+        height === undefined ? element.offsetHeight : Math.round(height),
+      );
+    });
+    observer.observe(element, { box: "border-box" });
+    // The player edge can move on viewport resize even if the panel keeps its size.
+    if (property === "--duel-player-edge")
+      window.addEventListener("resize", resize);
     resize();
     return () => {
       observer.disconnect();

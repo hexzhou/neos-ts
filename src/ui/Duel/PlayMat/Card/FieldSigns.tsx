@@ -1,3 +1,5 @@
+import { forwardRef, memo } from "react";
+
 import { fetchStrings, getCardDisplayName, Region, ygopro } from "@/api";
 import { maskHintText } from "@/api/duelHints";
 import {
@@ -28,7 +30,11 @@ const attributeGlyphs = Array.from(Attribute2StringCodeMap, (_, index) =>
   i18next.t(`Attribute:${index}`),
 );
 const raceName = (mask: number) => maskHintText(mask, "race");
-export const FieldSigns = ({ card }: { card: CardType }) => {
+export const FieldSigns = memo(function FieldSigns({
+  card,
+}: {
+  card: CardType;
+}) {
   const data = card.meta.data,
     original = card.originalData;
   const monster = card.location.zone === ygopro.CardZone.MZONE;
@@ -144,7 +150,7 @@ export const FieldSigns = ({ card }: { card: CardType }) => {
       )}
     </>
   );
-};
+});
 
 const RelationshipSigns = ({ card }: { card: CardType }) => {
   const { relations: allRelations, inspected, pinned } = useFieldRelations();
@@ -225,40 +231,49 @@ const RelationshipSigns = ({ card }: { card: CardType }) => {
   );
 };
 
-export const LinkArrows = ({ card }: { card: CardType }) => {
-  if (
-    !faceupField(card) ||
-    card.location.zone !== ygopro.CardZone.MZONE ||
-    !((card.meta.data.type ?? 0) & TYPE_LINK)
-  )
-    return null;
-  const mask =
-    card.meta.data.linkMarkers ??
-    card.originalData?.linkMarkers ??
-    card.meta.data.def ??
-    0;
+export function hasLinkArrows(card: CardType) {
   return (
-    <svg
-      className={styles["link-arrows"]}
-      viewBox="0 0 100 140"
-      aria-label={i18next.t("Duel:Arrows")}
-      data-testid="field-card-link-arrows"
-    >
-      {linkDirections
-        .filter(({ bit }) => mask & bit)
-        .map(({ bit, dx, dy, angle }) => (
-          <path
-            key={bit}
-            data-direction={bit}
-            d="M-6 5 0-5 6 5 0 2Z"
-            transform={`translate(${50 + dx * 43} ${
-              70 + dy * 61
-            }) rotate(${angle})`}
-          />
-        ))}
-    </svg>
+    faceupField(card) &&
+    card.location.zone === ygopro.CardZone.MZONE &&
+    !!((card.meta.data.type ?? 0) & TYPE_LINK)
   );
-};
+}
+
+export const LinkArrows = memo(
+  forwardRef<SVGSVGElement, { card: CardType }>(function LinkArrows(
+    { card },
+    ref,
+  ) {
+    if (!hasLinkArrows(card)) return null;
+    const mask =
+      card.meta.data.linkMarkers ??
+      card.originalData?.linkMarkers ??
+      card.meta.data.def ??
+      0;
+    return (
+      <svg
+        ref={ref}
+        className={styles["link-arrows"]}
+        viewBox="0 0 100 140"
+        aria-label={i18next.t("Duel:Arrows")}
+        data-testid="field-card-link-arrows"
+      >
+        {linkDirections
+          .filter(({ bit }) => mask & bit)
+          .map(({ bit, dx, dy, angle }) => (
+            <path
+              key={bit}
+              data-direction={bit}
+              d="M-6 5 0-5 6 5 0 2Z"
+              transform={`translate(${50 + dx * 43} ${
+                70 + dy * 61
+              }) rotate(${angle})`}
+            />
+          ))}
+      </svg>
+    );
+  }),
+);
 
 const signPaths: Record<string, string> = {
   race: "M7 3c0 9 10 9 10 18M17 3c0 9-10 9-10 18M8 5h8M9 9h6M9 15h6M8 19h8",

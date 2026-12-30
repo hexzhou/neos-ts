@@ -22,12 +22,14 @@ import {
   computeHoveredHandVisualPose,
   computeStaticCardPose,
   createCardPose3D,
+  createProjectedCardQuad,
   HAND_HOVER_LIFT_Y,
   HAND_HOVER_LIFT_Z,
   MAT_BOARD_BASE_HEIGHT,
   MAT_BOARD_BASE_WIDTH,
   MAT_METRICS,
   projectCardPose,
+  projectCardPoseInto,
   projectPlanePoint,
   selectAnchorCardBuckets,
 } from "../../src/ui/Duel/PlayMat/PixiStage/projection.ts";
@@ -165,6 +167,90 @@ test("手牌收拢 118 毫秒时偏轴卡已换背，二维缩放不改变卡边
   const front = projectCardPose({ ...pose, x: -102, ry: 90 }, vp);
   assert.ok(Math.abs(front.center.worldX - (-102 + (0.5 * 130) / 120)) < 1e-8);
   assert.equal(projectCardPose({ ...pose, height: 0 }, vp).facingFront, true);
+});
+
+test("同一帧复用卡面和热区的四角，保留倾斜翻面与卡面偏移", () => {
+  const vp = {
+    width: 1320,
+    height: 910,
+    scale: 0.72,
+    planeRotateX: 16,
+    perspective: 1300,
+  };
+  const pose = createCardPose3D({
+    x: -105,
+    y: 150,
+    z: 20,
+    subZ: 12,
+    hitX: -3,
+    hitY: 5,
+    rx: 13,
+    ry: 72,
+    rz: -31,
+    height: 135,
+    deckCut: 0.52,
+  });
+  const face = createProjectedCardQuad();
+  const hit = createProjectedCardQuad();
+  const parts = (quad: typeof face) => [
+    quad.tl,
+    quad.tr,
+    quad.br,
+    quad.bl,
+    quad.center,
+    quad.bounds,
+  ];
+  const originalFace = parts(face);
+  const originalHit = parts(hit);
+  const project = () => projectCardPoseInto(face, pose, vp, 7, 0.96, 0.5, hit);
+  const geometry = (quad: typeof face) =>
+    [
+      quad.tl.x,
+      quad.tl.y,
+      quad.tr.x,
+      quad.tr.y,
+      quad.br.x,
+      quad.br.y,
+      quad.bl.x,
+      quad.bl.y,
+      quad.center.u,
+      quad.center.v,
+      quad.domScale,
+    ].map((n) => Number(n.toFixed(8)));
+
+  assert.equal(project(), face);
+  assert.equal(face.facingFront && hit.facingFront, true);
+  assert.deepEqual(
+    geometry(face),
+    [
+      545.38510519, 498.36179432, 569.46608528, 513.72785062, 617.18528033,
+      591.68852494, 595.01487751, 580.58205399, 581.56610429, 545.39029181,
+      0.87917552,
+    ],
+  );
+  assert.deepEqual(
+    geometry(hit),
+    [
+      545.02407127, 498.61054938, 569.1258087, 513.96226426, 616.82975999,
+      591.93329695, 594.63663628, 580.84250527, 581.20784836, 545.63703928,
+      0.87917438,
+    ],
+  );
+
+  pose.ry = 130;
+  project();
+  assert.equal(face.facingFront || hit.facingFront, false);
+  assert.deepEqual(
+    geometry(face),
+    [
+      540.596908, 526.4407621, 574.80767108, 485.94759829, 625.08256613,
+      566.37606271, 587.68963671, 606.08760275, 581.20784836, 545.63703928,
+      0.87917438,
+    ],
+  );
+  assert.deepEqual(face, hit);
+  parts(face).forEach((part, index) => assert.equal(part, originalFace[index]));
+  parts(hit).forEach((part, index) => assert.equal(part, originalHit[index]));
 });
 
 test("六张手牌收拢 160 毫秒按交叠中心的卡面深度排序，盖卡按两叠真实高度排序", () => {

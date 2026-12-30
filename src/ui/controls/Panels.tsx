@@ -289,11 +289,13 @@ export function Tooltip({
   title,
   children,
   placement = "top",
+  destroyOnHide,
 }: {
   title?: ReactNode;
   rootClassName?: string;
   children: ReactElement;
   placement?: string;
+  destroyOnHide?: boolean;
 }) {
   if (!title) return children;
   return (
@@ -302,6 +304,7 @@ export function Tooltip({
       overlayClassName={rootClassName}
       placement={placement}
       overlay={title}
+      destroyTooltipOnHide={destroyOnHide}
       trigger={["hover", "focus"]}
       mouseEnterDelay={0.35}
     >

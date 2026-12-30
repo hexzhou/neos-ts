@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useSnapshot } from "valtio";
 
 import { ygopro } from "@/api";
@@ -23,6 +23,7 @@ import {
   standbyPhase,
   unknown,
 } from "../labels";
+import { createIdleActionAvailability } from "./idleActionAvailability";
 import styles from "./index.module.scss";
 
 import Phase = ygopro.StocGameMessage.MsgNewPhase.PhaseType;
@@ -60,13 +61,16 @@ const stepLabels: Partial<Record<Phase, string>> = {
   [Phase.DAMAGE_GAL]: damageCalc,
 };
 
+const idleActions = createIdleActionAvailability(cardStore);
+const subscribeToInactivePhase = () => () => {};
+const noIdleActions = () => false;
+
 export const PhaseControl = () => {
   const { phase, turnCount, currentPlayer, selfType, duelEnd } =
     useSnapshot(matStore);
   const { isReplay } = useSnapshot(replayStore);
   const { offline } = useSnapshot(connectionStore);
   const { active: selecting } = useSnapshot(fieldInteraction);
-  const { inner } = useSnapshot(cardStore);
   const [open, setOpen] = useState(false);
   const currentId = phaseIds[phase.currentPhase];
   const displayedRequestId = phase.command?.id;
@@ -83,8 +87,11 @@ export const PhaseControl = () => {
     !offline &&
     !selecting &&
     available.length > 0;
-  const hint =
-    active && !inner.some((card) => card.idleInteractivities.length > 0);
+  const hasIdleAction = useSyncExternalStore(
+    active ? idleActions.subscribe : subscribeToInactivePhase,
+    active ? idleActions.getSnapshot : noIdleActions,
+  );
+  const hint = active && !hasIdleAction;
   const step = battleSteps[phase.currentPhase];
 
   useEffect(() => registerDuelDialogReset(() => setOpen(false)), []);

@@ -1,5 +1,7 @@
 import { CheckOutlined, LockOutlined } from "@ant-design/icons";
 import classnames from "classnames";
+import type { OverlayScrollbarsComponentProps } from "overlayscrollbars-react";
+import { memo, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { useSnapshot } from "valtio";
 
@@ -7,7 +9,10 @@ import { Region, ygopro } from "@/api";
 import { fetchStrings } from "@/api";
 import { matStore } from "@/stores";
 import type { CardSelectionProcess } from "@/stores/cardSelectionProcess";
-import type { CardSelectionOption as Option } from "@/stores/cardSelectionTypes";
+import type {
+  CardSelectionOption as Option,
+  CardSelectionRequest,
+} from "@/stores/cardSelectionTypes";
 import { tributeContribution } from "@/stores/selectionRules";
 import { Button, Space, Tooltip } from "@/ui/controls";
 import i18next from "@/ui/I18N/resources";
@@ -19,6 +24,7 @@ import dialogStyles from "@/ui/Shared/LobbyDialog/index.module.scss";
 import { CardChoices } from "../../PlayMat/FieldSelection/CardChoices";
 import picker from "../../PlayMat/FieldSelection/index.module.scss";
 import { useDecisionPriority } from "../../useDecisionPriority";
+import { useDisplayedSelectionControls } from "../../useDisplayedSelectionControls";
 import { groupBy } from "../../utils";
 import { showCardModal } from "../CardModal";
 import { NeosModal } from "../NeosModal";
@@ -28,6 +34,38 @@ export interface SelectCardsModalProps {
   process: CardSelectionProcess<Option>;
 }
 
+const rowScrollProps: OverlayScrollbarsComponentProps = {
+  tabIndex: 0,
+  options: {
+    overflow: { x: "scroll", y: "hidden" },
+    scrollbars: { autoHide: "never", theme: "os-theme-light" },
+  },
+};
+
+type DisplayOption = Omit<Option, "card">;
+
+function useGroupedCards(
+  request?: Pick<
+    CardSelectionRequest<DisplayOption>,
+    "horizontal" | "selectables"
+  >,
+) {
+  return useMemo(() => {
+    if (!request || request.horizontal) return [];
+    return groupBy(
+      request.selectables.map((card, index) => ({ card, index })),
+      ({ card }) => card.location?.zone!,
+    );
+  }, [request]);
+}
+
+function selectedTribute(
+  options: readonly DisplayOption[],
+  selected: readonly number[],
+) {
+  return tributeContribution(selected.map((index) => options[index]));
+}
+
 export const SelectCardsModal: React.FC<SelectCardsModalProps> = ({
   process,
 }) => {
@@ -35,7 +73,11 @@ export const SelectCardsModal: React.FC<SelectCardsModalProps> = ({
   useDecisionPriority(state.request);
   const hint = useSnapshot(matStore.hint);
   const { t: i18n } = useTranslation("SelectCardModal");
-  if (!state.active || !state.request) return null;
+  const { request, id: requestId } = state;
+  const controls = useDisplayedSelectionControls(process, requestId, request);
+  const grouped = useGroupedCards(request);
+  if (!state.active || !request) return null;
+  const selected = new Set(state.selected);
   const {
     min,
     max,
@@ -47,22 +89,16 @@ export const SelectCardsModal: React.FC<SelectCardsModalProps> = ({
     cancelable,
     finishable,
     isChain = false,
-  } = state.request;
+  } = request;
   // 分组只调整展示顺序；勾选仍取原候选索引，响应仍使用服务器序号。
   // card.selected 展示累计已选的边框，checked 只表示玩家本次勾选。
-  const controls = process.controls(state.id);
-  const grouped = horizontal
-    ? []
-    : groupBy(selectables, (option) => option.location?.zone!);
   const multipleZones = grouped.length > 1;
   const preHintMsg = hint.esHint || "";
   const selectHintMsg = hint.esSelectHint || i18next.t("Duel:SelectCards");
   const minMaxText = min === max ? min : `${min}-${max}`;
   const selectionProgress =
-    state.request.selectionKind === "tribute"
-      ? `${tributeContribution(
-          state.selected.map((i) => selectables[i]),
-        )} / ${min}`
+    request.selectionKind === "tribute"
+      ? `${selectedTribute(selectables, state.selected)} / ${min}`
       : `${state.selected.length} / ${single ? 1 : minMaxText}`;
   const progress = (
     <p
@@ -92,6 +128,7 @@ export const SelectCardsModal: React.FC<SelectCardsModalProps> = ({
       <div className={styles["check-group"]}>
         {selecteds.map((card, i) => (
           <Tooltip
+            destroyOnHide
             title={card.effectDesc}
             placement="bottom"
             key={grouped.length + i}
@@ -226,7 +263,12 @@ export const SelectCardsModal: React.FC<SelectCardsModalProps> = ({
                 </h3>
                 <div className={styles["check-group"]}>
                   {mustSelects.map((card, i) => (
-                    <Tooltip title={card.effectDesc} placement="bottom" key={i}>
+                    <Tooltip
+                      destroyOnHide
+                      title={card.effectDesc}
+                      placement="bottom"
+                      key={i}
+                    >
                       <button
                         type="button"
                         className={classnames(
@@ -272,74 +314,15 @@ export const SelectCardsModal: React.FC<SelectCardsModalProps> = ({
                     [styles["horizontal-group"]]: multipleZones,
                   })}
                 >
-                  {cards.map((card) => {
-                    const index = selectables.indexOf(card);
-                    const checked = state.selected.includes(index);
-                    return (
-                      <Tooltip
-                        title={card.effectDesc}
-                        placement="bottom"
-                        key={index}
-                      >
-                        <button
-                          type="button"
-                          className={styles.option}
-                          data-testid="duel-select-card-option"
-                          aria-label={`${i18next.t("Duel:Candidate", {
-                            name:
-                              card.meta.text.name ||
-                              i18next.t("Duel:UnknownCard"),
-                            index: index + 1,
-                          })}${card.effectDesc ? `，${card.effectDesc}` : ""}${
-                            card.selected ? i18next.t("Duel:Undo") : ""
-                          }`}
-                          aria-pressed={checked}
-                          data-card-code={card.meta.id}
-                          data-card-controller={card.location?.controller}
-                          data-card-zone={
-                            card.location?.zone === undefined
-                              ? undefined
-                              : ygopro.CardZone[card.location.zone]
-                          }
-                          data-card-zone-value={card.location?.zone}
-                          data-card-sequence={card.location?.sequence}
-                          data-card-response={card.response}
-                          onDoubleClick={() => controls.quick(index)}
-                          onClick={() => {
-                            showCardModal(card);
-                            controls.toggle(index);
-                          }}
-                        >
-                          <span
-                            className={classnames(
-                              styles["check-card"],
-                              "neos-choice",
-                              {
-                                [styles.selected]: card.selected,
-                                "neos-choice-checked": checked,
-                              },
-                            )}
-                          >
-                            <YgoCard
-                              code={card.meta.id}
-                              targeted={card.targeted}
-                              disabled={card.disabled}
-                              className={styles.card}
-                            />
-                          </span>
-                          {(checked || card.selected) && (
-                            <span
-                              data-testid="duel-select-card-mark"
-                              className={styles["selection-badge"]}
-                              aria-hidden="true"
-                            >
-                              {checked ? <CheckOutlined aria-hidden /> : "↶"}
-                            </span>
-                          )}
-                        </button>
-                      </Tooltip>
-                    );
-                  })}
+                  {cards.map(({ card, index }) => (
+                    <SelectableCard
+                      key={index}
+                      index={index}
+                      card={card}
+                      checked={selected.has(index)}
+                      controls={controls}
+                    />
+                  ))}
                 </div>
               </CardZoneGroup>
             ))}
@@ -350,6 +333,73 @@ export const SelectCardsModal: React.FC<SelectCardsModalProps> = ({
     </NeosModal>
   );
 };
+
+const SelectableCard = memo(function SelectableCard({
+  card,
+  index,
+  checked,
+  controls,
+}: {
+  card: DisplayOption;
+  index: number;
+  checked: boolean;
+  controls: ReturnType<CardSelectionProcess<Option>["controls"]>;
+}) {
+  return (
+    <Tooltip destroyOnHide title={card.effectDesc} placement="bottom">
+      <button
+        type="button"
+        className={styles.option}
+        data-testid="duel-select-card-option"
+        aria-label={`${i18next.t("Duel:Candidate", {
+          name: card.meta.text.name || i18next.t("Duel:UnknownCard"),
+          index: index + 1,
+        })}${card.effectDesc ? `，${card.effectDesc}` : ""}${
+          card.selected ? i18next.t("Duel:Undo") : ""
+        }`}
+        aria-pressed={checked}
+        data-card-code={card.meta.id}
+        data-card-controller={card.location?.controller}
+        data-card-zone={
+          card.location?.zone === undefined
+            ? undefined
+            : ygopro.CardZone[card.location.zone]
+        }
+        data-card-zone-value={card.location?.zone}
+        data-card-sequence={card.location?.sequence}
+        data-card-response={card.response}
+        onDoubleClick={() => controls.quick(index)}
+        onClick={() => {
+          showCardModal(card);
+          controls.toggle(index);
+        }}
+      >
+        <span
+          className={classnames(styles["check-card"], "neos-choice", {
+            [styles.selected]: card.selected,
+            "neos-choice-checked": checked,
+          })}
+        >
+          <YgoCard
+            code={card.meta.id}
+            targeted={card.targeted}
+            disabled={card.disabled}
+            className={styles.card}
+          />
+        </span>
+        {(checked || card.selected) && (
+          <span
+            data-testid="duel-select-card-mark"
+            className={styles["selection-badge"]}
+            aria-hidden="true"
+          >
+            {checked ? <CheckOutlined aria-hidden /> : "↶"}
+          </span>
+        )}
+      </button>
+    </Tooltip>
+  );
+});
 
 const CardZoneGroup: React.FC<
   React.PropsWithChildren<{
@@ -374,16 +424,7 @@ const CardZoneGroup: React.FC<
         {horizontal ? (
           <ScrollableArea
             className={styles["row-content"]}
-            scrollProps={{
-              tabIndex: 0,
-              options: {
-                overflow: { x: "scroll", y: "hidden" },
-                scrollbars: {
-                  autoHide: "never",
-                  theme: "os-theme-light",
-                },
-              },
-            }}
+            scrollProps={rowScrollProps}
           >
             {children}
           </ScrollableArea>

@@ -137,6 +137,20 @@ export function projectPlanePoint(
   z: number,
   viewport: ViewportProjectionParams,
 ): ProjectedPoint {
+  return projectPlanePointInto(createProjectedPoint(), x, y, z, viewport);
+}
+
+export function createProjectedPoint(): ProjectedPoint {
+  return { u: 0, v: 0, dx: 0, dy: 0, k: 1, worldX: 0, worldY: 0, worldZ: 0 };
+}
+
+export function projectPlanePointInto(
+  out: ProjectedPoint,
+  x: number,
+  y: number,
+  z: number,
+  viewport: ViewportProjectionParams,
+): ProjectedPoint {
   const s = Math.max(0.01, viewport.scale);
   const perspective = viewport.perspective ?? MAT_METRICS.PERSPECTIVE;
   const planeRotateX = viewport.planeRotateX ?? MAT_METRICS.PLANE_ROTATE_X;
@@ -162,16 +176,15 @@ export function projectPlanePoint(
   const cx = viewport.width / 2;
   const cy = viewport.height / 2;
 
-  return {
-    u: cx + dx,
-    v: cy + dy,
-    dx,
-    dy,
-    k,
-    worldX,
-    worldY,
-    worldZ,
-  };
+  out.u = cx + dx;
+  out.v = cy + dy;
+  out.dx = dx;
+  out.dy = dy;
+  out.k = k;
+  out.worldX = worldX;
+  out.worldY = worldY;
+  out.worldZ = worldZ;
+  return out;
 }
 
 /** 计算与 CSS `translateZ(z + min(subZ, 100 - subZ) * 4 + 0.1)` 完全一致的有效深度值。 */
@@ -222,6 +235,44 @@ export function projectCardPose(
   insetRatio = 1,
   frontFaceOffset = 0.5,
 ): ProjectedCardQuad {
+  return projectCardPoseInto(
+    createProjectedCardQuad(),
+    pose,
+    viewport,
+    sequence,
+    insetRatio,
+    frontFaceOffset,
+  );
+}
+
+export function createProjectedCardQuad(): ProjectedCardQuad {
+  return {
+    tl: { x: 0, y: 0 },
+    tr: { x: 0, y: 0 },
+    br: { x: 0, y: 0 },
+    bl: { x: 0, y: 0 },
+    center: createProjectedPoint(),
+    projectedWidth: 0,
+    projectedHeight: 0,
+    domScale: 0,
+    rotationDeg: 0,
+    facingFront: true,
+    cosRy: 1,
+    bounds: { left: 0, top: 0, width: 0, height: 0 },
+    needsPerspectiveMesh: false,
+  };
+}
+
+/** 复用调用方的四角和包围盒。可同时返回零卡面偏移的热区投影。 */
+export function projectCardPoseInto(
+  out: ProjectedCardQuad,
+  pose: CardPose3D,
+  viewport: ViewportProjectionParams,
+  sequence = 0,
+  insetRatio = 1,
+  frontFaceOffset = 0.5,
+  hitQuad?: ProjectedCardQuad,
+): ProjectedCardQuad {
   const effectiveZ = computeEffectiveCardZ(pose.z, pose.subZ);
   const cutOffsetX =
     pose.deckCut > 0 && pose.deckCut < 1
@@ -246,73 +297,105 @@ export function projectCardPose(
   const sinRz = Math.sin(rzRad);
   const cosRx = Math.cos(rxRad);
   const sinRx = Math.sin(rxRad);
-
-  const projectSurface = (u: number, v: number, f: number): ProjectedPoint => {
-    // 外层二维缩放只作用于旋转后的平面坐标，局部深度仍以基准卡宽计算。
-    const x1 = a * (u * cosRy + f * sinRy);
-    const y1 = a * v;
-    const z1 = effectiveZ - u * sinRy + f * cosRy;
-    const x2 = x1 * cosRz - y1 * sinRz;
-    const y2 = x1 * sinRz + y1 * cosRz;
-    const x3 = x2 + tx;
-    const y3 = y2 * cosRx - z1 * sinRx + ty;
-    const z3 = y2 * sinRx + z1 * cosRx;
-    return projectPlanePoint(x3, y3, z3, viewport);
-  };
-  const corner = (u: number, v: number, f = 0): Point2D => {
-    const proj = projectSurface(u, v, f);
-    return { x: proj.u, y: proj.v };
-  };
-
-  // 屏幕纵轴向下，正面积为正面。偏轴时换面时刻不一定在九十度。
-  const A = corner(-halfW, -halfH);
-  const B = corner(halfW, -halfH);
-  const C = corner(halfW, halfH);
-  const D = corner(-halfW, halfH);
-  const signedArea = (B.x - A.x) * (D.y - A.y) - (B.y - A.y) * (D.x - A.x);
-  const facingFront =
-    Math.abs(signedArea) <= 1e-4 ? cosRy >= 0 : signedArea > 0;
-  const center = projectSurface(0, 0, facingFront ? frontFaceOffset : 0);
-  const tl = facingFront ? corner(-halfW, -halfH, frontFaceOffset) : B;
-  const tr = facingFront ? corner(halfW, -halfH, frontFaceOffset) : A;
-  const br = facingFront ? corner(halfW, halfH, frontFaceOffset) : D;
-  const bl = facingFront ? corner(-halfW, halfH, frontFaceOffset) : C;
-
-  const minX = Math.min(tl.x, tr.x, br.x, bl.x);
-  const maxX = Math.max(tl.x, tr.x, br.x, bl.x);
-  const minY = Math.min(tl.y, tr.y, br.y, bl.y);
-  const maxY = Math.max(tl.y, tr.y, br.y, bl.y);
-
-  const scaleFactor = Math.max(0.01, viewport.scale) * center.k;
-  const domScale = a * scaleFactor;
-  const projectedWidth = baseW * domScale;
-  const projectedHeight = baseH * domScale;
-
-  const sinRyAbs = Math.abs(sinRy);
   const planeRx = viewport.planeRotateX ?? MAT_METRICS.PLANE_ROTATE_X;
   const needsPerspectiveMesh =
-    sinRyAbs > 1e-3 || Math.abs(pose.rx) > 1e-3 || Math.abs(planeRx) > 1e-3;
+    Math.abs(sinRy) > 1e-3 ||
+    Math.abs(pose.rx) > 1e-3 ||
+    Math.abs(planeRx) > 1e-3;
 
-  return {
-    tl,
-    tr,
-    br,
-    bl,
-    center,
-    projectedWidth,
-    projectedHeight,
-    domScale,
-    rotationDeg: pose.rz,
-    facingFront,
-    cosRy,
-    bounds: {
-      left: minX,
-      top: minY,
-      width: Math.max(0, maxX - minX),
-      height: Math.max(0, maxY - minY),
-    },
-    needsPerspectiveMesh,
-  };
+  const zeroQuad = hitQuad ?? out;
+  let facingFront = true;
+  let quad = zeroQuad;
+  let faceOffset = 0;
+  for (;;) {
+    const { tl, tr, br, bl, center, bounds } = quad;
+    for (let i = 0; i < 5; i++) {
+      const u = i === 4 ? 0 : i === 0 || i === 3 ? -halfW : halfW;
+      const v = i === 4 ? 0 : i < 2 ? -halfH : halfH;
+      // 外层二维缩放只作用于旋转后的平面坐标，局部深度仍以基准卡宽计算。
+      const x1 = a * (u * cosRy + faceOffset * sinRy);
+      const y1 = a * v;
+      const z1 = effectiveZ - u * sinRy + faceOffset * cosRy;
+      const x2 = x1 * cosRz - y1 * sinRz;
+      const y2 = x1 * sinRz + y1 * cosRz;
+      const x3 = x2 + tx;
+      const y3 = y2 * cosRx - z1 * sinRx + ty;
+      const z3 = y2 * sinRx + z1 * cosRx;
+      projectPlanePointInto(center, x3, y3, z3, viewport);
+      if (i < 4) {
+        const point = i === 0 ? tl : i === 1 ? tr : i === 2 ? br : bl;
+        point.x = center.u;
+        point.y = center.v;
+      }
+    }
+
+    if (faceOffset === 0) {
+      // 屏幕纵轴向下，正面积为正面。偏轴时换面时刻不一定在九十度。
+      const area =
+        (tr.x - tl.x) * (bl.y - tl.y) - (tr.y - tl.y) * (bl.x - tl.x);
+      facingFront = Math.abs(area) <= 1e-4 ? cosRy >= 0 : area > 0;
+      if (!facingFront) {
+        swapProjectedPoints(tl, tr);
+        swapProjectedPoints(br, bl);
+      }
+      if (facingFront && frontFaceOffset !== 0 && quad === out) {
+        faceOffset = frontFaceOffset;
+        continue;
+      }
+    }
+
+    const minX = Math.min(tl.x, tr.x, br.x, bl.x);
+    const minY = Math.min(tl.y, tr.y, br.y, bl.y);
+    bounds.left = minX;
+    bounds.top = minY;
+    bounds.width = Math.max(0, Math.max(tl.x, tr.x, br.x, bl.x) - minX);
+    bounds.height = Math.max(0, Math.max(tl.y, tr.y, br.y, bl.y) - minY);
+
+    const domScale = a * (Math.max(0.01, viewport.scale) * center.k);
+    quad.domScale = domScale;
+    quad.projectedWidth = baseW * domScale;
+    quad.projectedHeight = baseH * domScale;
+    quad.rotationDeg = pose.rz;
+    quad.facingFront = facingFront;
+    quad.cosRy = cosRy;
+    quad.needsPerspectiveMesh = needsPerspectiveMesh;
+
+    if (quad === out) return out;
+    if (!facingFront || frontFaceOffset === 0) {
+      copyProjectedCardQuad(out, quad);
+      return out;
+    }
+    quad = out;
+    faceOffset = frontFaceOffset;
+  }
+}
+
+function swapProjectedPoints(a: Point2D, b: Point2D): void {
+  const x = a.x;
+  const y = a.y;
+  a.x = b.x;
+  a.y = b.y;
+  b.x = x;
+  b.y = y;
+}
+
+function copyProjectedCardQuad(
+  out: ProjectedCardQuad,
+  quad: ProjectedCardQuad,
+) {
+  Object.assign(out.tl, quad.tl);
+  Object.assign(out.tr, quad.tr);
+  Object.assign(out.br, quad.br);
+  Object.assign(out.bl, quad.bl);
+  Object.assign(out.center, quad.center);
+  Object.assign(out.bounds, quad.bounds);
+  out.domScale = quad.domScale;
+  out.projectedWidth = quad.projectedWidth;
+  out.projectedHeight = quad.projectedHeight;
+  out.rotationDeg = quad.rotationDeg;
+  out.facingFront = quad.facingFront;
+  out.cosRy = quad.cosRy;
+  out.needsPerspectiveMesh = quad.needsPerspectiveMesh;
 }
 
 export interface HitSurfaceCompensation {

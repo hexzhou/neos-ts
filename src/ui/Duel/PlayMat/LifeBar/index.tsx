@@ -1,5 +1,5 @@
 import classNames from "classnames";
-import React, { useLayoutEffect, useState } from "react";
+import React, { memo, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useSnapshot } from "valtio";
 
@@ -16,6 +16,8 @@ import { usePanelBounds } from "../../usePanelBounds";
 import styles from "./index.module.scss";
 import { playerTimer } from "./playerTimer";
 import { useClockNow } from "./useClockNow";
+
+const noHints: Readonly<Record<number, number>> = {};
 
 export const LifeBar: React.FC = () => {
   const [players, setPlayers] = useState<HTMLDivElement | null>(null);
@@ -36,17 +38,6 @@ export const LifeBar: React.FC = () => {
     isReplay || snapPlayer.timeLimit === 0
       ? 0
       : Math.max(clock.limit, snapPlayer.timeLimit ?? 0);
-  const now = useClockNow(
-    myClockActive ? clock.me : clock.op,
-    clock.receivedAt,
-    clock.activePlayer !== null && totalTime > 0,
-  );
-  const myTimeLimit = myClockActive
-    ? remainingTime(clock.me, clock.receivedAt, now)
-    : clock.me;
-  const opTimeLimit = opClockActive
-    ? remainingTime(clock.op, clock.receivedAt, now)
-    : clock.op;
 
   return createPortal(
     <div ref={setPlayers} className={styles.container}>
@@ -54,51 +45,57 @@ export const LifeBar: React.FC = () => {
         active={!isMe(currentPlayer, view)}
         name={snapPlayer.getOpPlayer()?.name ?? "?"}
         life={snapInitInfo.op.life}
-        timeLimit={opTimeLimit}
+        timeLimit={clock.op}
+        clockReceivedAt={opClockActive ? clock.receivedAt : 0}
         clockActive={opClockActive}
         totalTime={totalTime}
         isMe={false}
-        hints={playerHints[1 - me] ?? {}}
+        hints={playerHints[1 - me] ?? noHints}
       />
       <LifeBarItem
         active={isMe(currentPlayer, view)}
         name={snapPlayer.getMePlayer()?.name ?? "?"}
         life={snapInitInfo.me.life}
-        timeLimit={myTimeLimit}
+        timeLimit={clock.me}
+        clockReceivedAt={myClockActive ? clock.receivedAt : 0}
         clockActive={myClockActive}
         totalTime={totalTime}
         isMe={true}
-        hints={playerHints[me] ?? {}}
+        hints={playerHints[me] ?? noHints}
       />
     </div>,
     document.body,
   );
 };
 
-const LifeBarItem: React.FC<{
+interface LifeBarItemProps {
   active: boolean;
   name: string;
   life: number;
   timeLimit: number;
+  clockReceivedAt: number;
   clockActive: boolean;
   totalTime: number;
   isMe: boolean;
   hints: Readonly<Record<number, number>>;
-}> = ({
+}
+
+const LifeBarItem = memo(function LifeBarItem({
   active,
   name,
   life,
   timeLimit,
+  clockReceivedAt,
   clockActive,
   totalTime,
   isMe,
   hints,
-}) => {
+}: LifeBarItemProps) {
   const [player, setPlayer] = useState<HTMLDivElement | null>(null);
+  const [lifeBar, setLifeBar] = useState<HTMLDivElement | null>(null);
   usePanelBounds(player, isMe ? "--duel-me-height" : "--duel-op-height");
   const lifeValueRef = React.useRef<HTMLDivElement>(null);
   const animatedLife = useAnimatedLifeNumber(life, lifeValueRef);
-  const timer = playerTimer(timeLimit, totalTime);
   return (
     <div
       ref={setPlayer}
@@ -108,6 +105,7 @@ const LifeBarItem: React.FC<{
       className={styles.player}
     >
       <div
+        ref={setLifeBar}
         className={classNames(styles["life-bar"], {
           "life-bar-activated": active,
         })}
@@ -133,37 +131,71 @@ const LifeBarItem: React.FC<{
         >
           {animatedLife}
         </div>
-        {timer && (
-          <span className={styles.clock} aria-hidden="true">
-            {timer.text}
-          </span>
-        )}
       </div>
-      {timer && (
-        <div
-          className={styles["timer-container"]}
-          data-testid="duel-player-timer"
-          data-player={isMe ? "me" : "op"}
-          data-active={clockActive}
-        >
-          <div
-            className={styles["timer-track"]}
-            role="progressbar"
-            aria-label={i18next.t("Duel:Remaining", {
-              side: i18next.t(isMe ? "Menu:HistoryOwn" : "Menu:HistoryOther"),
-            })}
-            aria-valuemin={0}
-            aria-valuemax={totalTime}
-            aria-valuenow={timeLimit}
-            aria-valuetext={timer.text}
-          >
-            <div style={{ width: timer.width }} />
-          </div>
-        </div>
+      {lifeBar && totalTime > 0 && timeLimit >= 0 && (
+        <PlayerCountdown
+          lifeBar={lifeBar}
+          seconds={timeLimit}
+          receivedAt={clockReceivedAt}
+          active={clockActive}
+          totalTime={totalTime}
+          isMe={isMe}
+        />
       )}
     </div>
   );
-};
+});
+
+const PlayerCountdown = memo(function PlayerCountdown({
+  lifeBar,
+  seconds,
+  receivedAt,
+  active,
+  totalTime,
+  isMe,
+}: {
+  lifeBar: HTMLDivElement;
+  seconds: number;
+  receivedAt: number;
+  active: boolean;
+  totalTime: number;
+  isMe: boolean;
+}) {
+  const now = useClockNow(seconds, receivedAt, active);
+  const timeLimit = active ? remainingTime(seconds, receivedAt, now) : seconds;
+  const timer = playerTimer(timeLimit, totalTime);
+  if (!timer) return null;
+  return (
+    <>
+      {createPortal(
+        <span className={styles.clock} aria-hidden="true">
+          {timer.text}
+        </span>,
+        lifeBar,
+      )}
+      <div
+        className={styles["timer-container"]}
+        data-testid="duel-player-timer"
+        data-player={isMe ? "me" : "op"}
+        data-active={active}
+      >
+        <div
+          className={styles["timer-track"]}
+          role="progressbar"
+          aria-label={i18next.t("Duel:Remaining", {
+            side: i18next.t(isMe ? "Menu:HistoryOwn" : "Menu:HistoryOther"),
+          })}
+          aria-valuemin={0}
+          aria-valuemax={totalTime}
+          aria-valuenow={timeLimit}
+          aria-valuetext={timer.text}
+        >
+          <div style={{ width: timer.width }} />
+        </div>
+      </div>
+    </>
+  );
+});
 
 const useAnimatedLifeNumber = (
   life: number,

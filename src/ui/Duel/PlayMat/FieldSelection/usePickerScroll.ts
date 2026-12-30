@@ -38,59 +38,69 @@ export function usePickerScroll(
   const choices = useRef<HTMLDivElement>(null);
   const track = useRef<HTMLDivElement>(null);
   const picked = useRef<HTMLButtonElement>(null);
+  const revealPick = useRef<() => void>();
   const drag = useRef<{
     pointerId: number;
     x: number;
     left: number;
+    view: number;
+    total: number;
+    trackWidth: number;
   } | null>(null);
   useLayoutEffect(() => {
     const list = choices.current;
     const bar = track.current;
     if (!list || !bar || requestId === undefined) return;
 
-    const indicate = () => {
-      const thumb = pickerThumb(
-        list.clientWidth,
-        list.scrollWidth,
-        list.scrollLeft,
-      );
-      bar.hidden = !thumb;
+    let thumbWidth = -1;
+    let thumbOffset = -1;
+    const indicate = (view: number, total: number, left: number) => {
+      const thumb = pickerThumb(view, total, left);
+      if (bar.hidden !== !thumb) bar.hidden = !thumb;
       if (!thumb) return;
-      bar.style.setProperty("--thumb-width", thumb.width * 100 + "%");
-      bar.style.setProperty("--thumb-left", thumb.offset * 100 + "%");
+      if (thumbWidth !== thumb.width) {
+        thumbWidth = thumb.width;
+        bar.style.setProperty("--thumb-width", thumbWidth * 100 + "%");
+      }
+      if (thumbOffset !== thumb.offset) {
+        thumbOffset = thumb.offset;
+        bar.style.setProperty("--thumb-left", thumbOffset * 100 + "%");
+      }
     };
+    const onScroll = () =>
+      indicate(list.clientWidth, list.scrollWidth, list.scrollLeft);
 
     // Move only on a new choice, a direct field tap or a layout change.
     // Scrolling by hand must leave the current selection alone.
-    const effects = list.querySelectorAll<HTMLButtonElement>(
-      "[data-active-effect]",
-    );
     const reveal = () => {
+      const view = list.clientWidth;
+      const total = list.scrollWidth;
+      const left = list.scrollLeft;
       const button = picked.current;
+      let nextLeft = left;
       if (button) {
-        let first = button;
-        let last = button;
+        const effects = list.querySelectorAll<HTMLButtonElement>(
+          "[data-active-effect]",
+        );
         const start = effects[0];
         const end = effects[effects.length - 1];
-        if (
-          start &&
-          end.offsetLeft + end.offsetWidth - start.offsetLeft <=
-            list.clientWidth
-        ) {
-          first = start;
-          last = end;
+        const effectLeft = start?.offsetLeft ?? 0;
+        const effectRight = end ? end.offsetLeft + end.offsetWidth : 0;
+        const showEffects = start && effectRight - effectLeft <= view;
+        const first = showEffects ? effectLeft : button.offsetLeft;
+        const last = showEffects ? effectRight : first + button.offsetWidth;
+        if (first < left || last > left + view) {
+          nextLeft = Math.min(
+            Math.max(0, total - view),
+            Math.max(0, first - 2),
+          );
         }
-        if (
-          first.offsetLeft < list.scrollLeft ||
-          last.offsetLeft + last.offsetWidth >
-            list.scrollLeft + list.clientWidth
-        ) {
-          list.scrollLeft = first.offsetLeft - 2;
-        }
+        const scrolledVertically = list.scrollTop !== 0;
+        if (nextLeft !== left) list.scrollLeft = nextLeft;
         // Long effect captions may have scrolled the artwork out of sight.
-        list.scrollTop = 0;
+        if (scrolledVertically) list.scrollTop = 0;
       }
-      indicate();
+      indicate(view, total, nextLeft);
     };
     // Keep horizontal trackpad gestures native. A vertical mouse wheel can
     // browse a single row when there is no long caption to read vertically.
@@ -100,16 +110,17 @@ export function usePickerScroll(
         event.metaKey ||
         event.shiftKey ||
         event.deltaX ||
-        !event.deltaY ||
-        list.scrollHeight > list.clientHeight ||
-        list.scrollWidth <= list.clientWidth
+        !event.deltaY
       )
+        return;
+      const view = list.clientWidth;
+      if (list.scrollHeight > list.clientHeight || list.scrollWidth <= view)
         return;
       const unit =
         event.deltaMode === WheelEvent.DOM_DELTA_LINE
           ? 16
           : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
-          ? list.clientWidth
+          ? view
           : 1;
       list.scrollLeft += event.deltaY * unit;
       event.preventDefault();
@@ -117,16 +128,21 @@ export function usePickerScroll(
     const observer = new ResizeObserver(reveal);
     observer.observe(list);
     if (list.firstElementChild) observer.observe(list.firstElementChild);
-    list.addEventListener("scroll", indicate);
+    list.addEventListener("scroll", onScroll, { passive: true });
     list.addEventListener("wheel", wheel, { passive: false });
-    reveal();
+    revealPick.current = reveal;
     return () => {
       observer.disconnect();
-      list.removeEventListener("scroll", indicate);
+      list.removeEventListener("scroll", onScroll);
       list.removeEventListener("wheel", wheel);
       drag.current = null;
+      revealPick.current = undefined;
     };
-  }, [requestId, singlePick, fieldTapVersion]);
+  }, [requestId]);
+  useLayoutEffect(
+    () => revealPick.current?.(),
+    [requestId, singlePick, fieldTapVersion],
+  );
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -135,14 +151,19 @@ export function usePickerScroll(
     if (!list || !bar) return;
     const total = list.scrollWidth;
     const view = list.clientWidth;
-    const thumb = pickerThumb(view, total, list.scrollLeft);
+    const left = list.scrollLeft;
+    const thumb = pickerThumb(view, total, left);
     if (!thumb) return;
-    const travel = bar.clientWidth * (1 - thumb.width);
+    const trackWidth = bar.clientWidth;
+    const travel = trackWidth * (1 - thumb.width);
     if (travel <= 0) return;
     drag.current = {
       pointerId: event.pointerId,
       x: event.clientX,
-      left: list.scrollLeft,
+      left,
+      view,
+      total,
+      trackWidth,
     };
     event.currentTarget.setPointerCapture(event.pointerId);
     event.preventDefault();
@@ -150,14 +171,13 @@ export function usePickerScroll(
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const state = drag.current;
     const list = choices.current;
-    const bar = track.current;
-    if (!state || !list || !bar || state.pointerId !== event.pointerId) return;
+    if (!state || !list || state.pointerId !== event.pointerId) return;
     list.scrollLeft = pickerDragScroll(
       state.left,
       event.clientX - state.x,
-      list.clientWidth,
-      list.scrollWidth,
-      bar.clientWidth,
+      state.view,
+      state.total,
+      state.trackWidth,
     );
   };
   const endDrag = (event: ReactPointerEvent<HTMLDivElement>) => {

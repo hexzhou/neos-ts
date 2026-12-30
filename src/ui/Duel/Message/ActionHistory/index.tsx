@@ -1,5 +1,8 @@
 import { RightOutlined } from "@ant-design/icons";
-import type { OverlayScrollbarsComponentRef } from "overlayscrollbars-react";
+import type {
+  OverlayScrollbarsComponentProps,
+  OverlayScrollbarsComponentRef,
+} from "overlayscrollbars-react";
 import React, { memo, useCallback, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { proxy, useSnapshot } from "valtio";
@@ -16,6 +19,11 @@ import { focusReader } from "../../useDecisionPriority";
 import styles from "./index.module.scss";
 
 const { assetsPath } = useConfig();
+
+const scrollProps: OverlayScrollbarsComponentProps = {
+  defer: false,
+  options: { scrollbars: { autoHide: "never", theme: "os-theme-light" } },
+};
 
 const defaultStore = {
   isOpen: false,
@@ -98,12 +106,7 @@ const ActionHistoryContent: React.FC<{
     <ScrollableArea
       ref={scrollRef}
       className={styles.container}
-      scrollProps={{
-        defer: false,
-        options: {
-          scrollbars: { autoHide: "never", theme: "os-theme-light" },
-        },
-      }}
+      scrollProps={scrollProps}
     >
       <div className={styles.timeline}>
         {historys.map((history, idx) => (

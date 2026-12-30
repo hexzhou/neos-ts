@@ -647,6 +647,64 @@ test("Japanese chat and unsupported message feedback keep the surrender action",
   expect(await packets(page)).toContainEqual([1, 0, 20]);
 });
 
+test("duel drawers and toolbars release closed popups while chat keeps its messages and draft", async ({
+  page,
+}) => {
+  await mockLobbyResources(page);
+  await page.addInitScript(() => localStorage.setItem("language", "ja"));
+  await setup(page);
+  await navigate(page, "/duel");
+
+  const chatButton = page.getByRole("button", {
+    name: "チャット",
+    exact: true,
+  });
+  const chatDrawer = page.locator(".duel-chat");
+  const chat = chatDrawer.locator("textarea");
+  const tooltips = page.locator(".neos-tooltip");
+  await chatButton.hover();
+  await expect(tooltips).toBeVisible();
+  await page.mouse.move(0, 0);
+  await expect(tooltips).toHaveCount(0);
+
+  const chainSetting = page.getByTestId("duel-chain-setting");
+  const menus = page.locator(".neos-dropdown");
+  await chainSetting.click();
+  await expect(menus).toBeVisible();
+  await page.getByTestId("duel-chain-setting-available").click();
+  await expect(menus).toHaveCount(0);
+
+  await page.evaluate(async () => {
+    const { chatStore } = await import("/src/stores/index.ts");
+    for (let i = 0; i < 40; i++) {
+      chatStore.receive(8, "message " + i);
+      await Promise.resolve();
+    }
+  });
+  await chatButton.click();
+  const log = chatDrawer.locator("[data-overlayscrollbars-viewport]");
+  await expect
+    .poll(() =>
+      log.evaluate((element) => {
+        const end = element.scrollHeight - element.clientHeight;
+        return end > 0 && Math.abs(end - element.scrollTop) < 2;
+      }),
+    )
+    .toBe(true);
+  await chat.fill("draft");
+  for (let i = 0; i < 3; i++) {
+    await chatDrawer.getByRole("button", { name: "閉じる" }).click();
+    await expect(chatDrawer).toHaveCount(0);
+    await page.evaluate(async (index) => {
+      const { chatStore } = await import("/src/stores/index.ts");
+      chatStore.receive(8, "closed message " + index);
+    }, i);
+    await chatButton.click();
+    await expect(chat).toHaveValue("draft");
+    await expect(chatDrawer.getByText("closed message " + i)).toBeVisible();
+  }
+});
+
 test("MDPRO3 phase picker respects server flags and sends each phase response only once", async ({
   page,
 }, info) => {

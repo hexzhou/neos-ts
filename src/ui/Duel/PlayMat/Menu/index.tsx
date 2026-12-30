@@ -219,7 +219,11 @@ export const Menu = () => {
           <TrainingExitButton />
         </>
       )}
-      <Tooltip title={i18n("History")} rootClassName={styles.readerTip}>
+      <Tooltip
+        destroyOnHide
+        title={i18n("History")}
+        rootClassName={styles.readerTip}
+      >
         <Button
           aria-label={i18n("History")}
           icon={<FileSearchOutlined />}
@@ -227,7 +231,11 @@ export const Menu = () => {
           type="text"
         />
       </Tooltip>
-      <Tooltip title={i18n("ChatRoom")} rootClassName={styles.readerTip}>
+      <Tooltip
+        destroyOnHide
+        title={i18n("ChatRoom")}
+        rootClassName={styles.readerTip}
+      >
         <Button
           aria-label={i18n("ChatRoom")}
           icon={<MessageFilled />}
@@ -358,7 +366,7 @@ const ReplayControl: React.FC = memo(() => {
         onClick={() => replayStore.previous()}
         type="text"
       />
-      <Tooltip title={paused ? t("Resume") : t("Pause")}>
+      <Tooltip destroyOnHide title={paused ? t("Resume") : t("Pause")}>
         <Button
           aria-label={paused ? t("Resume") : t("Pause")}
           data-testid="replay-toggle"
@@ -373,7 +381,7 @@ const ReplayControl: React.FC = memo(() => {
           type="text"
         />
       </Tooltip>
-      <Tooltip title={t("Advance")}>
+      <Tooltip destroyOnHide title={t("Advance")}>
         <Button
           aria-label={t("Advance")}
           data-testid="replay-advance"
@@ -424,7 +432,7 @@ const ReplayControl: React.FC = memo(() => {
 const DropdownWithTitle: React.FC<DropdownProps & { title?: string }> = (
   props,
 ) => {
-  return <Dropdown {...props} trigger={["click"]} />;
+  return <Dropdown {...props} trigger={["click"]} autoDestroy />;
 };
 
 const ChainIcon: React.FC<{ chainSetting: ChainSetting }> = ({

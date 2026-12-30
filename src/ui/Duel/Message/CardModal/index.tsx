@@ -1,18 +1,13 @@
 import { LeftOutlined } from "@ant-design/icons";
 import classnames from "classnames";
-import React, { useEffect, useLayoutEffect, useState } from "react";
+import React, { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { proxy, useSnapshot } from "valtio";
 
 import { type CardMeta, fetchStrings, getCardDisplayName, Region } from "@/api";
 import { quoteCardName, splitPendulumDescription } from "@/api/cardText";
 import { isGraveInspectionBlocked } from "@/api/duelHints";
-import {
-  cardStore,
-  type CardType,
-  hasIncompleteSummon,
-  matStore,
-} from "@/stores";
+import { cardStore, hasIncompleteSummon, matStore } from "@/stores";
 import { registerDuelDialogReset } from "@/stores/duelDialogs";
 import { fieldInteraction } from "@/stores/fieldCards";
 import { Divider, Drawer, Space, Tag } from "@/ui/controls";
@@ -29,7 +24,12 @@ import {
 } from "../../../../common";
 import { cancelOnRightClick } from "../../cancelOnRightClick";
 import { focusReader } from "../../useDecisionPriority";
+import { useDuelDrawerPresence } from "../../useDuelDrawerPresence";
 import { CardHints } from "../CardHints";
+import {
+  useGraveInspectionBlocked,
+  useLiveInspectionCard,
+} from "../useInspectionCards";
 import { Desc } from "./Desc";
 import styles from "./index.module.scss";
 
@@ -55,80 +55,28 @@ const defaultStore = {
 const store = proxy({ ...defaultStore });
 registerDuelDialogReset(() => Object.assign(store, defaultStore));
 
-function findLiveCard(
-  cards: readonly CardType[],
-  cardUuid: string | null,
-): CardType | undefined {
-  if (!cardUuid) return undefined;
-  for (const card of cards) {
-    if (card.uuid === cardUuid) return card;
-  }
-  return undefined;
-}
-
-/** 即使打开动画尚未结束就关闭，也等抽屉完成离场后再卸载内容；从未打开过时跳过挂载。 */
-export function useInspectionDrawer(isOpen: boolean) {
-  const [everOpened, setEverOpened] = useState(isOpen);
-  const [visible, setVisible] = useState(isOpen);
-  useLayoutEffect(() => {
-    if (isOpen) {
-      setEverOpened(true);
-      setVisible(true);
-    }
-  }, [isOpen]);
-  return {
-    everOpened: isOpen || everOpened,
-    mountedOrVisible: isOpen || visible,
-    afterOpenChange: setVisible,
-  };
-}
-
-const emptyCards = proxy({ inner: [] as CardType[] });
-const emptyMatState = proxy({
-  hint: {} as (typeof matStore)["hint"],
-  selfType: 0,
-});
-
 export const CardModal = () => {
   const { isOpen } = useSnapshot(store);
-  const { everOpened, mountedOrVisible, afterOpenChange } =
-    useInspectionDrawer(isOpen);
-  if (!everOpened) return null;
-  return (
-    <CardModalShell
-      isOpen={isOpen}
-      mountedOrVisible={mountedOrVisible}
-      afterOpenChange={afterOpenChange}
-    />
-  );
+  const { present, afterOpenChange } = useDuelDrawerPresence(isOpen);
+  if (!present) return null;
+  return <CardModalShell isOpen={isOpen} afterOpenChange={afterOpenChange} />;
 };
 
 const CardModalShell: React.FC<{
   isOpen: boolean;
-  mountedOrVisible: boolean;
   afterOpenChange: (open: boolean) => void;
-}> = ({ isOpen, mountedOrVisible, afterOpenChange }) => {
+}> = ({ isOpen, afterOpenChange }) => {
   const { t: i18n } = useTranslation("CardDetails");
   const snap = useSnapshot(store);
   const { active: selectingOnField } = useSnapshot(fieldInteraction);
   const { cardUuid } = snap;
-  // 完全关闭后取消对全场卡片与对局状态的高频订阅，避免回放跳帧与常规协议流触发后台重渲染。
-  const cards = useSnapshot(mountedOrVisible ? cardStore : emptyCards);
-  const liveCard = mountedOrVisible
-    ? findLiveCard(cards.inner as readonly CardType[], cardUuid)
-    : undefined;
-  const duelState = useSnapshot(
-    mountedOrVisible ? matStore : (emptyMatState as unknown as typeof matStore),
-  );
-  const graveBlocked = mountedOrVisible
-    ? isGraveInspectionBlocked(liveCard?.location, duelState)
-    : false;
-  const cardLeftBoard = mountedOrVisible && cardUuid !== null && !liveCard;
+  const liveCard = useLiveInspectionCard(cardUuid);
+  const graveBlocked = useGraveInspectionBlocked(liveCard?.location);
+  const cardLeftBoard = cardUuid !== null && !liveCard;
   useEffect(() => {
     if (graveBlocked || cardLeftBoard) store.isOpen = false;
   }, [graveBlocked, cardLeftBoard]);
-  const summonIncomplete =
-    liveCard && hasIncompleteSummon(liveCard as CardType);
+  const summonIncomplete = liveCard && hasIncompleteSummon(liveCard);
 
   // 优先读取对局中的实时数据，使已打开的详情同步显示改名、属性和指示物。
   const meta = liveCard?.meta ?? snap.meta;
@@ -168,7 +116,6 @@ const CardModalShell: React.FC<{
       })}
       mask={false}
       title={
-        mountedOrVisible &&
         !graveBlocked && (
           <span
             className={styles.cardName}
@@ -188,7 +135,7 @@ const CardModalShell: React.FC<{
       closeIcon={<LeftOutlined />}
       width="auto"
     >
-      {mountedOrVisible && !graveBlocked && (
+      {!graveBlocked && (
         <div
           className={styles.container}
           data-testid="duel-card-detail"
@@ -211,7 +158,7 @@ const CardModalShell: React.FC<{
           </div>
           <Divider style={{ margin: "10px 0" }} />
           <div className={styles.effects}>
-            {liveCard && <CardHints card={liveCard as CardType} />}
+            {liveCard && <CardHints card={liveCard} />}
             {summonIncomplete && (
               <p
                 className={styles.summonIncomplete}

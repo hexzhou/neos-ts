@@ -114,18 +114,12 @@
 
   &:focus-visible {
     outline: none;
-
-    .hitSurface {
-      outline: 2px solid var(--signal, #73e1ff);
-      outline-offset: 2px;
-    }
   }
 
   // 覆写原版 LinkArrows SVG 的 translateZ(3px)，保持平面零 3D 合成层并跟随透视倍率对齐。
   > svg[data-testid="field-card-link-arrows"] {
     transform-origin: center center;
-    transform: translate(var(--hit-tx, 0px), var(--hit-ty, 0px))
-      scale(var(--hit-scale, 1));
+    transform: none;
     z-index: 4;
   }
 }
@@ -137,8 +131,12 @@
   pointer-events: auto;
   cursor: pointer;
   transform-origin: center center;
-  transform: translate(var(--hit-tx, 0px), var(--hit-ty, 0px))
-    scale(var(--hit-scale, 1));
+}
+
+.cardAnchor:focus-visible .hitSurface,
+.hitSurface:focus-visible {
+  outline: 2px solid var(--signal, #73e1ff);
+  outline-offset: 2px;
 }
 
 // 悬停或打开菜单的手牌上浮后，通过伪元素向下补齐原静止卡底命中区（不计入 getBoundingClientRect，彻底杜绝边缘缩底振荡）。
@@ -155,8 +153,8 @@
 .chainMarkers {
   --chain-number-size: 32px;
   position: absolute;
-  top: calc(50% + var(--hit-ty, 0px));
-  left: calc(50% + var(--hit-tx, 0px));
+  top: 50%;
+  left: 50%;
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
@@ -165,7 +163,7 @@
   pointer-events: none;
   z-index: 6;
   transform-style: flat;
-  transform: translate(-50%, -50%) rotateZ(var(--card-inv-rz, 0deg));
+  transform: translate(-50%, -50%);
 
   [data-negated] {
     filter: sepia(1) saturate(5) hue-rotate(315deg);
@@ -174,15 +172,14 @@
 
 .fieldInfoAnchor {
   position: absolute;
-  top: calc(50% + var(--hit-ty, 0px));
-  left: calc(50% + var(--hit-tx, 0px));
+  top: 50%;
+  left: 50%;
   width: var(--block-width, 120px);
   height: var(--block-height-m, 120px);
   pointer-events: none;
   z-index: 5;
   transform-style: flat;
-  transform: translate(-50%, -50%) rotateZ(var(--card-inv-rz, 0deg))
-    scale(var(--card-inv-scale, 1));
+  transform: translate(-50%, -50%);
 }
 
 .srTransparent {

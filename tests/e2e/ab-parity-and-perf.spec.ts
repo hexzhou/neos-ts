@@ -2631,6 +2631,58 @@ test.describe("Neos DOM vs PixiJS WebGL 4 维自动化 A/B 对拍与极致性能
           dropdownAlignments.push(sample);
         }
 
+        if (renderer === "webgl") {
+          await page.mouse.click(720, 24);
+          await page.evaluate(() => {
+            for (const button of document.querySelectorAll<HTMLElement>(
+              ".neos-drawer-open .neos-drawer-close",
+            )) {
+              button.click();
+            }
+          });
+          const first = visualCardSurface(
+            page.locator(dropdownTargets[0].selector),
+          );
+          const second = visualCardSurface(
+            page.locator(dropdownTargets[1].selector),
+          );
+          const menu = page.locator(
+            ".neos-dropdown:not(.neos-dropdown-hidden)",
+          );
+          const checkAlignment = async (surface: typeof first) => {
+            await expect(menu).toHaveCount(1);
+            await expect
+              .poll(async () => {
+                const [trigger, popup] = await Promise.all([
+                  surface.boundingBox(),
+                  menu.boundingBox(),
+                ]);
+                return trigger && popup
+                  ? Math.abs(
+                      trigger.x + trigger.width / 2 - popup.x - popup.width / 2,
+                    )
+                  : Infinity;
+              })
+              .toBeLessThanOrEqual(0.5);
+          };
+          await first.click({ button: "right" });
+          await expect(menu.getByTestId("duel-action-summon")).toBeVisible();
+          await checkAlignment(first);
+          await second.click({ button: "right" });
+          await expect(menu.getByTestId("duel-action-activate")).toBeVisible();
+          await expect(first).toHaveAttribute("aria-expanded", "false");
+          await page.keyboard.press("Escape");
+          await expect(menu).toHaveCount(0);
+          await expect(second).toBeFocused();
+
+          await second.press("Enter");
+          await expect(menu.getByTestId("duel-action-activate")).toBeVisible();
+          await checkAlignment(second);
+          await page.keyboard.press("Escape");
+          await expect(menu).toHaveCount(0);
+          await expect(second).toBeFocused();
+        }
+
         return {
           renderer,
           modalOptions,

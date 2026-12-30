@@ -11,10 +11,11 @@ export function useClockNow(
   const [now, setNow] = useState(Date.now);
 
   useEffect(() => {
+    if (!running || seconds <= 0) return;
     let timer: number | undefined;
     const update = () => {
       window.clearTimeout(timer);
-      if (document.hidden || !running || seconds <= 0) return;
+      if (document.hidden) return;
 
       const current = Date.now();
       setNow(current);

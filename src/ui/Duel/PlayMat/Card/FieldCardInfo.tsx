@@ -6,6 +6,7 @@ import { TYPE_LINK, TYPE_MONSTER, TYPE_XYZ } from "@/common";
 import { cardStore, type CardType } from "@/stores";
 import i18next from "@/ui/I18N/resources";
 
+import { faceupField } from "../fieldGeometry";
 import { FieldSigns } from "./FieldSigns";
 import styles from "./index.module.scss";
 
@@ -29,14 +30,9 @@ export const FieldCardInfo = memo(
     materialCount?: number;
   }) => {
     const { location, meta, originalData, counters } = card;
-    const { MZONE, SZONE } = ygopro.CardZone;
-    const { FACEUP, FACEUP_ATTACK, FACEUP_DEFENSE } = ygopro.CardPosition;
-    if (
-      ![MZONE, SZONE].includes(location.zone) ||
-      location.is_overlay ||
-      ![FACEUP, FACEUP_ATTACK, FACEUP_DEFENSE].includes(location.position)
-    )
-      return null;
+    const { MZONE } = ygopro.CardZone;
+    const { FACEUP_ATTACK, FACEUP_DEFENSE } = ygopro.CardPosition;
+    if (!faceupField(card)) return null;
     const data = meta.data;
     const monster =
       location.zone === MZONE && !!((data.type ?? 0) & TYPE_MONSTER);

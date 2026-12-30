@@ -650,6 +650,7 @@ export const Card: React.FC<CardProps> = React.memo((props) => {
               }}
             />
             <Dropdown
+              autoDestroy
               disabled={selecting}
               menu={dropdownMenu}
               placement="top"

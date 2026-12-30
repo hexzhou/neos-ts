@@ -1,8 +1,8 @@
-import { Fragment } from "react";
+import { Fragment, memo } from "react";
 
 import styles from "./Desc.module.scss";
 
-export const Desc: React.FC<{ desc?: string }> = ({ desc = "" }) => {
+export const Desc = memo(function Desc({ desc = "" }: { desc?: string }) {
   if (!desc) return <></>;
   return (
     <div className={styles.desc}>
@@ -13,7 +13,7 @@ export const Desc: React.FC<{ desc?: string }> = ({ desc = "" }) => {
       />
     </div>
   );
-};
+});
 
 /** 使用re去提取文本，并且将提取到的文本用Wrapper进行环绕 */
 const RegexWrapper: React.FC<{

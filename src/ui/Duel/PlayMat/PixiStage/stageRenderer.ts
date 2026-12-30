@@ -1,7 +1,6 @@
 import availableArt from "neos-filed/artwork/manifest.json";
 import {
   Application,
-  CanvasSource,
   Container,
   Graphics,
   MeshSimple,
@@ -45,20 +44,28 @@ import {
   isDefensePosition,
 } from "../ZoneCounts/perfHelpers";
 import { type DestructionVisualState, type PixiDuelAnimator } from "./animator";
-import { PixiCardTexturePool } from "./atlasPool";
+import {
+  CARD_RIM_HEIGHT_SCALE,
+  CARD_RIM_WIDTH_SCALE,
+  DISABLED_FALLBACK_OVERSCAN,
+  PixiCardTexturePool,
+} from "./atlasPool";
 import {
   type BoardZoneGeometry,
   cardDrawOrder,
-  type CardPose3D,
   computeBoardZoneGeometries,
   computeStaticCardPose,
+  createCardPose3D,
+  createProjectedCardQuad,
+  createProjectedPoint,
   MAT_BOARD_BASE_HEIGHT,
   MAT_BOARD_BASE_WIDTH,
   MAT_METRICS,
   type Point2D,
-  projectCardPose,
+  projectCardPoseInto,
   type ProjectedCardQuad,
   projectPlanePoint,
+  projectPlanePointInto,
   type ViewportProjectionParams,
 } from "./projection";
 import { StaticLayerCache } from "./staticLayerCache";
@@ -88,6 +95,22 @@ const DISABLED = 2;
 const LINKED = 4;
 const HINTED = 8;
 const GLOWING = 16;
+const CARD_SELECTED = 1;
+const CARD_SELECTABLE = 2;
+const CARD_HAND_HOVER = 4;
+const CARD_RELATED = 8;
+const CARD_FOCUS_FLASH = 16;
+const CARD_FOCUS_OUTLINE = 32;
+const CARD_TARGETED = 64;
+const CARD_BREATHING = CARD_SELECTED | CARD_SELECTABLE;
+const CARD_FACE_INSET = 0.96;
+const RELATION_STEPS = 18;
+const ATTACK_HEAD = [
+  [2, 2],
+  [17, 10],
+  [2, 18],
+  [7, 10],
+] as const;
 
 function makeHintZoneKey(
   zone: number,
@@ -199,7 +222,19 @@ interface CardVisualSlot {
   previewSprite: Sprite;
   previewMesh?: PerspectiveMesh;
   disabledSprite: Sprite;
-  overlayGraphics: Graphics;
+  rims: Sprite[];
+  quad?: ProjectedCardQuad;
+  effects: number;
+  graphicEffects: number;
+  rimPadding: number;
+  focusScale: number;
+  focusOpacity: number;
+  focusFlash: number;
+}
+
+interface CardOverlayBatch {
+  graphics: Graphics;
+  cache: StaticLayerCache;
 }
 
 interface ShardMeshSlot {
@@ -207,17 +242,12 @@ interface ShardMeshSlot {
   vertices: Float32Array;
   uvs: Float32Array;
   indices: Uint32Array;
+  outlines: number[][];
 }
 
 interface FieldArtVisualSet {
   me: Sprite;
   op: Sprite;
-  meMask: Sprite;
-  opMask: Sprite;
-  meMaskSource: CanvasSource;
-  opMaskSource: CanvasSource;
-  meMaskTexture: Texture;
-  opMaskTexture: Texture;
 }
 
 function setMeshCorners(
@@ -273,54 +303,6 @@ function resolveCardSleeveUrl(card: CardType): string {
 }
 
 /**
- * 生成与 Bg/index.module.scss `mask-image: linear-gradient(to top/bottom, #000 80%, transparent)`
- * 完全一致的柔和半场遮罩纹理，并在左右边缘微羽化以自然融入舞台背景。
- */
-function createFieldGradientMask(side: "me" | "op"): {
-  source: CanvasSource;
-  texture: Texture;
-} {
-  const canvas = document.createElement("canvas");
-  canvas.width = 64;
-  canvas.height = 128;
-  const ctx = canvas.getContext("2d");
-  if (ctx) {
-    const vGrad = ctx.createLinearGradient(0, 0, 0, canvas.height);
-    if (side === "op") {
-      vGrad.addColorStop(0, "rgba(255, 255, 255, 1)");
-      vGrad.addColorStop(0.78, "rgba(255, 255, 255, 1)");
-      vGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
-    } else {
-      vGrad.addColorStop(0, "rgba(255, 255, 255, 0)");
-      vGrad.addColorStop(0.22, "rgba(255, 255, 255, 1)");
-      vGrad.addColorStop(1, "rgba(255, 255, 255, 1)");
-    }
-    ctx.fillStyle = vGrad;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    // 左右外侧 5% 柔和羽化，消除生硬侧切边
-    ctx.globalCompositeOperation = "destination-in";
-    const hGrad = ctx.createLinearGradient(0, 0, canvas.width, 0);
-    hGrad.addColorStop(0, "rgba(255, 255, 255, 0)");
-    hGrad.addColorStop(0.05, "rgba(255, 255, 255, 1)");
-    hGrad.addColorStop(0.95, "rgba(255, 255, 255, 1)");
-    hGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
-    ctx.fillStyle = hGrad;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.globalCompositeOperation = "source-over";
-  }
-  const source = new CanvasSource({
-    resource: canvas,
-    scaleMode: "linear",
-    autoGenerateMipmaps: false,
-  });
-  return {
-    source,
-    texture: new Texture({ source }),
-  };
-}
-
-/**
  * 在 Graphics 上绘制虚线（兼容二次与三次贝塞尔及直线采样）。
  */
 function strokeDashedPolyline(
@@ -365,21 +347,36 @@ function strokeDashedPolyline(
   g.stroke({ width, color, alpha, cap: "round", join: "round" });
 }
 
-function scaleQuadFromCenter(
-  center: { u: number; v: number },
-  quad: { tl: Point2D; tr: Point2D; br: Point2D; bl: Point2D },
-  factor: number,
-): [number, number, number, number, number, number, number, number] {
-  return [
-    center.u + (quad.tl.x - center.u) * factor,
-    center.v + (quad.tl.y - center.v) * factor,
-    center.u + (quad.tr.x - center.u) * factor,
-    center.v + (quad.tr.y - center.v) * factor,
-    center.u + (quad.br.x - center.u) * factor,
-    center.v + (quad.br.y - center.v) * factor,
-    center.u + (quad.bl.x - center.u) * factor,
-    center.v + (quad.bl.y - center.v) * factor,
-  ];
+function drawQuad(
+  graphics: Graphics,
+  quad: ProjectedCardQuad,
+  factor = 1,
+): Graphics {
+  const { tl, tr, br, bl, center } = quad;
+  const { u, v } = center;
+  return graphics
+    .moveTo(u + (tl.x - u) * factor, v + (tl.y - v) * factor)
+    .lineTo(u + (tr.x - u) * factor, v + (tr.y - v) * factor)
+    .lineTo(u + (br.x - u) * factor, v + (br.y - v) * factor)
+    .lineTo(u + (bl.x - u) * factor, v + (bl.y - v) * factor)
+    .closePath();
+}
+
+function cardVisualsOverlap(a: CardVisualSlot, b: CardVisualSlot): boolean {
+  const ab = a.quad!.bounds;
+  const bb = b.quad!.bounds;
+  const padding = a.rimPadding + b.rimPadding;
+  return (
+    ab.left < bb.left + bb.width + padding &&
+    bb.left < ab.left + ab.width + padding &&
+    ab.top < bb.top + bb.height + padding &&
+    bb.top < ab.top + ab.height + padding
+  );
+}
+
+function appendLocationSignature(signature: number[], card: CardType): void {
+  const { zone, controller, sequence, position, is_overlay } = card.location;
+  signature.push(zone, controller, sequence, position, is_overlay ? 1 : 0);
 }
 
 /**
@@ -490,6 +487,11 @@ export class PixiDuelStageRenderer {
   private stackShuffleLayer = new Container();
   private overlayUnderlayLayer = new Container();
   private cardLayer = new Container();
+  private cardOverlayGraphics = new Graphics();
+  private readonly cardOverlayBatch: CardOverlayBatch = {
+    graphics: this.cardOverlayGraphics,
+    cache: new StaticLayerCache(),
+  };
   private relationGraphics = new Graphics();
   private combatTextLayer = new Container();
   private vfxShardLayer = new Container();
@@ -497,10 +499,17 @@ export class PixiDuelStageRenderer {
 
   private readonly boardGridCache = new StaticLayerCache();
   private readonly stackThicknessCache = new StaticLayerCache();
+  private readonly relationCache = new StaticLayerCache();
   private readonly zoneSignature = new Uint8Array(BOARD_ZONES[0].length);
   private readonly pileSignature = new Uint16Array(PILE_KEYS.length);
+  private readonly relationSignature: number[] = [];
+  private readonly relationSamples = Array.from(
+    { length: RELATION_STEPS + 1 },
+    () => ({ x: 0, y: 0 }),
+  );
   private readonly pileTops: (string | undefined)[] = [];
   private hasBoardGlow = false;
+  private hasContinuousVisuals = false;
   private readonly piles = new Map<string, PileVisual>();
   private readonly pilePool = new Map<string, PileVisual>(
     PILE_KEYS.map((key) => [
@@ -510,15 +519,38 @@ export class PixiDuelStageRenderer {
   );
   private extraStackIndices?: ReadonlyMap<string, number>;
   private relations?: ReturnType<typeof fieldRelations>;
+  private activeRelationSource?: ReturnType<typeof fieldRelations>;
+  private activeInspected?: string | null;
+  private readonly activeRelations: ReturnType<typeof fieldRelations> = [];
   private readonly activeRelationUuids = new Set<string>();
   private readonly overlayCounts = new Map<string, number>();
   private readonly animatingOverlayHosts = new Set<string>();
 
   private fieldSprites: FieldArtVisualSet | null = null;
   private readonly cardSlotPool: CardVisualSlot[] = [];
+  private readonly cardSlotByRoot = new Map<Container, CardVisualSlot>();
+  private readonly depthOverlayBatches: CardOverlayBatch[] = [];
+  private readonly overlaySignature: number[] = [];
+  private readonly sortedCardSlots: CardVisualSlot[] = [];
+  private readonly pendingGraphicSlots: CardVisualSlot[] = [];
+  private readonly overlayCorners: [Point2D, Point2D, Point2D, Point2D] = [
+    { x: 0, y: 0 },
+    { x: 0, y: 0 },
+    { x: 0, y: 0 },
+    { x: 0, y: 0 },
+  ];
+  private readonly overlayEdgeLengths: [number, number, number, number] = [
+    0, 0, 0, 0,
+  ];
   private readonly stackShuffleSprites: Sprite[] = [];
   private readonly overlayUnderlaySprites: Sprite[] = [];
   private readonly shardMeshPool: ShardMeshSlot[] = [];
+  private readonly destructionStates: DestructionVisualState[] = [];
+  private readonly auxPose = createCardPose3D();
+  private readonly auxQuad = createProjectedCardQuad();
+  private readonly stackBottomQuad = createProjectedCardQuad();
+  private readonly planePoint = createProjectedPoint();
+  private readonly secondPlanePoint = createProjectedPoint();
   private attackLabel?: Text;
   private readonly storeUnsubscribers: Array<() => void> = [];
 
@@ -630,6 +662,7 @@ export class PixiDuelStageRenderer {
       this.stackShuffleLayer,
       this.overlayUnderlayLayer,
       this.cardLayer,
+      this.cardOverlayGraphics,
       this.relationGraphics,
       this.combatTextLayer,
       this.vfxShardLayer,
@@ -649,22 +682,15 @@ export class PixiDuelStageRenderer {
       }
       const nowMs = performance.now();
       Ticker.system.update(nowMs);
-      this.animator.step(nowMs, true, 1000 / app.ticker.minFPS);
+      const moving = this.animator.step(nowMs, true, 1000 / app.ticker.minFPS);
       if (
-        !this.needsRedraw &&
-        !this.animator.hasActiveMotion() &&
-        !this.hasContinuousVisualAnimation()
+        this.needsRedraw ||
+        this.animator.isVisualDirty() ||
+        this.hasContinuousVisuals
       ) {
-        app.ticker.stop();
-        Ticker.system.stop();
-        return;
+        this.renderFrame(nowMs);
       }
-      this.renderFrame(nowMs);
-      if (
-        !this.needsRedraw &&
-        !this.animator.hasActiveMotion() &&
-        !this.hasContinuousVisualAnimation()
-      ) {
+      if (!this.needsRedraw && !moving && !this.hasContinuousVisuals) {
         app.ticker.stop();
         Ticker.system.stop();
       }
@@ -672,13 +698,9 @@ export class PixiDuelStageRenderer {
 
     // 立即绘制首帧，仅在存在在途运动或连续相位特效时按需启动 ticker
     const firstNow = performance.now();
-    this.animator.step(firstNow, true);
+    const moving = this.animator.step(firstNow, true);
     this.renderFrame(firstNow);
-    if (
-      this.needsRedraw ||
-      this.animator.hasActiveMotion() ||
-      this.hasContinuousVisualAnimation()
-    ) {
+    if (this.needsRedraw || moving || this.hasContinuousVisuals) {
       app.ticker.start();
     }
   }
@@ -738,7 +760,6 @@ export class PixiDuelStageRenderer {
         this.handleRestoredBound,
       );
     }
-    this.destroyFieldArtMaskResources();
     this.unregisterRegistryPinned?.();
     this.unregisterRegistryPinned = undefined;
     this.pool?.destroy();
@@ -751,6 +772,10 @@ export class PixiDuelStageRenderer {
     Ticker.system.stop();
     Ticker.shared.stop();
     this.cardSlotPool.length = 0;
+    this.cardSlotByRoot.clear();
+    this.sortedCardSlots.length = 0;
+    this.pendingGraphicSlots.length = 0;
+    this.depthOverlayBatches.length = 0;
     this.stackShuffleSprites.length = 0;
     this.overlayUnderlaySprites.length = 0;
     this.shardMeshPool.length = 0;
@@ -759,44 +784,12 @@ export class PixiDuelStageRenderer {
   }
 
   private setupFieldArtSprites(): void {
-    this.destroyFieldArtMaskResources();
-    this.fieldArtLayer.removeChildren();
-
-    const meMaskRes = createFieldGradientMask("me");
-    const opMaskRes = createFieldGradientMask("op");
     const me = new Sprite();
     const op = new Sprite();
-    const meMask = new Sprite(meMaskRes.texture);
-    const opMask = new Sprite(opMaskRes.texture);
-
     me.visible = false;
     op.visible = false;
-    meMask.visible = false;
-    opMask.visible = false;
-    me.mask = meMask;
-    op.mask = opMask;
-
-    this.fieldArtLayer.addChild(op, opMask, me, meMask);
-    this.fieldSprites = {
-      me,
-      op,
-      meMask,
-      opMask,
-      meMaskSource: meMaskRes.source,
-      opMaskSource: opMaskRes.source,
-      meMaskTexture: meMaskRes.texture,
-      opMaskTexture: opMaskRes.texture,
-    };
-  }
-
-  private destroyFieldArtMaskResources(): void {
-    if (!this.fieldSprites) return;
-    this.fieldSprites.me.mask = null;
-    this.fieldSprites.op.mask = null;
-    this.fieldSprites.meMaskTexture.destroy(false);
-    this.fieldSprites.opMaskTexture.destroy(false);
-    this.fieldSprites.meMaskSource.destroy();
-    this.fieldSprites.opMaskSource.destroy();
+    this.fieldArtLayer.addChild(op, me);
+    this.fieldSprites = { me, op };
   }
 
   private bindStoreSubscriptions(): void {
@@ -874,9 +867,8 @@ export class PixiDuelStageRenderer {
     this.handleRestoredBound = () => {
       if (this.destroyed) return;
       this.contextLost = false;
-      // 1. 重建空动态图集 + 程序化兜底卡背与场地图渐变遮罩（零黑屏）
+      // 重建图集和保底纹理，场地图在可用时重新烘焙羽化。
       this.pool?.handleContextRestored();
-      this.setupFieldArtSprites();
       // 2. 从实时 Store 同步全部卡片到静止坐标
       this.animator.setRenderingAvailable(true);
       this.animator.snapAllToResting();
@@ -887,7 +879,7 @@ export class PixiDuelStageRenderer {
       if (
         this.needsRedraw ||
         this.animator.hasActiveMotion() ||
-        this.hasContinuousVisualAnimation()
+        this.hasContinuousVisuals
       ) {
         this.app?.ticker.start();
       }
@@ -901,48 +893,35 @@ export class PixiDuelStageRenderer {
   }
 
   /**
-   * 检测当前盘面是否存在依赖时间相位的连续视觉特效：
-   * - 无连续特效且无在途位姿缓动、无脏标记时，ticker 完全休眠 0 重绘。
+   * 查询最新盘面，常规帧通过牌堆遍历同时收集此状态。
    */
   private hasContinuousVisualAnimation(): boolean {
     if (!settingStore.animation.enabled) return false;
-    const cards = cardStore.inner;
     const meController = isMe(0) ? 0 : 1;
-    for (let i = 0; i < cards.length; i++) {
-      const c = cards[i];
-      if (this.animator.getFlags(c.uuid).focusing) {
-        return true;
-      }
-      if (c.selectInfo.selectable || c.selectInfo.selected) {
-        return true;
-      }
-      const { zone, position, is_overlay } = c.location;
-      if (is_overlay) continue;
-      if (c.targeted && zone !== TZONE) {
-        return true;
-      }
-      if (c.idleInteractivities.length > 0) {
-        if (
-          zone === MZONE ||
+    return cardStore.inner.some((card) =>
+      this.cardHasContinuousEffects(card, meController),
+    );
+  }
+
+  private cardHasContinuousEffects(
+    card: CardType,
+    meController: number,
+  ): boolean {
+    if (card.selectInfo.selectable || card.selectInfo.selected) return true;
+    if (this.animator.getFlags(card.uuid).focusing) return true;
+    const { zone, controller, position, is_overlay } = card.location;
+    if (is_overlay) return false;
+    return (
+      (card.targeted && zone !== TZONE) ||
+      (card.idleInteractivities.length > 0 &&
+        (zone === MZONE ||
           zone === SZONE ||
           zone === HAND ||
-          zone === TZONE
-        ) {
-          return true;
-        }
-        if (
-          c.location.controller === meController &&
-          (zone === EXTRA || zone === GRAVE || zone === REMOVED)
-        ) {
-          return true;
-        }
-      }
-      if (zone === SZONE && isFacedownPosition(position) && c.code > 0) {
-        return true;
-      }
-    }
-
-    return false;
+          zone === TZONE ||
+          (controller === meController &&
+            (zone === EXTRA || zone === GRAVE || zone === REMOVED)))) ||
+      (zone === SZONE && isFacedownPosition(position) && card.code > 0)
+    );
   }
 
   /** 实时读取当前场上/手牌/栈顶/动画卡正面 URL 钉住集合（供异步纹理入驻 LRU 时精确免淘汰）。 */
@@ -1001,28 +980,27 @@ export class PixiDuelStageRenderer {
       const disabledSprite = new Sprite();
       disabledSprite.anchor.set(0.5);
       disabledSprite.visible = false;
-      const overlayGraphics = new Graphics();
-      root.addChild(
-        sprite,
-        mesh,
-        previewSprite,
-        disabledSprite,
-        overlayGraphics,
-      );
+      root.addChild(sprite, mesh, previewSprite, disabledSprite);
       this.cardLayer.addChild(root);
-      this.cardSlotPool.push({
+      const slot: CardVisualSlot = {
         root,
         sprite,
         mesh,
         previewSprite,
         disabledSprite,
-        overlayGraphics,
-      });
+        rims: [],
+        effects: 0,
+        graphicEffects: 0,
+        rimPadding: 0,
+        focusScale: 1,
+        focusOpacity: 0,
+        focusFlash: 0,
+      };
+      this.cardSlotPool.push(slot);
+      this.cardSlotByRoot.set(root, slot);
     }
     const slot = this.cardSlotPool[index];
     slot.root.visible = true;
-    if (slot.overlayGraphics.context.instructions.length > 0)
-      slot.overlayGraphics.clear();
     return slot;
   }
 
@@ -1085,7 +1063,10 @@ export class PixiDuelStageRenderer {
       });
       mesh.visible = false;
       this.vfxShardLayer.addChild(mesh);
-      this.shardMeshPool.push({ mesh, vertices, uvs, indices });
+      const outlines = SHARD_POLYGONS.map(
+        ({ vertices }) => new Array<number>(vertices.length * 2),
+      );
+      this.shardMeshPool.push({ mesh, vertices, uvs, indices, outlines });
     }
     const slot = this.shardMeshPool[index];
     slot.mesh.visible = true;
@@ -1099,8 +1080,8 @@ export class PixiDuelStageRenderer {
 
     const viewport = this.animator.getViewport();
     const cards = cardStore.inner;
-    const piles = this.collectPiles(cards);
     const meController = isMe(0) ? 0 : 1;
+    const piles = this.collectPiles(cards, meController);
     const inspected = fieldInspection.hovered ?? fieldInspection.pinned;
     const relations = (this.relations ??= fieldRelations(
       cards,
@@ -1147,8 +1128,6 @@ export class PixiDuelStageRenderer {
     if (!this.fieldSprites) return;
     this.fieldSprites.me.visible = false;
     this.fieldSprites.op.visible = false;
-    this.fieldSprites.meMask.visible = false;
-    this.fieldSprites.opMask.visible = false;
     if (!settingStore.duel.fieldArtwork) return;
 
     const releaseImg = useConfig().releaseResource.img;
@@ -1170,16 +1149,26 @@ export class PixiDuelStageRenderer {
       const primaryUrl = AVAILABLE_FIELD_ART.has(card.code)
         ? duelAssetUrl(`fields/${card.code}.webp`)
         : remoteUrl;
-      const tex = pool.getFieldTexture(primaryUrl, remoteUrl);
+      const player = matStore.isMe(card.location.controller) ? "me" : "op";
+      const tex = pool.getFieldTexture(primaryUrl, remoteUrl, player);
       if (!tex) continue;
 
-      const player = matStore.isMe(card.location.controller) ? "me" : "op";
       const sprite = this.fieldSprites[player];
-      const maskSprite =
-        player === "me" ? this.fieldSprites.meMask : this.fieldSprites.opMask;
       const topY = player === "me" ? 0 : -artH;
-      const tl = projectPlanePoint(-artW / 2, topY, -1, viewport);
-      const br = projectPlanePoint(artW / 2, topY + artH, -1, viewport);
+      const tl = projectPlanePointInto(
+        this.planePoint,
+        -artW / 2,
+        topY,
+        -1,
+        viewport,
+      );
+      const br = projectPlanePointInto(
+        this.secondPlanePoint,
+        artW / 2,
+        topY + artH,
+        -1,
+        viewport,
+      );
       const w = Math.max(1, br.u - tl.u);
       const h = Math.max(1, br.v - tl.v);
 
@@ -1189,11 +1178,6 @@ export class PixiDuelStageRenderer {
       sprite.height = h;
       sprite.alpha = 0.65;
       sprite.visible = true;
-
-      maskSprite.position.set(tl.u, tl.v);
-      maskSprite.width = w;
-      maskSprite.height = h;
-      maskSprite.visible = true;
     }
   }
 
@@ -1494,13 +1478,25 @@ export class PixiDuelStageRenderer {
   }
 
   /** 活动牌与静止牌分开统计，避免探出的栈顶牌带走整叠底座。 */
-  private collectPiles(cards: readonly CardType[]): Map<string, PileVisual> {
+  private collectPiles(
+    cards: readonly CardType[],
+    meController = isMe(0) ? 0 : 1,
+  ): Map<string, PileVisual> {
     const extraStackIndices = (this.extraStackIndices ??=
       computeExtraDeckStackIndices(cards));
     const piles = this.piles;
     piles.clear();
+    const animate = settingStore.animation.enabled;
+    let needsContinuousFrames = false;
     const active = this.animator.getActiveAnimationUuids();
     for (const card of cards) {
+      if (
+        animate &&
+        !needsContinuousFrames &&
+        this.cardHasContinuousEffects(card, meController)
+      ) {
+        needsContinuousFrames = true;
+      }
       const { controller, zone, sequence, is_overlay } = card.location;
       if (
         is_overlay ||
@@ -1532,6 +1528,7 @@ export class PixiDuelStageRenderer {
         pile.top = card;
       }
     }
+    this.hasContinuousVisuals = needsContinuousFrames;
     for (let i = 0; i < PILE_KEYS.length; i++) {
       const top = piles.get(PILE_KEYS[i])?.top?.uuid;
       if (this.pileTops[i] !== top) {
@@ -1566,11 +1563,16 @@ export class PixiDuelStageRenderer {
         const pose = this.animator.getPose(card.uuid);
         if (!pose) continue;
         const { sequence } = card.location;
-        const quad = projectCardPose(
-          { ...pose, z: sequence, subZ: 0, ry: 180 },
+        const cutPose = Object.assign(this.auxPose, pose);
+        cutPose.z = sequence;
+        cutPose.subZ = 0;
+        cutPose.ry = 180;
+        const quad = projectCardPoseInto(
+          this.auxQuad,
+          cutPose,
           viewport,
           sequence,
-          0.96,
+          CARD_FACE_INSET,
         );
         const sp = this.acquireShuffleSprite(usedShuffleSprites++);
         sp.texture = pool.getSleeveTexture(resolveCardSleeveUrl(card));
@@ -1625,10 +1627,21 @@ export class PixiDuelStageRenderer {
         zone === DECK || zone === EXTRA
           ? size - 1
           : Math.min(size - 1, 14) * 0.45;
-      const topPose = { ...basePose, z: topZ };
-
-      const botQuad = projectCardPose(basePose, viewport, 0, 0.96);
-      const topQuad = projectCardPose(topPose, viewport, 0, 0.96);
+      const botQuad = projectCardPoseInto(
+        this.stackBottomQuad,
+        basePose,
+        viewport,
+        0,
+        CARD_FACE_INSET,
+      );
+      basePose.z = topZ;
+      const topQuad = projectCardPoseInto(
+        this.auxQuad,
+        basePose,
+        viewport,
+        0,
+        CARD_FACE_INSET,
+      );
 
       // 立体底面阴影 + 连接四条侧面构成完整卡叠厚度块
       const botPoly = [
@@ -1707,21 +1720,13 @@ export class PixiDuelStageRenderer {
       }
     }
 
-    // 预计算活跃关联卡片集合（用于紫色描边）
+    this.updateActiveRelations(relations, inspected);
     const { activeRelationUuids } = this;
-    activeRelationUuids.clear();
-    if (inspected) {
-      for (const rel of relations) {
-        if (rel.source.uuid === inspected || rel.target.uuid === inspected) {
-          activeRelationUuids.add(rel.source.uuid);
-          activeRelationUuids.add(rel.target.uuid);
-        }
-      }
-    }
 
     const disabledIconUrl = `${useConfig().assetsPath}/disabled.png`;
     let usedSlots = 0;
     let usedUnderlays = 0;
+    let hasGraphicOverlays = false;
     const animate = settingStore.animation.enabled;
     const glowWave = animate
       ? 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(nowMs * 0.00314))
@@ -1729,6 +1734,8 @@ export class PixiDuelStageRenderer {
     const streamPhase = animate ? (nowMs % 2000) / 2000 : 0;
     const previews = this.nextPreviewStartedAt;
     previews.clear();
+    const active = this.animator.getActiveAnimationUuids();
+    const scale = Math.max(0.01, viewport.scale);
 
     for (let i = 0; i < cards.length; i++) {
       const card = cards[i];
@@ -1750,7 +1757,7 @@ export class PixiDuelStageRenderer {
         if (pile?.shuffling) continue;
         if (
           pile?.top?.uuid !== card.uuid &&
-          !this.animator.getActiveAnimationUuids().has(card.uuid) &&
+          !active.has(card.uuid) &&
           !this.animator.isEntering(card.uuid)
         )
           continue;
@@ -1779,13 +1786,17 @@ export class PixiDuelStageRenderer {
           const dir = isMe(controller) ? 1 : -1;
           for (let m = visibleLayers; m >= 1; m--) {
             const sp = this.acquireUnderlaySprite(usedUnderlays++);
-            const matPose: CardPose3D = {
-              ...visualPose,
-              x: visualPose.x + dir * m * 5,
-              y: visualPose.y + dir * m * 4,
-              z: Math.max(0, visualPose.z - 0.5),
-            };
-            const mq = projectCardPose(matPose, viewport, sequence, 0.94);
+            const matPose = Object.assign(this.auxPose, visualPose);
+            matPose.x += dir * m * 5;
+            matPose.y += dir * m * 4;
+            matPose.z = Math.max(0, visualPose.z - 0.5);
+            const mq = projectCardPoseInto(
+              this.auxQuad,
+              matPose,
+              viewport,
+              sequence,
+              0.94,
+            );
             sp.texture = backTex;
             sp.position.set(mq.center.u, mq.center.v);
             sp.width = Math.max(1, mq.projectedWidth);
@@ -1798,7 +1809,8 @@ export class PixiDuelStageRenderer {
       }
 
       const slot = this.acquireCardSlot(usedSlots++);
-      const quad = projectCardPose(visualPose, viewport, sequence, 0.96);
+      const quad = this.animator.getVisualProjection(card, pose, visualPose);
+      slot.quad = quad;
       slot.root.zIndex = cardDrawOrder(
         visualPose,
         quad,
@@ -1904,43 +1916,23 @@ export class PixiDuelStageRenderer {
         }
       }
 
-      // 卡片特效叠加层（无效标志、手牌悬停亮边、发光描边、聚焦脉冲、取对象流光）
-      const og = slot.overlayGraphics;
-      const scale = Math.max(0.01, viewport.scale) * quad.center.k;
-
-      // 原版无效卡表现：柔和保留卡面并居中叠加 50% 卡宽的 disabled.png 图标
-      if (disabled && showingFront) {
+      let iconPadding = 0;
+      const icon = slot.disabledSprite;
+      icon.visible = disabled && showingFront;
+      if (icon.visible) {
         const disabledTex = pool.getUiIconTexture(disabledIconUrl);
-        if (disabledTex) {
-          const iconSize = Math.max(10, quad.projectedWidth * 0.5);
-          slot.disabledSprite.visible = true;
-          slot.disabledSprite.texture = disabledTex;
-          slot.disabledSprite.position.set(quad.center.u, quad.center.v);
-          slot.disabledSprite.width = iconSize;
-          slot.disabledSprite.height = iconSize;
-          slot.disabledSprite.rotation = cardRotRad;
-          slot.disabledSprite.alpha = 0.92;
-        } else {
-          slot.disabledSprite.visible = false;
-          const r = Math.max(8, quad.projectedWidth * 0.22);
-          og.circle(quad.center.u, quad.center.v, r)
-            .fill({ color: 0x101722, alpha: 0.42 })
-            .stroke({
-              width: Math.max(2, 2.8 * scale),
-              color: 0xff5a5f,
-              alpha: 0.88,
-            });
-          const diag = r * 0.7;
-          og.moveTo(quad.center.u - diag, quad.center.v - diag)
-            .lineTo(quad.center.u + diag, quad.center.v + diag)
-            .stroke({
-              width: Math.max(2, 2.8 * scale),
-              color: 0xff5a5f,
-              alpha: 0.88,
-            });
-        }
-      } else {
-        slot.disabledSprite.visible = false;
+        const iconSize = disabledTex
+          ? Math.max(10, quad.projectedWidth * 0.5)
+          : Math.max(8, quad.projectedWidth * 0.22) *
+            2 *
+            DISABLED_FALLBACK_OVERSCAN;
+        icon.texture = disabledTex ?? pool.getDisabledFallbackTexture();
+        icon.position.set(quad.center.u, quad.center.v);
+        icon.setSize(iconSize, iconSize);
+        // 缺图时的禁止标志始终面向玩家，正式图标随卡面旋转。
+        icon.rotation = disabledTex ? cardRotRad : 0;
+        icon.alpha = disabledTex ? 0.92 : 1;
+        if (quad.needsPerspectiveMesh) iconPadding = iconSize;
       }
 
       const shining = card.selectInfo.selectable;
@@ -1952,198 +1944,45 @@ export class PixiDuelStageRenderer {
             zone === SZONE ||
             zone === HAND ||
             zone === TZONE));
-      const relationActive = activeRelationUuids.has(card.uuid);
-      const focusFlash = flags.focusing && visualPose.focusFlash > 0.005;
-      const focusOutline =
-        visualPose.focusActive && visualPose.focusOpacity > 0.01;
-      if (
-        !glowing &&
-        !shining &&
-        !isHoveredMyHand &&
-        !relationActive &&
-        !focusFlash &&
-        !focusOutline &&
-        !card.targeted
-      )
+      let effects = glowing
+        ? CARD_SELECTED
+        : shining
+        ? CARD_SELECTABLE
+        : isHoveredMyHand
+        ? CARD_HAND_HOVER
+        : 0;
+      if (activeRelationUuids.has(card.uuid)) effects |= CARD_RELATED;
+      if (flags.focusing && visualPose.focusFlash > 0.005)
+        effects |= CARD_FOCUS_FLASH;
+      if (visualPose.focusActive && visualPose.focusOpacity > 0.01)
+        effects |= CARD_FOCUS_OUTLINE;
+      if (card.targeted) effects |= CARD_TARGETED;
+
+      slot.effects = effects;
+      if (!effects) {
+        slot.graphicEffects = 0;
+        slot.rimPadding = Math.max(1, iconPadding);
+        for (const rim of slot.rims) rim.visible = false;
         continue;
-
-      const poly = [
-        quad.tl.x,
-        quad.tl.y,
-        quad.tr.x,
-        quad.tr.y,
-        quad.br.x,
-        quad.br.y,
-        quad.bl.x,
-        quad.bl.y,
-      ];
-
-      if (glowing || shining) {
-        const strokeColor = glowing ? 0x0099ff : PLAYABLE_COLOR;
-        // 双层外扩柔和呼吸光晕（还原原版 box-shadow: 0 0 6px var(--shadow-color) 2s 呼吸柔光）
-        const outerHaloPoly = scaleQuadFromCenter(quad.center, quad, 1.055);
-        const midHaloPoly = scaleQuadFromCenter(quad.center, quad, 1.026);
-        og.poly(outerHaloPoly).stroke({
-          width: Math.max(4.5, 6.8 * scale),
-          color: strokeColor,
-          alpha: 0.2 * glowWave,
-          join: "round",
-        });
-        og.poly(midHaloPoly).stroke({
-          width: Math.max(2.8, 4.2 * scale),
-          color: strokeColor,
-          alpha: 0.42 * glowWave,
-          join: "round",
-        });
-        // 贴合卡面的常亮清晰 2px 边框
-        og.poly(poly).stroke({
-          width: Math.max(1.6, 2.1 * scale),
-          color: strokeColor,
-          alpha: 0.96,
-          join: "round",
-        });
-      } else if (isHoveredMyHand) {
-        const hoverHaloPoly = scaleQuadFromCenter(quad.center, quad, 1.022);
-        og.poly(hoverHaloPoly).stroke({
-          width: Math.max(2.5, 3.6 * scale),
-          color: 0x73e1ff,
-          alpha: 0.28,
-          join: "round",
-        });
-        og.poly(poly).stroke({
-          width: Math.max(1.6, 2.2 * scale),
-          color: 0x9be8ff,
-          alpha: 0.88,
-        });
       }
+      slot.graphicEffects = quad.needsPerspectiveMesh
+        ? effects
+        : effects & CARD_TARGETED;
+      slot.focusFlash = visualPose.focusFlash;
+      slot.focusScale = visualPose.focusScale;
+      slot.focusOpacity = visualPose.focusOpacity;
+      hasGraphicOverlays ||= slot.graphicEffects !== 0;
+      // 只在边框伸进更高层卡片的范围时拆开绘制。
+      const expand =
+        effects & CARD_FOCUS_OUTLINE ? visualPose.focusScale + 0.045 : 1.055;
+      slot.rimPadding = Math.max(
+        iconPadding,
+        Math.max(quad.bounds.width, quad.bounds.height) *
+          Math.max(0, expand - 1) +
+          Math.max(5, scale * quad.center.k * 8),
+      );
 
-      if (relationActive) {
-        og.poly(poly).stroke({
-          width: Math.max(2, 2.5 * scale),
-          color: 0xc6a5f5,
-          alpha: 0.95,
-        });
-      }
-
-      // 发动效果卡面白色强光泛白闪烁脉冲层（对照原版 .focusing .cover::before 峰值 ~0.48 强光闪烁）
-      if (focusFlash) {
-        const flashAlpha = 0.48 * Math.min(1, visualPose.focusFlash);
-        og.poly(poly).fill({
-          color: 0xffffff,
-          alpha: flashAlpha,
-        });
-        og.poly(poly).stroke({
-          width: Math.max(1.8, 2.6 * scale),
-          color: 0xffffff,
-          alpha: Math.min(0.88, flashAlpha * 1.5),
-          join: "round",
-        });
-      }
-
-      // 发动聚焦双层柔和扩散光晕框（对照原版 .focus outline + blur(2.6px) 柔光扩散）
-      if (focusOutline) {
-        const fOpacity = Math.min(1, visualPose.focusOpacity);
-        const fScaleInner = visualPose.focusScale;
-        const fScaleOuter = fScaleInner + 0.045;
-        const outerFocusPoly = scaleQuadFromCenter(
-          quad.center,
-          quad,
-          fScaleOuter,
-        );
-        const innerFocusPoly = scaleQuadFromCenter(
-          quad.center,
-          quad,
-          fScaleInner,
-        );
-        og.poly(outerFocusPoly).stroke({
-          width: Math.max(5.5, 8.5 * scale),
-          color: 0xeef6ff,
-          alpha: fOpacity * 0.34,
-          join: "round",
-        });
-        og.poly(innerFocusPoly).stroke({
-          width: Math.max(2.6, 4.0 * scale),
-          color: 0xffffff,
-          alpha: fOpacity * 0.85,
-          join: "round",
-        });
-      }
-
-      // 取对象中心对称双段青色追逐流光边框（1:1 还原原版 .streamer 360° 旋转青色亮带）
-      if (card.targeted) {
-        og.poly(poly).stroke({
-          width: Math.max(2.2, 2.8 * scale),
-          color: 0x092430,
-          alpha: 0.62,
-          join: "round",
-        });
-        og.poly(poly).stroke({
-          width: Math.max(1.5, 2.0 * scale),
-          color: 0x45f3ff,
-          alpha: 0.24,
-          join: "round",
-        });
-        const corners: readonly [Point2D, Point2D, Point2D, Point2D] = [
-          quad.tl,
-          quad.tr,
-          quad.br,
-          quad.bl,
-        ];
-        const e0 = Math.hypot(quad.tr.x - quad.tl.x, quad.tr.y - quad.tl.y);
-        const e1 = Math.hypot(quad.br.x - quad.tr.x, quad.br.y - quad.tr.y);
-        const e2 = Math.hypot(quad.bl.x - quad.br.x, quad.bl.y - quad.br.y);
-        const e3 = Math.hypot(quad.tl.x - quad.bl.x, quad.tl.y - quad.bl.y);
-        const edgeLengths: readonly [number, number, number, number] = [
-          e0,
-          e1,
-          e2,
-          e3,
-        ];
-        const perimeter = e0 + e1 + e2 + e3;
-
-        for (let arm = 0; arm < 2; arm++) {
-          const basePhase = (streamPhase + arm * 0.5) % 1;
-          strokePerimeterSegment(
-            og,
-            corners,
-            edgeLengths,
-            perimeter,
-            basePhase,
-            0.24,
-            {
-              width: Math.max(4.2, 5.8 * scale),
-              color: 0x45f3ff,
-              alpha: 0.32,
-            },
-          );
-          strokePerimeterSegment(
-            og,
-            corners,
-            edgeLengths,
-            perimeter,
-            basePhase + 0.03,
-            0.18,
-            {
-              width: Math.max(2.3, 3.2 * scale),
-              color: 0x45f3ff,
-              alpha: 0.96,
-            },
-          );
-          strokePerimeterSegment(
-            og,
-            corners,
-            edgeLengths,
-            perimeter,
-            basePhase + 0.075,
-            0.09,
-            {
-              width: Math.max(1.4, 2.0 * scale),
-              color: 0xdffcff,
-              alpha: 0.95,
-            },
-          );
-        }
-      }
+      this.renderAffineCardRims(slot, pool, quad, cardRotRad, glowWave);
     }
 
     this.nextPreviewStartedAt = this.previewStartedAt;
@@ -2155,6 +1994,423 @@ export class PixiDuelStageRenderer {
     for (let i = usedUnderlays; i < this.overlayUnderlaySprites.length; i++) {
       this.overlayUnderlaySprites[i].visible = false;
     }
+    this.renderCardOverlays(
+      hasGraphicOverlays,
+      viewport,
+      glowWave,
+      streamPhase,
+    );
+  }
+
+  private renderAffineCardRims(
+    slot: CardVisualSlot,
+    pool: PixiCardTexturePool,
+    quad: ProjectedCardQuad,
+    rotation: number,
+    glowWave: number,
+  ): void {
+    let used = 0;
+    const effects = slot.effects & ~slot.graphicEffects;
+    if (effects & CARD_BREATHING) {
+      const color = effects & CARD_SELECTED ? 0x0099ff : PLAYABLE_COLOR;
+      this.setCardRim(
+        slot,
+        used++,
+        quad,
+        rotation,
+        pool.getCardRimTexture("breath"),
+        color,
+        glowWave,
+      );
+      this.setCardRim(
+        slot,
+        used++,
+        quad,
+        rotation,
+        pool.getCardRimTexture("selection"),
+        color,
+        0.96,
+      );
+    } else if (effects & CARD_HAND_HOVER) {
+      this.setCardRim(
+        slot,
+        used++,
+        quad,
+        rotation,
+        pool.getCardRimTexture("handHalo"),
+        0x73e1ff,
+        0.28,
+      );
+      this.setCardRim(
+        slot,
+        used++,
+        quad,
+        rotation,
+        pool.getCardRimTexture("handEdge"),
+        0x9be8ff,
+        0.88,
+      );
+    }
+    if (effects & CARD_RELATED) {
+      this.setCardRim(
+        slot,
+        used++,
+        quad,
+        rotation,
+        pool.getCardRimTexture("relation"),
+        0xc6a5f5,
+        0.95,
+      );
+    }
+    if (effects & CARD_FOCUS_FLASH) {
+      const flash = 0.48 * Math.min(1, slot.focusFlash);
+      this.setCardRim(
+        slot,
+        used++,
+        quad,
+        rotation,
+        Texture.WHITE,
+        0xffffff,
+        flash,
+      );
+      this.setCardRim(
+        slot,
+        used++,
+        quad,
+        rotation,
+        pool.getCardRimTexture("flash"),
+        0xffffff,
+        Math.min(0.88, flash * 1.5),
+      );
+    }
+    if (effects & CARD_FOCUS_OUTLINE) {
+      const opacity = Math.min(1, slot.focusOpacity);
+      this.setCardRim(
+        slot,
+        used++,
+        quad,
+        rotation,
+        pool.getCardRimTexture("focusOuter"),
+        0xeef6ff,
+        opacity * 0.34,
+        slot.focusScale + 0.045,
+      );
+      this.setCardRim(
+        slot,
+        used++,
+        quad,
+        rotation,
+        pool.getCardRimTexture("focusInner"),
+        0xffffff,
+        opacity * 0.85,
+        slot.focusScale,
+      );
+    }
+    for (let i = used; i < slot.rims.length; i++) slot.rims[i].visible = false;
+  }
+
+  private setCardRim(
+    slot: CardVisualSlot,
+    index: number,
+    quad: ProjectedCardQuad,
+    rotation: number,
+    texture: Texture,
+    color: number | string,
+    alpha: number,
+    expand = 1,
+  ): void {
+    let sprite = slot.rims[index];
+    if (!sprite) {
+      sprite = new Sprite(texture);
+      sprite.anchor.set(0.5);
+      slot.rims.push(sprite);
+      slot.root.addChild(sprite);
+    }
+    sprite.texture = texture;
+    sprite.position.set(quad.center.u, quad.center.v);
+    const isRim = texture !== Texture.WHITE;
+    sprite.setSize(
+      Math.max(1, quad.projectedWidth) *
+        (isRim ? CARD_RIM_WIDTH_SCALE : 1) *
+        expand,
+      Math.max(1, quad.projectedHeight) *
+        (isRim ? CARD_RIM_HEIGHT_SCALE : 1) *
+        expand,
+    );
+    sprite.rotation = rotation;
+    sprite.tint = color;
+    sprite.alpha = alpha;
+    sprite.visible = true;
+  }
+
+  private renderCardOverlays(
+    enabled: boolean,
+    viewport: ViewportProjectionParams,
+    glowWave: number,
+    streamPhase: number,
+  ): void {
+    const pending = this.pendingGraphicSlots;
+    let usedBatches = 0;
+    if (enabled) {
+      // 按 Pixi 实际绘制顺序遍历。只有共用覆盖层会遮挡更高层卡片时才拆批。
+      this.cardLayer.sortChildren();
+      const sorted = this.sortedCardSlots;
+      sorted.length = 0;
+      for (const root of this.cardLayer.children) {
+        const slot = this.cardSlotByRoot.get(root);
+        if (slot && root.visible) sorted.push(slot);
+      }
+      for (const slot of sorted) {
+        for (const previous of pending) {
+          if (!cardVisualsOverlap(previous, slot)) continue;
+          this.renderCardOverlayBatch(
+            this.acquireDepthOverlayBatch(usedBatches++, slot.root),
+            pending,
+            viewport,
+            glowWave,
+            streamPhase,
+          );
+          pending.length = 0;
+          break;
+        }
+        if (slot.graphicEffects) pending.push(slot);
+      }
+    }
+    this.renderCardOverlayBatch(
+      this.cardOverlayBatch,
+      pending,
+      viewport,
+      glowWave,
+      streamPhase,
+    );
+    pending.length = 0;
+    for (let i = usedBatches; i < this.depthOverlayBatches.length; i++) {
+      this.depthOverlayBatches[i].graphics.visible = false;
+    }
+  }
+
+  private acquireDepthOverlayBatch(
+    index: number,
+    upperCard: Container,
+  ): CardOverlayBatch {
+    let batch = this.depthOverlayBatches[index];
+    if (!batch) {
+      batch = { graphics: new Graphics(), cache: new StaticLayerCache() };
+      this.depthOverlayBatches.push(batch);
+      this.cardLayer.addChild(batch.graphics);
+    }
+    const { graphics } = batch;
+    graphics.zIndex = upperCard.zIndex;
+    const from = this.cardLayer.getChildIndex(graphics);
+    const to = this.cardLayer.getChildIndex(upperCard);
+    const insert = from < to ? to - 1 : to;
+    if (from !== insert) this.cardLayer.setChildIndex(graphics, insert);
+    return batch;
+  }
+
+  private renderCardOverlayBatch(
+    batch: CardOverlayBatch,
+    slots: readonly CardVisualSlot[],
+    viewport: ViewportProjectionParams,
+    glowWave: number,
+    streamPhase: number,
+  ): void {
+    const g = batch.graphics;
+    g.visible = slots.length > 0;
+    if (!g.visible) return;
+    const signature = this.overlaySignature;
+    signature.length = 0;
+    for (const slot of slots) {
+      const { graphicEffects: mask, root } = slot;
+      const { tl, tr, br, bl, center } = slot.quad!;
+      signature.push(
+        mask,
+        root.alpha,
+        center.u,
+        center.v,
+        center.k,
+        tl.x,
+        tl.y,
+        tr.x,
+        tr.y,
+        br.x,
+        br.y,
+        bl.x,
+        bl.y,
+      );
+      if (mask & CARD_BREATHING) signature.push(glowWave);
+      if (mask & CARD_TARGETED) signature.push(streamPhase);
+      if (mask & CARD_FOCUS_FLASH) signature.push(slot.focusFlash);
+      if (mask & CARD_FOCUS_OUTLINE)
+        signature.push(slot.focusScale, slot.focusOpacity);
+    }
+    if (!batch.cache.changed(viewport, 0, signature)) return;
+    g.clear();
+    const scale = Math.max(0.01, viewport.scale);
+    for (const slot of slots)
+      this.drawCardOverlay(g, slot, scale, glowWave, streamPhase);
+  }
+
+  private drawCardOverlay(
+    g: Graphics,
+    slot: CardVisualSlot,
+    viewportScale: number,
+    glowWave: number,
+    streamPhase: number,
+  ): void {
+    const { graphicEffects: mask } = slot;
+    const quad = slot.quad!;
+    const scale = viewportScale * quad.center.k;
+    const opacity = slot.root.alpha;
+    if (mask & CARD_BREATHING) {
+      const color = mask & CARD_SELECTED ? 0x0099ff : PLAYABLE_COLOR;
+      drawQuad(g, quad, 1.055).stroke({
+        width: Math.max(4.5, 6.8 * scale),
+        color,
+        alpha: opacity * 0.2 * glowWave,
+        join: "round",
+      });
+      drawQuad(g, quad, 1.026).stroke({
+        width: Math.max(2.8, 4.2 * scale),
+        color,
+        alpha: opacity * 0.42 * glowWave,
+        join: "round",
+      });
+      drawQuad(g, quad).stroke({
+        width: Math.max(1.6, 2.1 * scale),
+        color,
+        alpha: opacity * 0.96,
+        join: "round",
+      });
+    } else if (mask & CARD_HAND_HOVER) {
+      drawQuad(g, quad, 1.022).stroke({
+        width: Math.max(2.5, 3.6 * scale),
+        color: 0x73e1ff,
+        alpha: opacity * 0.28,
+        join: "round",
+      });
+      drawQuad(g, quad).stroke({
+        width: Math.max(1.6, 2.2 * scale),
+        color: 0x9be8ff,
+        alpha: opacity * 0.88,
+      });
+    }
+    if (mask & CARD_RELATED) {
+      drawQuad(g, quad).stroke({
+        width: Math.max(2, 2.5 * scale),
+        color: 0xc6a5f5,
+        alpha: opacity * 0.95,
+      });
+    }
+    if (mask & CARD_FOCUS_FLASH) {
+      const flashAlpha = 0.48 * Math.min(1, slot.focusFlash);
+      drawQuad(g, quad)
+        .fill({ color: 0xffffff, alpha: opacity * flashAlpha })
+        .stroke({
+          width: Math.max(1.8, 2.6 * scale),
+          color: 0xffffff,
+          alpha: opacity * Math.min(0.88, flashAlpha * 1.5),
+          join: "round",
+        });
+    }
+    if (mask & CARD_FOCUS_OUTLINE) {
+      const focusOpacity = Math.min(1, slot.focusOpacity) * opacity;
+      drawQuad(g, quad, slot.focusScale + 0.045).stroke({
+        width: Math.max(5.5, 8.5 * scale),
+        color: 0xeef6ff,
+        alpha: focusOpacity * 0.34,
+        join: "round",
+      });
+      drawQuad(g, quad, slot.focusScale).stroke({
+        width: Math.max(2.6, 4.0 * scale),
+        color: 0xffffff,
+        alpha: focusOpacity * 0.85,
+        join: "round",
+      });
+    }
+    if (mask & CARD_TARGETED) {
+      drawQuad(g, quad).stroke({
+        width: Math.max(2.2, 2.8 * scale),
+        color: 0x092430,
+        alpha: opacity * 0.62,
+        join: "round",
+      });
+      drawQuad(g, quad).stroke({
+        width: Math.max(1.5, 2.0 * scale),
+        color: 0x45f3ff,
+        alpha: opacity * 0.24,
+        join: "round",
+      });
+      const { tl, tr, br, bl } = quad;
+      const corners = this.overlayCorners;
+      corners[0] = tl;
+      corners[1] = tr;
+      corners[2] = br;
+      corners[3] = bl;
+      const edges = this.overlayEdgeLengths;
+      edges[0] = Math.hypot(tr.x - tl.x, tr.y - tl.y);
+      edges[1] = Math.hypot(br.x - tr.x, br.y - tr.y);
+      edges[2] = Math.hypot(bl.x - br.x, bl.y - br.y);
+      edges[3] = Math.hypot(tl.x - bl.x, tl.y - bl.y);
+      const perimeter = edges[0] + edges[1] + edges[2] + edges[3];
+      for (let arm = 0; arm < 2; arm++) {
+        const phase = (streamPhase + arm * 0.5) % 1;
+        strokePerimeterSegment(g, corners, edges, perimeter, phase, 0.24, {
+          width: Math.max(4.2, 5.8 * scale),
+          color: 0x45f3ff,
+          alpha: opacity * 0.32,
+        });
+        strokePerimeterSegment(
+          g,
+          corners,
+          edges,
+          perimeter,
+          phase + 0.03,
+          0.18,
+          {
+            width: Math.max(2.3, 3.2 * scale),
+            color: 0x45f3ff,
+            alpha: opacity * 0.96,
+          },
+        );
+        strokePerimeterSegment(
+          g,
+          corners,
+          edges,
+          perimeter,
+          phase + 0.075,
+          0.09,
+          {
+            width: Math.max(1.4, 2.0 * scale),
+            color: 0xdffcff,
+            alpha: opacity * 0.95,
+          },
+        );
+      }
+    }
+  }
+
+  private updateActiveRelations(
+    relations: ReturnType<typeof fieldRelations>,
+    inspected: string | null,
+  ): void {
+    if (
+      this.activeRelationSource === relations &&
+      this.activeInspected === inspected
+    )
+      return;
+    this.activeRelationSource = relations;
+    this.activeInspected = inspected;
+    this.activeRelations.length = 0;
+    this.activeRelationUuids.clear();
+    if (!inspected) return;
+    for (const rel of relations) {
+      if (rel.source.uuid !== inspected && rel.target.uuid !== inspected)
+        continue;
+      this.activeRelations.push(rel);
+      this.activeRelationUuids.add(rel.source.uuid);
+      this.activeRelationUuids.add(rel.target.uuid);
+    }
   }
 
   private renderRelationsAndAttack(
@@ -2162,19 +2418,41 @@ export class PixiDuelStageRenderer {
     inspected: string | null,
     viewport: ViewportProjectionParams,
   ): void {
+    this.updateActiveRelations(relations, inspected);
+    const decl = matStore.attackDeclaration;
+    const attacker = decl ? cardStore.byUuid(decl.attackerUuid) : undefined;
+    const target = decl?.targetUuid
+      ? cardStore.byUuid(decl.targetUuid)
+      : undefined;
+    const canDrawAttack =
+      attacker &&
+      attacker.location.zone === MZONE &&
+      (decl?.directAttack || target?.location.zone === MZONE);
+    const signature = this.relationSignature;
+    signature.length = 0;
+    for (const rel of this.activeRelations) {
+      signature.push(rel.kind === "equip" ? 1 : rel.kind === "chain" ? 2 : 3);
+      // 关系和攻击箭头沿协议场区定位，不随卡片确认、抬升或受击动画移动。
+      appendLocationSignature(signature, rel.source);
+      appendLocationSignature(signature, rel.target);
+    }
+    signature.push(canDrawAttack ? 1 : 0);
+    if (canDrawAttack) {
+      appendLocationSignature(signature, attacker);
+      if (target) appendLocationSignature(signature, target);
+    }
+    if (!this.relationCache.changed(viewport, isMe(0) ? 0 : 1, signature))
+      return;
+
     if (this.attackLabel) this.attackLabel.visible = false;
     const g = this.relationGraphics;
     if (g.context.instructions.length > 0) g.clear();
     const scale = Math.max(0.01, viewport.scale);
 
     // 1. 活跃关联贝塞尔虚线（与 FieldConnections/index.tsx 数学曲线严格同源）
-    if (inspected) {
-      for (const rel of relations) {
-        if (
-          !faceupField(rel.source) ||
-          !faceupField(rel.target) ||
-          (rel.source.uuid !== inspected && rel.target.uuid !== inspected)
-        ) {
+    if (this.activeRelations.length) {
+      for (const rel of this.activeRelations) {
+        if (!faceupField(rel.source) || !faceupField(rel.target)) {
           continue;
         }
         const origin = fieldPoint(rel.source.location);
@@ -2195,8 +2473,8 @@ export class PixiDuelStageRenderer {
         const close =
           Math.abs(dy) > Math.abs(dx) &&
           Math.hypot(to.x - from.x, to.y - from.y) < 36;
-        const samples: { x: number; y: number }[] = [];
-        const steps = 18;
+        const samples = this.relationSamples;
+        const steps = RELATION_STEPS;
         if (close) {
           const side = rel.kind === "equip" ? 1 : -1;
           const sf = this.cardEdge(rel.source, side, 0);
@@ -2216,8 +2494,15 @@ export class PixiDuelStageRenderer {
               3 * mt ** 2 * t * sf.y +
               3 * mt * t ** 2 * st.y +
               t ** 3 * st.y;
-            const proj = projectPlanePoint(px, py, 0, viewport);
-            samples.push({ x: proj.u, y: proj.v });
+            const proj = projectPlanePointInto(
+              this.planePoint,
+              px,
+              py,
+              0,
+              viewport,
+            );
+            samples[s].x = proj.u;
+            samples[s].y = proj.v;
           }
         } else {
           const bend = rel.kind === "equip" ? 14 : -14;
@@ -2228,8 +2513,15 @@ export class PixiDuelStageRenderer {
             const mt = 1 - t;
             const px = mt * mt * from.x + 2 * mt * t * midX + t * t * to.x;
             const py = mt * mt * from.y + 2 * mt * t * midY + t * t * to.y;
-            const proj = projectPlanePoint(px, py, 0, viewport);
-            samples.push({ x: proj.u, y: proj.v });
+            const proj = projectPlanePointInto(
+              this.planePoint,
+              px,
+              py,
+              0,
+              viewport,
+            );
+            samples[s].x = proj.u;
+            samples[s].y = proj.v;
           }
         }
 
@@ -2273,89 +2565,83 @@ export class PixiDuelStageRenderer {
     }
 
     // 2. 攻击宣言光箭（与 AttackDeclaration/index.tsx 严格同源）
-    const decl = matStore.attackDeclaration;
-    if (decl) {
-      const attacker = cardStore.byUuid(decl.attackerUuid);
-      const target = decl.targetUuid
-        ? cardStore.byUuid(decl.targetUuid)
-        : undefined;
-      if (
-        attacker &&
-        attacker.location.zone === MZONE &&
-        (decl.directAttack || (target && target.location.zone === MZONE))
-      ) {
-        const fromPt = fieldPoint(attacker.location);
-        const toPt = target
-          ? fieldPoint(target.location)
-          : directAttackPoint(attacker.location.controller);
-        const dx = toPt.x - fromPt.x;
-        const dy = toPt.y - fromPt.y;
-        const dist = Math.hypot(dx, dy);
-        if (dist === 0) return;
-        const offset = Math.min(48, dist / 4);
-        const ux = dx / dist;
-        const uy = dy / dist;
-        const endX = toPt.x - ux * offset;
-        const endY = toPt.y - uy * offset;
-        const p0 = projectPlanePoint(
-          fromPt.x + ux * offset,
-          fromPt.y + uy * offset,
+    if (canDrawAttack) {
+      const fromPt = fieldPoint(attacker.location);
+      const toPt = target
+        ? fieldPoint(target.location)
+        : directAttackPoint(attacker.location.controller);
+      const dx = toPt.x - fromPt.x;
+      const dy = toPt.y - fromPt.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist === 0) return;
+      const offset = Math.min(48, dist / 4);
+      const ux = dx / dist;
+      const uy = dy / dist;
+      const endX = toPt.x - ux * offset;
+      const endY = toPt.y - uy * offset;
+      const p0 = projectPlanePointInto(
+        this.planePoint,
+        fromPt.x + ux * offset,
+        fromPt.y + uy * offset,
+        8,
+        viewport,
+      );
+      const p1 = projectPlanePointInto(
+        this.secondPlanePoint,
+        endX,
+        endY,
+        8,
+        viewport,
+      );
+      const arrowScale = scale * p1.k;
+      g.moveTo(p0.u, p0.v)
+        .lineTo(p1.u, p1.v)
+        .stroke({ width: 9 * arrowScale, color: 0x522c18, cap: "round" });
+      g.moveTo(p0.u, p0.v)
+        .lineTo(p1.u, p1.v)
+        .stroke({ width: 4 * arrowScale, color: 0xffba69, cap: "round" });
+
+      // 原箭头以 (16, 10) 为锚点，将二十单位的视框缩放到二十四像素。
+      for (let i = 0; i < ATTACK_HEAD.length; i++) {
+        const [x, y] = ATTACK_HEAD[i];
+        const along = (x - 16) * 1.2;
+        const across = (y - 10) * 1.2;
+        const point = projectPlanePointInto(
+          this.planePoint,
+          endX + along * ux - across * uy,
+          endY + along * uy + across * ux,
           8,
           viewport,
         );
-        const p1 = projectPlanePoint(endX, endY, 8, viewport);
-        const arrowScale = scale * p1.k;
-        g.moveTo(p0.u, p0.v)
-          .lineTo(p1.u, p1.v)
-          .stroke({ width: 9 * arrowScale, color: 0x522c18, cap: "round" });
-        g.moveTo(p0.u, p0.v)
-          .lineTo(p1.u, p1.v)
-          .stroke({ width: 4 * arrowScale, color: 0xffba69, cap: "round" });
-
-        // 原箭头以 (16, 10) 为锚点，将二十单位的视框缩放到二十四像素。
-        const head: number[] = [];
-        for (const [x, y] of [
-          [2, 2],
-          [17, 10],
-          [2, 18],
-          [7, 10],
-        ]) {
-          const along = (x - 16) * 1.2;
-          const across = (y - 10) * 1.2;
-          const point = projectPlanePoint(
-            endX + along * ux - across * uy,
-            endY + along * uy + across * ux,
-            8,
-            viewport,
-          );
-          head.push(point.u, point.v);
+        if (i === 0) g.moveTo(point.u, point.v);
+        else g.lineTo(point.u, point.v);
+      }
+      g.closePath().fill({ color: 0xffba69 });
+      if (!target) {
+        const label = projectPlanePointInto(
+          this.planePoint,
+          toPt.x,
+          toPt.y + (toPt.y < 0 ? -14 : 24),
+          8,
+          viewport,
+        );
+        if (!this.attackLabel) {
+          this.attackLabel = new Text({
+            text: "直接攻击",
+            style: {
+              fontFamily: "Electrolize, sans-serif",
+              fontWeight: "bold",
+              fontSize: 17,
+              fill: 0xffe0b6,
+              stroke: { color: 0x24140d, width: 4 },
+            },
+          });
+          this.attackLabel.anchor.set(0.5, 0.8);
+          this.combatTextLayer.addChild(this.attackLabel);
         }
-        g.poly(head).fill({ color: 0xffba69 });
-        if (!target) {
-          const label = projectPlanePoint(
-            toPt.x,
-            toPt.y + (toPt.y < 0 ? -14 : 24),
-            8,
-            viewport,
-          );
-          if (!this.attackLabel) {
-            this.attackLabel = new Text({
-              text: "直接攻击",
-              style: {
-                fontFamily: "Electrolize, sans-serif",
-                fontWeight: "bold",
-                fontSize: 17,
-                fill: 0xffe0b6,
-                stroke: { color: 0x24140d, width: 4 },
-              },
-            });
-            this.attackLabel.anchor.set(0.5, 0.8);
-            this.combatTextLayer.addChild(this.attackLabel);
-          }
-          this.attackLabel.visible = true;
-          this.attackLabel.scale.set(scale * label.k);
-          this.attackLabel.position.set(label.u, label.v);
-        }
+        this.attackLabel.visible = true;
+        this.attackLabel.scale.set(scale * label.k);
+        this.attackLabel.position.set(label.u, label.v);
       }
     }
   }
@@ -2366,7 +2652,7 @@ export class PixiDuelStageRenderer {
   ): void {
     const g = this.vfxGraphics;
     if (g.context.instructions.length > 0) g.clear();
-    const list = this.animator.getDestructions();
+    const list = this.animator.getDestructions(this.destructionStates);
     let usedShardMeshes = 0;
 
     for (let i = 0; i < list.length; i++) {
@@ -2376,7 +2662,8 @@ export class PixiDuelStageRenderer {
       const scale = Math.max(0.01, viewport.scale);
 
       if (item.stage === "break") {
-        const center = projectPlanePoint(
+        const center = projectPlanePointInto(
+          this.planePoint,
           item.source.x,
           item.source.y,
           8,
@@ -2399,7 +2686,8 @@ export class PixiDuelStageRenderer {
         const baseRot = (item.source.rz * Math.PI) / 180;
         const cosB = Math.cos(baseRot);
         const sinB = Math.sin(baseRot);
-        for (const poly of SHARD_POLYGONS) {
+        for (let s = 0; s < SHARD_POLYGONS.length; s++) {
+          const poly = SHARD_POLYGONS[s];
           // 裁切前的整张卡图绕中心缩放旋转，碎片位移方向也随守备角度旋转。
           const rot = baseRot + (poly.dir * spread * 24 * Math.PI) / 180;
           const cos = Math.cos(rot) * shrink;
@@ -2415,7 +2703,10 @@ export class PixiDuelStageRenderer {
             verts[cursor++] = x + dx * cos - dy * sin;
             verts[cursor++] = y + dx * sin + dy * cos;
           }
-          g.poly(Array.from(verts.subarray(start, cursor))).fill({
+          // Graphics 保留多边形坐标，每片独占数组，下一帧在 clear 之后复用。
+          const outline = slot.outlines[s];
+          for (let v = start; v < cursor; v++) outline[v - start] = verts[v];
+          g.poly(outline).fill({
             color: 0xffffff,
             alpha: 0.12 * slot.mesh.alpha,
           });
@@ -2471,7 +2762,13 @@ export class PixiDuelStageRenderer {
             item.source.y +
             (item.target.y - item.source.y) * sp -
             Math.sin(sp * Math.PI) * 65;
-          const proj = projectPlanePoint(px, py, 8, viewport);
+          const proj = projectPlanePointInto(
+            this.planePoint,
+            px,
+            py,
+            8,
+            viewport,
+          );
           const radius = Math.max(2, (10 - k * 0.8) * scale);
           const alpha =
             (1 - k / 10) * Math.min(1, p * 12) * Math.min(1, (1 - p) * 12);
@@ -2491,7 +2788,8 @@ export class PixiDuelStageRenderer {
           }
         }
       } else if (item.stage === "land" && item.target) {
-        const proj = projectPlanePoint(
+        const proj = projectPlanePointInto(
+          this.planePoint,
           item.target.x,
           item.target.y,
           8,
