@@ -13,6 +13,7 @@ import {
   callCardMove,
   hasReplayLayoutOwner,
   mountedCards,
+  snapReplayLayout,
   waitForDuelStageMounted,
 } from "@/infra/duelPresentationBus";
 import { replayDuration } from "@/infra/replayPresentation";
@@ -248,12 +249,13 @@ export class LocalReplayStream {
         );
         cache.set(checkpoint);
       },
-      flipView: () => {
+      flipView: (swapped, revision) => {
         if (
           !hasReplayLayoutOwner() ||
           mountedCards.size === 0 ||
           !replayStore.game ||
-          replayStore.swapped === appliedSwapped ||
+          swapped === appliedSwapped ||
+          matStore.hint.detailCardCode !== undefined ||
           placeStore.cancelPlacement ||
           historySource !== historyStore.historys ||
           mirroredHistory.length !== historySource.length
@@ -264,7 +266,8 @@ export class LocalReplayStream {
         resetDuelDialogs("replay-view");
         historySource = historyStore.historys;
         mirroredHistory = previousHistory;
-        appliedSwapped = replayStore.swapped;
+        appliedSwapped = swapped;
+        snapReplayLayout(revision);
         return true;
       },
       prepareSeek: (target) => {

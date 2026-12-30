@@ -263,7 +263,7 @@
     background: var(--field-glass, rgba(10, 23, 44, 0.88));
     border-right: 1px solid var(--rim, #a5dcff45);
     border-bottom: 1px solid var(--rim, #a5dcff45);
-    transform: translate(-50%, 50%) rotate(45deg);
+    transform: translateX(var(--fast-menu-arrow-x)) translate(-50%, 50%) rotate(45deg);
     pointer-events: none;
     z-index: 1;
   }
@@ -276,7 +276,7 @@
       border-bottom: 0;
       border-left: 1px solid var(--rim, #a5dcff45);
       border-top: 1px solid var(--rim, #a5dcff45);
-      transform: translate(-50%, -50%) rotate(45deg);
+      transform: translateX(var(--fast-menu-arrow-x)) translate(-50%, -50%) rotate(45deg);
     }
   }
 }

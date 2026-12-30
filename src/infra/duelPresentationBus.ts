@@ -68,6 +68,7 @@ export interface DuelPresentationHandlers {
   ) => Promise<unknown>;
   callCardAttack: (uuid: string, options: CardAttackOptions) => Promise<void>;
   callCardHit: (uuid: string, options: CardHitOptions) => Promise<void>;
+  settleCardFocus: (uuids?: Iterable<string>) => void;
   advanceSpectatorResult: () => void;
   displayEndModal: (isWin: boolean | null, reason?: string) => Promise<void>;
 }
@@ -138,16 +139,19 @@ const defaultHandlers: DuelPresentationHandlers = {
   callSetCardShuffle: () => Promise.resolve(),
   callCardAttack: () => Promise.resolve(),
   callCardHit: () => Promise.resolve(),
+  settleCardFocus: () => undefined,
   advanceSpectatorResult: defaultAdvanceSpectatorResult,
   displayEndModal: defaultDisplayEndModal,
 };
 
 const handlers: DuelPresentationHandlers = { ...defaultHandlers };
-let replayLayoutOwner: symbol | undefined;
+let replayLayoutOwner: { snap?: (revision: number) => void } | undefined;
 
 /** 支持批量落位的舞台在渲染确认时自行同步锚点。 */
-export function registerReplayLayoutOwner(): () => void {
-  const owner = Symbol();
+export function registerReplayLayoutOwner(
+  snap?: (revision: number) => void,
+): () => void {
+  const owner = { snap };
   replayLayoutOwner = owner;
   return () => {
     if (replayLayoutOwner === owner) replayLayoutOwner = undefined;
@@ -156,6 +160,10 @@ export function registerReplayLayoutOwner(): () => void {
 
 export function hasReplayLayoutOwner(): boolean {
   return replayLayoutOwner !== undefined;
+}
+
+export function snapReplayLayout(revision: number): void {
+  replayLayoutOwner?.snap?.(revision);
 }
 
 const defaultAgentBridge: DuelAgentBridgeHandlers = {
@@ -188,6 +196,10 @@ export const callCardFocus: DuelPresentationHandlers["callCardFocus"] = (
   uuid,
   options,
 ) => handlers.callCardFocus(uuid, options);
+
+export const settleCardFocus: DuelPresentationHandlers["settleCardFocus"] = (
+  uuids,
+) => handlers.settleCardFocus(uuids);
 
 export const callCardConfirm: DuelPresentationHandlers["callCardConfirm"] = (
   uuid,

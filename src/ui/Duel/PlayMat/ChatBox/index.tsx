@@ -5,16 +5,20 @@ import type {
 } from "overlayscrollbars-react";
 import React, {
   memo,
+  type RefObject,
   useCallback,
-  useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
 } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { proxy, useSnapshot } from "valtio";
 
-import { Button, Drawer } from "@/ui/controls";
+import { Button } from "@/ui/controls";
+import { getPortalRoot } from "@/ui/controls/portalRoot";
+import { useOverlayFocus } from "@/ui/controls/useOverlayFocus";
 import { IconFont, ScrollableArea } from "@/ui/Shared";
 import { sendChatLine } from "@/ui/Shared/chatHook";
 
@@ -22,7 +26,6 @@ import { cancelOnRightClick } from "../../cancelOnRightClick";
 import { duelChatDraft, duelChatLog } from "../../duelChat";
 import { useDuelOverlayFlag } from "../../duelOverlayFlags";
 import { focusReader, isTouchDuel } from "../../useDecisionPriority";
-import { useDuelDrawerPresence } from "../../useDuelDrawerPresence";
 import styles from "./index.module.scss";
 
 const store = proxy({ open: false });
@@ -36,59 +39,118 @@ export const ChatBox: React.FC = () => {
   const { open } = useSnapshot(store);
   useDuelOverlayFlag("data-duel-chat-open", open);
   const scroll = useRef({ count: -1, top: 0 });
-  const { present, afterOpenChange } = useDuelDrawerPresence(open);
-  const { t: i18n } = useTranslation("Chat");
-  const onClose = () => (store.open = false);
-
-  if (!present) return null;
-  return (
-    <Drawer
-      open={open}
-      autoFocus={false}
-      afterOpenChange={afterOpenChange}
-      placement="bottom"
-      title={i18n("ChatRoom", { ns: "Menu" })}
-      rootClassName="duel-translucent-drawer duel-chat"
-      mask={false}
-      className={styles.chatbox}
-      onClose={onClose}
-      drawerRender={(node) => (
-        <div
-          style={{ display: "contents" }}
-          onContextMenu={cancelOnRightClick(onClose)}
-        >
-          {node}
-        </div>
-      )}
-      maskClosable
-      closeIcon={<DownOutlined />}
-    >
-      <div className={styles.container}>
-        <ChatMessages scroll={scroll} />
-        <ChatComposer open={open} />
-      </div>
-    </Drawer>
-  );
+  return open ? <OpenChatDrawer scroll={scroll} /> : null;
 };
 
-const ChatComposer = memo(function ChatComposer({ open }: { open: boolean }) {
+const closeChat = () => {
+  store.open = false;
+};
+const closeChatOnRightClick = cancelOnRightClick(closeChat);
+const chatDrawerSize = { height: 378 };
+
+function OpenChatDrawer({
+  scroll,
+}: {
+  scroll: React.MutableRefObject<{ count: number; top: number }>;
+}) {
+  const { t } = useTranslation("Chat");
+  const title = useId();
+  const panel = useRef<HTMLDivElement>(null);
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  useOverlayFocus(panel, textarea);
+  return createPortal(
+    <div
+      className="neos-drawer neos-drawer-bottom neos-drawer-open duel-translucent-drawer duel-chat"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        event.preventDefault();
+        event.stopPropagation();
+        closeChat();
+      }}
+    >
+      <div className="neos-drawer-content-wrapper" style={chatDrawerSize}>
+        <div
+          ref={panel}
+          className={"neos-drawer-content " + styles.chatbox}
+          role="dialog"
+          aria-modal="false"
+          aria-labelledby={title}
+          tabIndex={-1}
+          onContextMenu={closeChatOnRightClick}
+        >
+          <header className="neos-drawer-header">
+            <div className="neos-drawer-header-title">
+              <button
+                type="button"
+                className="neos-drawer-close"
+                aria-label={t("Controls:Close")}
+                onClick={closeChat}
+              >
+                <DownOutlined aria-hidden />
+              </button>
+              <div className="neos-drawer-title" id={title}>
+                {t("ChatRoom", { ns: "Menu" })}
+              </div>
+            </div>
+          </header>
+          <div className="neos-drawer-body">
+            <div className={styles.container}>
+              <ChatMessages scroll={scroll} />
+              <ChatComposer textarea={textarea} />
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>,
+    getPortalRoot(),
+  );
+}
+
+const ChatComposer = memo(function ChatComposer({
+  textarea,
+}: {
+  textarea: RefObject<HTMLTextAreaElement>;
+}) {
   const { text } = useSnapshot(duelChatDraft);
   const { t } = useTranslation("Chat");
-  const textarea = useRef<HTMLTextAreaElement>(null);
+  const lineWidth = useRef(0);
+  const expanded = useRef(false);
+  const resize = useCallback(() => {
+    const input = textarea.current;
+    if (!input) return;
+    const value = input.value;
+    // Short lines cannot wrap, so ordinary typing never reads layout or writes height.
+    const glyphBudget = /[^\x20-\x7e]|[MW@%]/.test(value) ? 16 : 10;
+    const mayWrap =
+      value.includes("\n") ||
+      (value.length > 0 && value.length * glyphBudget > lineWidth.current);
+    if (!mayWrap) {
+      if (expanded.current) input.style.height = "";
+      expanded.current = false;
+      return;
+    }
+    if (expanded.current) input.style.height = "";
+    const contentHeight = input.scrollHeight;
+    expanded.current = contentHeight > input.clientHeight;
+    if (expanded.current) input.style.height = contentHeight + "px";
+  }, [textarea]);
   useLayoutEffect(() => {
     const input = textarea.current;
-    if (!input || CSS.supports("field-sizing", "content")) return;
-    // Older browsers measure only this field, after a change to its value.
-    input.style.height = "auto";
-    if (text) input.style.height = input.scrollHeight + "px";
-  }, [text]);
-  useEffect(() => {
-    if (!open) return;
-    const frame = requestAnimationFrame(
-      () => textarea.current?.focus({ preventScroll: true }),
-    );
-    return () => cancelAnimationFrame(frame);
-  }, [open]);
+    if (!input) return;
+    const observer = new ResizeObserver(([entry]) => {
+      const width =
+        entry.contentBoxSize?.[0]?.inlineSize ?? entry.contentRect.width;
+      if (width === lineWidth.current) return;
+      lineWidth.current = width;
+      resize();
+    });
+    observer.observe(input);
+    return () => observer.disconnect();
+  }, [resize, textarea]);
+  useLayoutEffect(() => {
+    void text;
+    resize();
+  }, [resize, text]);
   const send = () => {
     if (duelChatDraft.text && sendChatLine(duelChatDraft.text, true))
       duelChatDraft.text = "";

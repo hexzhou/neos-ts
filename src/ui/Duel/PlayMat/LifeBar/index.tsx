@@ -10,7 +10,11 @@ import { snapshot, useSnapshot } from "valtio";
 
 import { descriptionHintText } from "@/api/duelHints";
 import { duelAnimation, presentationDuration } from "@/infra/duelAnimation";
-import { isRebuilding } from "@/infra/replayPresentation";
+import { registerPresentationSettlement } from "@/infra/presentationSettlement";
+import {
+  isRebuilding,
+  isSettlingReplayPresentation,
+} from "@/infra/replayPresentation";
 import { agentStatus } from "@/service/duel/agent/bridge";
 import { isMe, matStore, replayStore, roomStore } from "@/stores";
 import { connectionStore } from "@/stores/connectionStore";
@@ -288,7 +292,13 @@ const useAnimatedLifeNumber = (
       setSettledLife(to);
       return;
     }
-    if (caughtUp || document.hidden || !enabled || isRebuilding()) {
+    if (
+      caughtUp ||
+      document.hidden ||
+      !enabled ||
+      isRebuilding() ||
+      isSettlingReplayPresentation()
+    ) {
       syncNode(to);
       setSettledLife(to);
       return;
@@ -299,6 +309,7 @@ const useAnimatedLifeNumber = (
     const finish = () => {
       if (finished) return;
       finished = true;
+      unregisterSettlement();
       cancelAnimationFrame(frame);
       syncNode(to);
       setSettledLife(to);
@@ -320,16 +331,17 @@ const useAnimatedLifeNumber = (
       if (progress < 1) {
         frame = requestAnimationFrame(animate);
       } else {
-        finished = true;
-        setSettledLife(to);
+        finish();
       }
     };
 
     frame = requestAnimationFrame(animate);
+    const unregisterSettlement = registerPresentationSettlement(finish);
     document.addEventListener("visibilitychange", finishWhenHidden);
 
     return () => {
       cancelAnimationFrame(frame);
+      unregisterSettlement();
       document.removeEventListener("visibilitychange", finishWhenHidden);
     };
   }, [life, enabled, speed, layoutRevision, nodeRef]);

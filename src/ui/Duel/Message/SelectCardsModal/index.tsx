@@ -193,6 +193,7 @@ export const SelectCardsModal: React.FC<SelectCardsModalProps> = ({
           ? picker.dialog
           : classnames(styles.choice, dialogStyles.listDialog)
       }
+      animateEntry={false}
       transitionName=""
       maskTransitionName=""
       title={

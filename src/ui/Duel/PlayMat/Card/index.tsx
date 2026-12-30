@@ -807,6 +807,7 @@ export function registerDomDuelPresentation(): void {
     callSetCardShuffle: callSetCardShuffleImpl,
     callCardAttack: callCardAttackImpl,
     callCardHit: callCardHitImpl,
+    settleCardFocus: () => undefined,
   });
 }
 

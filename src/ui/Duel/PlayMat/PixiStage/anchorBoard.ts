@@ -13,6 +13,11 @@ import {
   replayStore,
 } from "@/stores";
 
+import {
+  type ChainTopology,
+  changesChainTopology,
+  readChainTopology,
+} from "../chainTopology";
 import { createReplayFrameSource } from "./replayFrameSource";
 
 const { MZONE, SZONE } = ygopro.CardZone;
@@ -32,7 +37,7 @@ export interface AnchorBoard {
   cards: Snapshot<typeof cardStore>["inner"];
   cardProxies: ReadonlyMap<string, CardType>;
   view: BoardView;
-  chainCards: BoardMat["chainCards"];
+  chainCards: readonly ChainTopology[];
   deckReserved: boolean;
   attackDeclaration: BoardMat["attackDeclaration"];
   zones: AnchorZones;
@@ -48,6 +53,8 @@ export function createAnchorBoard() {
   let indexedArray: CardType[] | undefined;
   let indexDirty = true;
   let cardProxies: ReadonlyMap<string, CardType>;
+  let lastChains: BoardMat["chainCards"] | undefined;
+  let chainCards: readonly ChainTopology[] = [];
 
   function readBoard(): AnchorBoard {
     const cards = snapshot(cardStore).inner;
@@ -61,7 +68,11 @@ export function createAnchorBoard() {
     }
     const { selfType, observerSide, deckReserved, attackDeclaration } =
       matStore;
-    const chainCards = snapshot(matStore.chainCards);
+    const chains = snapshot(matStore.chainCards);
+    if (chains !== lastChains) {
+      lastChains = chains;
+      chainCards = readChainTopology(chainCards, chains);
+    }
     const replayRevision = replayStore.isReplay ? replayStore.revision : 0;
     const view =
       last?.view.selfType === selfType &&
@@ -134,16 +145,18 @@ export function createAnchorBoard() {
       });
       const offMat = subscribe(matStore, (ops) => {
         if (
-          ops.some(
-            ([, [field, key]]) =>
-              field === "chainCards" ||
+          ops.some(([, path]) => {
+            const [field, key] = path;
+            return (
+              (field === "chainCards" && changesChainTopology(path)) ||
               field === "deckReserved" ||
               field === "selfType" ||
               field === "observerSide" ||
               field === "attackDeclaration" ||
               (field === "hint" &&
-                (key === undefined || key === "zones" || key === "zoneHintAt")),
-          )
+                (key === undefined || key === "zones" || key === "zoneHintAt"))
+            );
+          })
         )
           notify();
       });

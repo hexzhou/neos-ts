@@ -1,7 +1,12 @@
 import { proxy, ref } from "valtio";
 import { subscribeKey } from "valtio/utils";
 
-import { type CardMeta, fetchCard, ygopro } from "@/api";
+import {
+  type CardMeta,
+  fetchCardReadonly,
+  type ReadonlyCardMeta,
+  ygopro,
+} from "@/api";
 import { isExtraDeckCard } from "@/common";
 import { CardType } from "@/stores";
 
@@ -12,12 +17,26 @@ import { CardType } from "@/stores";
  * - `meta.data` 与 `originalData` 保持完整 Valtio 响应式，确保改名（alias）、攻守、星级、
  *   灵摆刻度与原本数值的实时变更 100% 通知 UI。
  */
-export function wrapCardMeta(meta: CardMeta): CardMeta {
+export function wrapCardMeta(meta: ReadonlyCardMeta): CardMeta {
   return {
     id: meta.id,
     data: { ...meta.data },
     text: ref(meta.text),
   };
+}
+
+/** Publish the code once, retaining mutable stats for cards without a code listener. */
+export function setKnownCardIdentity(
+  card: CardType,
+  code: number,
+  meta?: ReadonlyCardMeta,
+): void {
+  const oldMeta = card.meta;
+  if (card.code !== code) card.code = code;
+  if (card.meta !== oldMeta && card.meta.id === code) return;
+  const next = meta ?? fetchCardReadonly(code);
+  card.meta = wrapCardMeta(next);
+  card.originalData = { ...next.data };
 }
 
 /** 创建可观察的卡片状态，卡号变化时同步重建资料和原始数值。 */
@@ -41,7 +60,7 @@ export const genCard = (card: CardType) => {
     t,
     "code",
     (code) => {
-      const next = fetchCard(code);
+      const next = fetchCardReadonly(code);
       t.meta = wrapCardMeta(next);
       t.originalData = { ...next.data };
     },

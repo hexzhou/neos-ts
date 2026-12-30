@@ -22,6 +22,7 @@ export function FastMenuOverlay({
   className,
   arrow,
   gap,
+  keepOpenOnPointerDown,
 }: {
   anchor: HTMLElement;
   keyboard: boolean;
@@ -30,6 +31,7 @@ export function FastMenuOverlay({
   className?: string;
   arrow?: boolean;
   gap?: number;
+  keepOpenOnPointerDown?: (target: Element) => boolean;
 }) {
   const popup = useRef<HTMLDivElement>(null);
   const rows = useRef<(HTMLLIElement | null)[]>([]);
@@ -55,6 +57,7 @@ export function FastMenuOverlay({
 
   useLayoutEffect(() => {
     const node = popup.current!;
+    highlight(-1);
     const visual = window.visualViewport;
     const align = () => {
       if (!anchor.isConnected) return closeRef.current();
@@ -86,8 +89,12 @@ export function FastMenuOverlay({
         bounds,
         gap,
       );
-      node.style.left = left - (body?.left ?? 0) + "px";
-      node.style.top = top - (body?.top ?? 0) + "px";
+      node.style.transform =
+        "translate3d(" +
+        (left - (body?.left ?? 0)) +
+        "px, " +
+        (top - (body?.top ?? 0)) +
+        "px, 0)";
       node.style.setProperty("--fast-menu-arrow-x", arrowX + "px");
       node.classList.toggle("neos-dropdown-placement-top", above);
       node.classList.toggle("neos-dropdown-placement-bottom", !above);
@@ -106,7 +113,11 @@ export function FastMenuOverlay({
       if (
         event.target instanceof Node &&
         !node.contains(event.target) &&
-        !anchor.contains(event.target)
+        !anchor.contains(event.target) &&
+        !(
+          event.target instanceof Element &&
+          keepOpenOnPointerDown?.(event.target)
+        )
       )
         dismiss(false);
     };
@@ -167,7 +178,7 @@ export function FastMenuOverlay({
       window.removeEventListener("resize", align);
       visual?.removeEventListener("resize", align);
     };
-  }, [anchor, gap, items, keyboard]);
+  }, [anchor, gap, items, keyboard, keepOpenOnPointerDown]);
 
   return createPortal(
     <div

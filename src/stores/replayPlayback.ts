@@ -1,3 +1,5 @@
+import { settleInFlightPresentation } from "../infra/presentationSettlement.ts";
+
 export const ReplayAdvanceFlag = {
   START: 1 << 0,
   DRAW: 1 << 1,
@@ -134,7 +136,7 @@ export interface ReplaySeekPlan {
 
 export interface ReplayCheckpointHooks {
   /** 仅在当前消息已结束时尝试翻转已发布的牌面。 */
-  flipView?: () => boolean;
+  flipView?: (swapped: boolean, revision: number) => boolean;
   /** 每执行完第 index 帧协议消息后回调，用于按周期与回合节点录制快照 */
   afterDispatch?: (index: number, gameMsg: string | undefined) => void;
   /** 在 seek 开始重建前规划最优最近快照路径 */
@@ -154,7 +156,6 @@ interface SeekRequest {
   inspection?: ReplayInspection;
   index: number;
   beforeRestore?: Promise<void>;
-  flipView?: boolean;
   resolve: (completed: boolean) => void;
 }
 
@@ -170,7 +171,7 @@ interface PlaybackSession {
 /** 管理推进、定位重建与渲染确认，输入负责分发消息，界面负责确认渲染。 */
 export class ReplayPlayback {
   private state: ReplayPlaybackState;
-  private presentation: { seeking: boolean; speed: number };
+  private presentation: { seeking: boolean; speed: number; settling?: boolean };
   private delay: (duration: number) => Promise<void>;
   private session?: PlaybackSession;
   private activeAdvanceMask?: number;
@@ -180,12 +181,14 @@ export class ReplayPlayback {
     resolve: (completed: boolean) => void;
   };
   private seekRequest?: SeekRequest;
+  // A view flip changes what is displayed without invalidating a waiting packet.
+  private dispatchRevision = 0;
   private cancelPresentation: () => void;
   private timelineMessages: (string | undefined)[] = [];
 
   constructor(
     state: ReplayPlaybackState,
-    presentation: { seeking: boolean; speed: number },
+    presentation: { seeking: boolean; speed: number; settling?: boolean },
     delay: (duration: number) => Promise<void>,
     cancelPresentation: () => void = () => {},
   ) {
@@ -255,14 +258,6 @@ export class ReplayPlayback {
 
   /** 从开局重建并执行目标消息，渲染完成返回 true，取消或无法定位返回 false。 */
   seek(index: number, inspection?: ReplayInspection): Promise<boolean> {
-    return this.requestSeek(index, inspection);
-  }
-
-  private requestSeek(
-    index: number,
-    inspection?: ReplayInspection,
-    flipView = false,
-  ): Promise<boolean> {
     if (!this.canSeek() || !Number.isFinite(index))
       return Promise.resolve(false);
     const target = Math.max(
@@ -273,18 +268,18 @@ export class ReplayPlayback {
     this.state.seeking = true;
     this.state.ended = false;
     this.presentation.seeking = true;
-    if (!flipView) this.cancelPresentation();
+    this.cancelPresentation();
     this.state.revision += 1;
+    this.dispatchRevision++;
     this.activeAdvanceMask = undefined;
     const promise = new Promise<boolean>((resolve) => {
       // 定位状态先交给界面提交，快照恢复仍须等待当前消息处理完成。
-      const beforeRestore = inspection || flipView ? undefined : this.delay(0);
+      const beforeRestore = inspection ? undefined : this.delay(0);
       const request = {
         index: target,
         resolve,
         inspection,
         beforeRestore,
-        flipView,
       };
       this.seekRequest = request;
       this.session!.seek = request;
@@ -315,14 +310,21 @@ export class ReplayPlayback {
     if (!this.canSeek()) return Promise.resolve(false);
     const { currentIndex, paused, waiting, ended } = this.state;
     const session = this.session!;
-    const flipView =
-      !!session.checkpoints?.flipView &&
+    const swapped = !this.state.swapped;
+    const revision = this.state.revision + 1;
+    if (
       paused &&
       (waiting || ended) &&
       currentIndex >= 0 &&
-      session.cursor === currentIndex + 1;
-    this.state.swapped = !this.state.swapped;
-    return this.requestSeek(Math.max(0, currentIndex), undefined, flipView);
+      session.cursor === currentIndex + 1 &&
+      session.checkpoints?.flipView?.(swapped, revision)
+    ) {
+      this.state.swapped = swapped;
+      this.state.revision = revision;
+      return Promise.resolve(true);
+    }
+    this.state.swapped = swapped;
+    return this.seek(Math.max(0, currentIndex));
   }
 
   finishRender(revision: number) {
@@ -346,6 +348,7 @@ export class ReplayPlayback {
     }
     // 让旧 handler 失效，并结束定位、渲染和推进等待，避免退出后留下悬挂任务。
     this.state.revision += 1;
+    this.dispatchRevision++;
     this.seekRequest?.resolve(false);
     this.seekRequest = undefined;
     this.renderWait?.resolve(false);
@@ -354,18 +357,23 @@ export class ReplayPlayback {
     this.state.seeking = false;
     this.state.rebuilding = false;
     this.presentation.seeking = false;
+    this.presentation.settling = false;
     this.activeAdvanceMask = undefined;
     this.releaseAll();
     this.setSpeed(1);
   }
 
   pause() {
-    if (this.state.isReplay) this.state.paused = true;
+    if (!this.state.isReplay || this.state.paused || this.state.seeking) return;
+    this.presentation.settling = true;
+    this.state.paused = true;
+    settleInFlightPresentation();
   }
 
   resume() {
     if (!this.state.isReplay || this.state.seeking || this.state.ended) return;
     this.state.paused = false;
+    this.presentation.settling = false;
     this.activeAdvanceMask = undefined;
     this.releaseAll();
   }
@@ -382,6 +390,7 @@ export class ReplayPlayback {
     this.activeAdvanceMask =
       Number.isFinite(advanceMask) && advanceMask > 0 ? advanceMask : undefined;
     const resolve = this.advanceResolvers.shift();
+    if (resolve) this.presentation.settling = false;
     resolve?.();
     this.state.waiting = this.advanceResolvers.length > 0;
   }
@@ -391,13 +400,13 @@ export class ReplayPlayback {
     handler: () => Promise<void>,
     isCancelled = () => false,
   ) {
-    const revision = this.state.revision;
+    const revision = this.dispatchRevision;
     await this.waitForAdvance();
-    if (isCancelled() || revision !== this.state.revision) return false;
+    if (isCancelled() || revision !== this.dispatchRevision) return false;
     // 动画开始前记录进度，上一步才能退到屏幕上当前动作之前。
     this.state.currentIndex += 1;
     await handler();
-    if (isCancelled() || revision !== this.state.revision) return false;
+    if (isCancelled() || revision !== this.dispatchRevision) return false;
     if (
       this.activeAdvanceMask !== undefined &&
       matchesAdvanceMask(this.activeAdvanceMask, gameMsg)
@@ -440,25 +449,13 @@ export class ReplayPlayback {
             await request.beforeRestore;
             if (this.session !== session || session.closed) return;
           }
-          const flipped =
-            request.flipView &&
-            session.cursor === request.index + 1 &&
-            session.checkpoints?.flipView?.();
-          if (request.flipView && !flipped) {
-            this.cancelPresentation();
-            await this.delay(0);
-            if (this.session !== session || session.closed) return;
-          }
           const seekPlan =
-            !flipped && !request.inspection && session.checkpoints?.prepareSeek
+            !request.inspection && session.checkpoints?.prepareSeek
               ? session.checkpoints.prepareSeek(request.index)
               : undefined;
           let startIndex = 0;
           let inPlace = false;
-          if (flipped) {
-            inPlace = true;
-            startIndex = request.index + 1;
-          } else if (seekPlan && seekPlan.checkpointIndex >= 0) {
+          if (seekPlan && seekPlan.checkpointIndex >= 0) {
             // 命中最近 Checkpoint：同局且决斗盘已挂载时保持 rebuilding=false 不卸载 DOM。
             inPlace = seekPlan.inPlace;
             if (!inPlace) this.state.rebuilding = true;

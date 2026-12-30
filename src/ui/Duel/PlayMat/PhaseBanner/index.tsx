@@ -4,7 +4,11 @@ import { proxy, subscribe, useSnapshot } from "valtio";
 
 import { ygopro } from "@/api";
 import { duelAnimation, presentationDuration } from "@/infra/duelAnimation";
-import { isRebuilding } from "@/infra/replayPresentation";
+import { registerPresentationSettlement } from "@/infra/presentationSettlement";
+import {
+  isRebuilding,
+  isSettlingReplayPresentation,
+} from "@/infra/replayPresentation";
 import { createDuelDialog } from "@/stores/duelDialogs";
 import { settingStore } from "@/stores/settingStore";
 
@@ -42,6 +46,7 @@ export function displayPhaseBanner(phase: PhaseType): Promise<void> {
   // 战斗步骤、伤害步骤等细分阶段不重复播放横幅。
   if (
     isRebuilding() ||
+    isSettlingReplayPresentation() ||
     !phases[phase] ||
     !settingStore.animation.enabled ||
     document.hidden
@@ -65,9 +70,11 @@ export const PhaseBanner = () => {
     };
     document.addEventListener("visibilitychange", skip);
     const unsubscribe = subscribe(settingStore.animation, skip, true);
+    const unregisterSettlement = registerPresentationSettlement(dialog.finish);
     return () => {
       document.removeEventListener("visibilitychange", skip);
       unsubscribe();
+      unregisterSettlement();
       dialog.finish();
     };
   }, []);

@@ -53,7 +53,9 @@ export const PixiMatStage: React.FC<PixiMatStageProps> = ({
   // 挂载时立即接管 duelPresentationBus 并通知录像流舞台已就绪，卸载时释放全部动画与定时器。
   useLayoutEffect(() => {
     animator.attach();
-    const unregisterLayoutSync = registerReplayLayoutOwner();
+    const unregisterLayoutSync = registerReplayLayoutOwner((revision) =>
+      animator.snapAllToResting(revision),
+    );
     notifyDuelStageMounted(true);
     return () => {
       unregisterLayoutSync();

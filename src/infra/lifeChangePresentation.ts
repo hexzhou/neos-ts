@@ -1,7 +1,11 @@
 import { proxy, subscribe } from "valtio";
 
 import { duelAnimation, presentationDuration } from "@/infra/duelAnimation";
-import { isRebuilding } from "@/infra/replayPresentation";
+import { registerPresentationSettlement } from "@/infra/presentationSettlement";
+import {
+  isRebuilding,
+  isSettlingReplayPresentation,
+} from "@/infra/replayPresentation";
 import { createDuelDialog } from "@/stores/duelDialogs";
 import { settingStore } from "@/stores/settingStore";
 
@@ -35,6 +39,7 @@ export function displayLifeChange(
   dialog.finish();
   if (
     isRebuilding() ||
+    isSettlingReplayPresentation() ||
     !mounted ||
     !amount ||
     !settingStore.animation.enabled ||
@@ -58,6 +63,7 @@ export function displayLifeChange(
 
 export function mountLifeChange() {
   mounted = true;
+  const unregisterSettlement = registerPresentationSettlement(dialog.finish);
   const finishWhenSkipped = () => {
     if (document.hidden || !settingStore.animation.enabled) dialog.finish();
   };
@@ -69,6 +75,7 @@ export function mountLifeChange() {
   );
   return () => {
     mounted = false;
+    unregisterSettlement();
     document.removeEventListener("visibilitychange", finishWhenSkipped);
     unsubscribe();
     dialog.finish();

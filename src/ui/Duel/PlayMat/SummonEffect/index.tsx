@@ -13,7 +13,10 @@ import {
 } from "@/common";
 import { duelAnimation, presentationDuration } from "@/infra/duelAnimation";
 import { presentationDelay } from "@/infra/presentationDelay";
-import { isRebuilding } from "@/infra/replayPresentation";
+import {
+  isRebuilding,
+  isSettlingReplayPresentation,
+} from "@/infra/replayPresentation";
 import { createDuelDialog } from "@/stores/duelDialogs";
 import { settingStore } from "@/stores/settingStore";
 import i18next from "@/ui/I18N/resources";
@@ -48,6 +51,7 @@ export function displaySummonEffect(
     !mounted ||
     document.hidden ||
     isRebuilding() ||
+    isSettlingReplayPresentation() ||
     !settingStore.animation.enabled
   )
     return Promise.resolve();

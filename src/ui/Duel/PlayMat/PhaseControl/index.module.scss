@@ -187,12 +187,6 @@
     border-color: #ee8293;
     color: #ffccd6;
   }
-  &:hover:not(:disabled) .disc {
-    transform: translateY(-3px);
-  }
-  &:active:not(:disabled) .disc {
-    transform: translateY(2px);
-  }
   &:focus-visible {
     outline: none;
   }
@@ -214,7 +208,6 @@
   justify-content: center;
   gap: 5px;
   background: radial-gradient(circle at 50% 20%, #344758, #162331 70%);
-  transition: transform 150ms;
   svg {
     width: 34%;
     height: 34%;
@@ -250,6 +243,7 @@
 }
 .disc::before {
   background: radial-gradient(circle at 50% 20%, #89b4e224, #668fc619 70%);
+  transition-duration: 80ms;
 }
 .button:hover:not(:disabled) .turn::before,
 .node:hover:not(:disabled) .disc::before {

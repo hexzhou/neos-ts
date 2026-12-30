@@ -30,8 +30,23 @@ export function NativeScrollRail({ axis, viewportRef, contentRef }: Props) {
     let frame: number | undefined;
     let drag: { id: number; coordinate: number; offset: number } | undefined;
 
+    let viewSize = 0;
+    let trackSize = 0;
+    let needsMeasure = true;
     const drawThumb = () => {
       frame = undefined;
+      offset = viewport[scroll];
+      if (needsMeasure) {
+        needsMeasure = false;
+        geometry = nativeScrollGeometry(
+          viewSize,
+          horizontal ? viewport.scrollWidth : viewport.scrollHeight,
+          trackSize,
+        );
+        const visibility = geometry ? "visible" : "hidden";
+        if (rail.style.visibility !== visibility)
+          rail.style.visibility = visibility;
+      }
       if (!geometry) return;
       const start =
         nativeThumbOffset(offset, geometry.range, geometry.thumb) * 100;
@@ -42,24 +57,33 @@ export function NativeScrollRail({ axis, viewportRef, contentRef }: Props) {
     const scheduleThumb = () => {
       if (frame === undefined) frame = requestAnimationFrame(drawThumb);
     };
-    const onScroll = () => {
-      offset = viewport[scroll];
+    // The observer supplies layout dimensions. CSS zoom converts thumb travel
+    // to the same screen-pixel units as pointer events, without reading a rect.
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.target === rail) {
+          const size = entry.borderBoxSize?.[0];
+          const length = horizontal
+            ? size?.inlineSize ?? rail.clientWidth
+            : size?.blockSize ?? rail.clientHeight;
+          const zoom =
+            rail.currentCSSZoom ??
+            (Number(
+              document.documentElement.style.getPropertyValue(
+                "--duel-ui-scale",
+              ),
+            ) ||
+              1);
+          trackSize = length * zoom;
+        } else if (entry.target === viewport) {
+          const size = entry.contentBoxSize?.[0];
+          viewSize = horizontal
+            ? size?.inlineSize ?? viewport.clientWidth
+            : size?.blockSize ?? viewport.clientHeight;
+        }
+      }
+      needsMeasure = true;
       scheduleThumb();
-    };
-    // Read sizes after layout, away from wheel and drag events. Observing the
-    // content row also catches changes to a virtual list's estimated height.
-    const observer = new ResizeObserver(() => {
-      const bounds = rail.getBoundingClientRect();
-      geometry = nativeScrollGeometry(
-        horizontal ? viewport.clientWidth : viewport.clientHeight,
-        horizontal ? viewport.scrollWidth : viewport.scrollHeight,
-        horizontal ? bounds.width : bounds.height,
-      );
-      offset = viewport[scroll];
-      const visibility = geometry ? "visible" : "hidden";
-      if (rail.style.visibility !== visibility)
-        rail.style.visibility = visibility;
-      if (geometry) scheduleThumb();
     });
     observer.observe(viewport);
     observer.observe(rail);
@@ -83,14 +107,14 @@ export function NativeScrollRail({ axis, viewportRef, contentRef }: Props) {
     const onEnd = (event: PointerEvent) => {
       if (event.pointerId === drag?.id) drag = undefined;
     };
-    viewport.addEventListener("scroll", onScroll, { passive: true });
+    viewport.addEventListener("scroll", scheduleThumb, { passive: true });
     thumb.addEventListener("pointerdown", onDown);
     thumb.addEventListener("pointermove", onMove);
     thumb.addEventListener("lostpointercapture", onEnd);
     return () => {
       observer.disconnect();
       if (frame !== undefined) cancelAnimationFrame(frame);
-      viewport.removeEventListener("scroll", onScroll);
+      viewport.removeEventListener("scroll", scheduleThumb);
       thumb.removeEventListener("pointerdown", onDown);
       thumb.removeEventListener("pointermove", onMove);
       thumb.removeEventListener("lostpointercapture", onEnd);

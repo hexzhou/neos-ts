@@ -21,6 +21,10 @@ import styles from "./index.module.scss";
 const { assetsPath } = useConfig();
 
 const MAX_INLINE_HISTORY = 25;
+const HISTORY_VIEWPORT = { width: 320, height: 560 };
+const HISTORY_GAP = 8;
+const HISTORY_ACTION_HEIGHT = 84;
+const HISTORY_HINT_ESTIMATE = 44;
 const SLOT_INDICES = {
   2: [0, 1],
   5: [0, 1, 2, 3, 4],
@@ -85,10 +89,27 @@ function ActionHistoryContent({ language }: { language: string }) {
     count: length,
     enabled: useVirtualRows,
     getScrollElement,
+    initialRect: HISTORY_VIEWPORT,
+    initialOffset: () =>
+      Math.max(
+        0,
+        historys.reduce(
+          (size, entry) =>
+            size +
+            (entry.operation === HistoryOp.HINT
+              ? HISTORY_HINT_ESTIMATE
+              : HISTORY_ACTION_HEIGHT) +
+            HISTORY_GAP,
+          -HISTORY_GAP,
+        ) - HISTORY_VIEWPORT.height,
+      ),
+    useAnimationFrameWithResizeObserver: true,
     estimateSize: (index) =>
-      historys[index].operation === HistoryOp.HINT ? 44 : 84,
+      historys[index].operation === HistoryOp.HINT
+        ? HISTORY_HINT_ESTIMATE
+        : HISTORY_ACTION_HEIGHT,
     overscan: 6,
-    gap: 8,
+    gap: HISTORY_GAP,
   });
   useLayoutEffect(() => {
     const frame = requestAnimationFrame(() => {
@@ -126,7 +147,11 @@ function ActionHistoryContent({ language }: { language: string }) {
                 viewingPlayer={viewingPlayer}
                 index={index}
                 start={start}
-                measure={virtual.measureElement}
+                measure={
+                  entry.operation === HistoryOp.HINT
+                    ? virtual.measureElement
+                    : undefined
+                }
               />
             );
           })}
@@ -173,7 +198,13 @@ const HistoryItem: React.FC<
     const placement =
       start === undefined
         ? undefined
-        : { transform: "translateY(" + start + "px)" };
+        : {
+            transform: "translateY(" + start + "px)",
+            ...(operation !== HistoryOp.HINT && {
+              height: HISTORY_ACTION_HEIGHT,
+              boxSizing: "border-box" as const,
+            }),
+          };
     return operation === HistoryOp.HINT ? (
       <div
         className={styles.note}
@@ -190,8 +221,6 @@ const HistoryItem: React.FC<
       <div
         className={styles.history}
         data-testid="duel-history-item"
-        ref={measure}
-        data-index={index}
         style={placement}
       >
         <div className={styles["card-container"]}>

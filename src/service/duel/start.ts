@@ -6,6 +6,7 @@ import { useConfig } from "@/config";
 import { Container } from "@/container";
 import { liveProgress } from "@/infra/diagnostics";
 import i18next from "@/infra/i18n";
+import { registerPresentationSettlement } from "@/infra/presentationSettlement";
 import { isRebuilding, replayDuration } from "@/infra/replayPresentation";
 import { replayStore, resetDuel, RoomStage, SideStage } from "@/stores";
 import { registerDuelDialogReset } from "@/stores/duelDialogs";
@@ -21,10 +22,12 @@ function waitStartDelay(
   if (delayMs <= 0 || conn.cancelled || isRebuilding())
     return Promise.resolve();
   const duration = replayStore.isReplay ? replayDuration(delayMs) : delayMs;
+  if (duration <= 0) return Promise.resolve();
   return new Promise<void>((resolve) => {
     const finish = () => {
       clearTimeout(timer);
       unregister();
+      unregisterSettlement();
       conn.ws.removeEventListener?.("close", checkCancelled);
       resolve();
     };
@@ -32,6 +35,7 @@ function waitStartDelay(
       if (conn.cancelled || isRebuilding()) finish();
     };
     const timer = setTimeout(finish, duration);
+    const unregisterSettlement = registerPresentationSettlement(finish);
     // 关闭录像时先重置弹窗，再标记会话关闭。
     const unregister = registerDuelDialogReset(
       () => queueMicrotask(checkCancelled),

@@ -1,7 +1,7 @@
 import { ygopro } from "@/api";
 import { fetchStrings } from "@/api";
 import { Region } from "@/api";
-import { fetchCard } from "@/api/cards";
+import { fetchCardReadonly } from "@/api/cards";
 import { formatCardName } from "@/api/cardText";
 import { Context } from "@/container";
 
@@ -66,7 +66,7 @@ export const fetchEsHintMeta = ({
       ? originMsg
       : fetchStrings(Region.System, originMsg);
 
-  const cardMeta = cardID ? fetchCard(cardID) : undefined;
+  const cardMeta = cardID ? fetchCardReadonly(cardID) : undefined;
 
   let esHint = newOriginMsg;
 

@@ -1,5 +1,6 @@
 import { ygopro } from "@/api";
 import { Container } from "@/container";
+import { settleCardFocus } from "@/infra/duelPresentationBus";
 
 export default (
   container: Container,
@@ -7,6 +8,7 @@ export default (
 ) => {
   console.info(`<ChainEnd>chain has been end`);
   const context = container.context;
+  settleCardFocus();
   if (context.matStore.chainCards.length) context.matStore.chainCards = [];
 
   while (true) {

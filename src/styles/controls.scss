@@ -600,7 +600,7 @@
 @media (prefers-reduced-motion: no-preference) {
   .neos-select-dropdown,
   .neos-dropdown-menu,
-  .neos-drawer-open .neos-drawer-content {
+  .neos-drawer-open:not(.duel-translucent-drawer) .neos-drawer-content {
     animation: glassFadeIn 0.14s ease-out backwards;
   }
 }
@@ -624,8 +624,9 @@
   }
   > .neos-dropdown-arrow {
     position: absolute;
-    left: var(--fast-menu-arrow-x, 50%);
+    left: 0;
     bottom: 0;
+    transform: translateX(var(--fast-menu-arrow-x));
   }
   &.neos-dropdown-placement-bottom > .neos-dropdown-arrow {
     top: 0;

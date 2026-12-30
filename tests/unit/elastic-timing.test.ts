@@ -526,6 +526,7 @@ const { outputFiles: liveTimingBundle } = await build({
             export function fetchCard(id) {
               return { id, data: {}, text: { name: id ? "Card-" + id : "" } };
             }
+            export const fetchCardReadonly = fetchCard;
           `,
           loader: "ts",
         }));
@@ -558,6 +559,7 @@ const { outputFiles: liveTimingBundle } = await build({
             export function fetchCard(id) {
               return { id, data: {}, text: { name: id ? "Card-" + id : "" } };
             }
+            export const fetchCardReadonly = fetchCard;
             export function getCardDisplayName(id) {
               return id ? "Card-" + id : "";
             }
@@ -1148,11 +1150,10 @@ test("稳定回放无需重放消息即可原地换边，结果与从开局定�
       }),
     ) as unknown;
   const flip = replayStore.swapView();
-  await flush();
-  assert.equal(replayStore.renderPending, true);
+  assert.equal(replayStore.seeking, false);
+  assert.equal(replayStore.renderPending, false);
   assert.equal(cardStore.inner, cards);
   assert.equal(replayStore.currentIndex, target);
-  replayStore.finishRender(replayStore.revision);
   assert.equal(await flip, true);
   const afterFlip = readBoard();
   const seek = replayPlayback.seek(target, {

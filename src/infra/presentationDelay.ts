@@ -9,6 +9,7 @@ import {
   defaultNow,
   subscribeBarrierArrived,
 } from "./packetLookahead";
+import { registerPresentationSettlement } from "./presentationSettlement";
 import { isRebuilding, replayDuration } from "./replayPresentation";
 
 /** 演出停留时间；取消、后台和关闭动画均立即释放等待，常规交互绝不截断，仅终局栅栏到达时收尾。 */
@@ -45,6 +46,7 @@ export function presentationDelay(
       document.removeEventListener("visibilitychange", skip);
       unsubscribe();
       unregister();
+      unregisterSettlement();
       unsubscribeBarrier?.();
       signal?.removeEventListener("abort", finish);
       resolve();
@@ -74,6 +76,7 @@ export function presentationDelay(
     document.addEventListener("visibilitychange", skip);
     const unsubscribe = subscribe(settingStore.animation, skip, true);
     const unregister = registerDuelDialogReset(finish, "presentation");
+    const unregisterSettlement = registerPresentationSettlement(finish);
     const unsubscribeBarrier =
       timing === "animation" ? subscribeBarrierArrived(onBarrier) : undefined;
     signal?.addEventListener("abort", finish, { once: true });

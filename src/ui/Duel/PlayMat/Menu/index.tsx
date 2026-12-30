@@ -41,7 +41,6 @@ import {
   Dropdown,
   type DropdownProps,
   type MenuProps,
-  Select,
   Tooltip,
   useFeedback,
 } from "@/ui/controls";
@@ -346,24 +345,56 @@ const AgentControl = () => {
   );
 };
 
-const replaySpeedOptions = [0.5, 1, 1.5, 2, 4].map((value) => ({
-  value,
-  label: String(value) + "×",
-}));
 const replaySpeedStyle = { width: 76 };
+const replaySpeedItems: readonly FastMenuItem[] = [0.5, 1, 1.5, 2, 4].map(
+  (speed) => ({
+    key: speed,
+    label: speed + "×",
+    "data-replay-speed-option": speed,
+    onClick: () => replayStore.setSpeed(speed),
+  }),
+);
 
-const ReplaySpeedSelect = memo(() => {
+const ReplaySpeedSelect = memo(function ReplaySpeedSelect() {
   const { t } = useTranslation("ReplayModal");
   const { speed } = useSnapshot(replayStore);
+  const [menu, setMenu] = useState<{
+    anchor: HTMLButtonElement;
+    keyboard: boolean;
+  } | null>(null);
   return (
-    <Select
-      aria-label={t("Speed")}
-      data-testid="replay-speed"
-      value={speed}
-      onChange={(value) => replayStore.setSpeed(value)}
-      options={replaySpeedOptions}
-      style={replaySpeedStyle}
-    />
+    <>
+      <Button
+        aria-label={t("Speed")}
+        aria-haspopup="menu"
+        aria-expanded={!!menu}
+        data-testid="replay-speed"
+        data-replay-speed={speed}
+        style={replaySpeedStyle}
+        onClick={(event) =>
+          setMenu(
+            menu
+              ? null
+              : { anchor: event.currentTarget, keyboard: event.detail === 0 },
+          )
+        }
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown" && !menu) {
+            event.preventDefault();
+            setMenu({ anchor: event.currentTarget, keyboard: true });
+          }
+        }}
+      >
+        {speed}×
+      </Button>
+      {menu && (
+        <FastMenuOverlay
+          {...menu}
+          items={replaySpeedItems}
+          onClose={() => setMenu(null)}
+        />
+      )}
+    </>
   );
 });
 
@@ -469,24 +500,23 @@ const ReplayPlayButton = memo(function ReplayPlayButton() {
     useSnapshot(replayStore);
   const label = t(paused ? "Resume" : "Pause");
   return (
-    <Tooltip destroyOnHide title={label}>
-      <Button
-        aria-label={label}
-        data-testid="replay-toggle"
-        data-replay-index={currentIndex}
-        data-replay-paused={paused}
-        data-replay-waiting={waiting}
-        data-replay-seeking={seeking}
-        data-replay-ended={ended}
-        disabled={seeking || ended}
-        icon={paused ? <PlayCircleFilled /> : <PauseCircleFilled />}
-        onClick={() => {
-          if (replayStore.paused) replayStore.resume();
-          else replayStore.pause();
-        }}
-        type="text"
-      />
-    </Tooltip>
+    <Button
+      aria-label={label}
+      title={label}
+      data-testid="replay-toggle"
+      data-replay-index={currentIndex}
+      data-replay-paused={paused}
+      data-replay-waiting={waiting}
+      data-replay-seeking={seeking}
+      data-replay-ended={ended}
+      disabled={seeking || ended}
+      icon={paused ? <PlayCircleFilled /> : <PauseCircleFilled />}
+      onClick={() => {
+        if (replayStore.paused) replayStore.resume();
+        else replayStore.pause();
+      }}
+      type="text"
+    />
   );
 });
 

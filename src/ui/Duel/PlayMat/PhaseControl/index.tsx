@@ -192,6 +192,8 @@ export const PhaseControl = memo(function PhaseControl() {
       </div>
       {open && active && (
         <LobbyDialog
+          animateEntry={false}
+          nativePhase
           transitionName=""
           maskTransitionName=""
           open={open && active}
@@ -232,7 +234,7 @@ export const PhaseControl = memo(function PhaseControl() {
                     onClick={() => choose(id)}
                   >
                     <span className={styles.disc}>
-                      <PhaseIcon phase={id} />
+                      {phaseIcons[id]}
                       <span>{i18next.t(`Duel:${id}`)}</span>
                     </span>
                     <span className={styles.nodeMark} aria-hidden="true">
@@ -266,15 +268,18 @@ const paths: Record<PhaseId, string> = {
   main2: "M7 3h14v22H7zM11 8h6M11 12h6M12 16v5M16 16v5",
   end: "M7 25V3h15l-3 5 3 5H7M3 25h8",
 };
-const PhaseIcon = ({ phase }: { phase: PhaseId }) => (
-  <svg viewBox="0 0 28 28" aria-hidden="true">
-    <path
-      d={paths[phase]}
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.6"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-  </svg>
+const phaseIcons = Object.fromEntries(
+  phases.map(({ id }) => [
+    id,
+    <svg key={id} viewBox="0 0 28 28" aria-hidden="true">
+      <path
+        d={paths[id]}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>,
+  ]),
 );

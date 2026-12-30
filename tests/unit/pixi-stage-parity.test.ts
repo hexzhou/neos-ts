@@ -413,7 +413,8 @@ function setup(
   isRestoringReplay?: () => boolean,
   window?: Pick<Window, "innerWidth" | "innerHeight" | "matchMedia">,
 ) {
-  const clock = { now: 0, rebuilding: false };
+  const clock = { now: 0, rebuilding: false, settling: false };
+  const settlements = new Set<() => void>();
   const animation = { enabled: true, speed: 0.7 };
   const replayStore = {
     isReplay: false,
@@ -441,6 +442,7 @@ function setup(
   const bus = {} as DuelPresentationHandlers;
   const replay = {
     replayDuration: (ms: number) => ms,
+    isSettlingReplayPresentation: () => clock.settling,
     isRebuilding: () => clock.rebuilding,
   };
   const images: string[] = [];
@@ -509,6 +511,10 @@ function setup(
     addEventListener() {},
     removeEventListener() {},
   };
+  const inspection = {
+    hovered: null as string | null,
+    pinned: null as string | null,
+  };
   const imports: Record<string, unknown> = {
     "pixi.js": pixi,
     "neos-filed/artwork/manifest.json": [],
@@ -542,6 +548,12 @@ function setup(
     "./replayPresentation": replay,
     "@/infra/replayPresentation": replay,
     "@/infra/presentationDelay": { presentationDelay: () => Promise.resolve() },
+    "@/infra/presentationSettlement": {
+      registerPresentationSettlement: (finish: () => void) => {
+        settlements.add(finish);
+        return () => settlements.delete(finish);
+      },
+    },
     "@/stores": {
       cardStore,
       isMe,
@@ -560,7 +572,7 @@ function setup(
       sleeveUrl: () => "sleeve",
     },
     "@/stores/duelDialogs": { registerDuelDialogReset: () => () => {} },
-    "@/stores/fieldInspection": { fieldInspection: { hovered: null } },
+    "@/stores/fieldInspection": { fieldInspection: inspection },
   };
   const mod = {
     exports:
@@ -619,7 +631,14 @@ function setup(
     pending,
     failed,
     animation,
+    inspection,
     clock,
+    settleReplay() {
+      clock.settling = true;
+      replayStore.isReplay = true;
+      replayStore.paused = true;
+      settlements.forEach((finish) => finish());
+    },
   };
 }
 
@@ -1262,6 +1281,86 @@ it("菜单上浮只计一次，确认和聚焦结束后恢复静止坐标，移�
   assert.equal(animator.isHandCardLifted(card.uuid), false);
 });
 
+it("手牌上浮只更新自己的卡槽，保持纹理缓存和静止卡位姿", (t) => {
+  const hand = testCard(HAND);
+  const other = testCard(MZONE, 2);
+  const { stage, animator, pool, clock } = setup([hand, other]);
+  const render = t.mock.fn();
+  stage["app"] = {
+    render,
+    ticker: { minFPS: 20, started: true },
+  } as unknown as pixi.Application;
+  const rebuild = t.mock.fn(stage["syncSceneGraph"].bind(stage));
+  stage["syncSceneGraph"] = rebuild;
+  const textures = t.mock.method(pool, "getFrontTexture");
+  stage["renderFrame"](0);
+  const slot = stage["cardSlotByUuid"].get(hand.uuid)!;
+  const stationary = stage["cardSlotByUuid"].get(other.uuid)!;
+  const originalY = slot.sprite.y;
+  const originalDepth = slot.root.zIndex;
+  const stationaryY = stationary.sprite.y;
+  const queries = textures.mock.callCount();
+  animator.setHoveredCard(hand.uuid, false);
+  for (let frame = 1; frame <= 12; frame++) {
+    clock.now = frame * 16;
+    stage["renderFrame"](clock.now);
+  }
+  assert.equal(rebuild.mock.callCount(), 1);
+  assert.equal(textures.mock.callCount(), queries);
+  assert.ok(slot.sprite.y < originalY);
+  assert.ok(slot.root.zIndex > originalDepth);
+  assert.equal(stationary.sprite.y, stationaryY);
+  assert.equal(stage["cardSlotByUuid"].get(hand.uuid), slot);
+  animator.clearHoveredCard(hand.uuid);
+  stage["renderFrame"](clock.now + 16);
+  assert.equal(slot.sprite.y, originalY);
+  assert.equal(slot.root.zIndex, originalDepth);
+  assert.equal(rebuild.mock.callCount(), 1);
+});
+
+it("普通检查卡不唤醒画布，但切换到关联端点和离开端点都重绘", () => {
+  const source = testCard(MZONE, 0);
+  const target = testCard(MZONE, 1);
+  const other = testCard(MZONE, 2);
+  source.equipTarget = target.uuid;
+  const { inspection, stage, draw } = setup([source, target, other]);
+  draw();
+  inspection.pinned = other.uuid;
+  stage["updateInspection"]();
+  assert.equal(stage["sceneDirty"], false);
+  inspection.hovered = source.uuid;
+  stage["updateInspection"]();
+  assert.equal(stage["sceneDirty"], true);
+  draw();
+  inspection.hovered = null;
+  stage["updateInspection"]();
+  assert.equal(stage["sceneDirty"], true);
+});
+
+it("同卡的新聚焦抢占收尾项，连锁结束释放正在播放和排队的聚焦", async () => {
+  const card = testCard(HAND);
+  const { animator, bus, tick } = setup([card]);
+  const resting = { ...animator.getPose(card.uuid) };
+  let returning = false;
+  const first = bus.callCardFocus(card.uuid, {
+    onReturnStart: () => {
+      returning = true;
+    },
+  });
+  await tick(1000);
+  assert.equal(returning, true);
+  const next = bus.callCardFocus(card.uuid);
+  await first;
+  await drain();
+  assert.equal(animator.getFlags(card.uuid).focusing, true);
+  const queued = bus.callCardFocus(card.uuid);
+  bus.settleCardFocus([card.uuid]);
+  await Promise.all([next, queued]);
+  await drain();
+  assert.equal(animator.getFlags(card.uuid).focusing, false);
+  assert.deepEqual(animator.getPose(card.uuid), resting);
+});
+
 it("呼吸帧跳过投影与纹理查询，暂停回放或仅展示盖卡时停止绘制", (t) => {
   const hand = testCard(HAND);
   const cover = testCard(SZONE);
@@ -1303,6 +1402,46 @@ it("呼吸帧跳过投影与纹理查询，暂停回放或仅展示盖卡时停�
   stage["renderFrame"](2300);
   assert.equal(render.mock.callCount(), 4);
   assert.equal(stage["cardSlotPool"][1].previewSprite.alpha, 0.7);
+});
+
+it("暂停回放立即停表，在途聚焦落位后只提交最后一帧", async (t) => {
+  const card = testCard(HAND);
+  const { animator, bus, clock, settleReplay, stage } = setup([card]);
+  t.after(() => animator.detach());
+  const render = t.mock.fn();
+  const ticker = {
+    minFPS: 20,
+    started: false,
+    start() {
+      this.started = true;
+    },
+    stop() {
+      this.started = false;
+    },
+  };
+  stage["app"] = { render, ticker } as unknown as pixi.Application;
+  stage["bindStoreSubscriptions"]();
+  stage["renderFrame"](0);
+  const resting = { ...animator.getPose(card.uuid) };
+  const focus = bus.callCardFocus(card.uuid);
+  await drain();
+  assert.ok(ticker.started);
+  clock.now = 70;
+  stage["renderFrame"](clock.now);
+  assert.ok(animator.getFlags(card.uuid).focusing);
+  assert.notDeepEqual(animator.getPose(card.uuid), resting);
+
+  const framesBeforePause = render.mock.callCount();
+  settleReplay();
+  assert.equal(ticker.started, false);
+  await focus;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(animator.getPose(card.uuid), resting);
+  assert.equal(animator.getFlags(card.uuid).focusing, false);
+  assert.equal(render.mock.callCount(), framesBeforePause + 1);
+  stage["renderFrame"](1200);
+  assert.equal(render.mock.callCount(), framesBeforePause + 1);
+  assert.equal(ticker.started, false);
 });
 
 it("攻击宣言静止，关闭动画后区域提示只在到期时唤醒一次", (t) => {

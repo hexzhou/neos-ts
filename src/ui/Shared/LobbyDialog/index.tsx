@@ -4,6 +4,7 @@ import { useLayoutEffect, useState } from "react";
 import { useConfig } from "@/config";
 import { useLobbyMotion } from "@/hook/useLobbyMotion";
 import { Modal, type ModalProps } from "@/ui/controls";
+import { NativePhaseDialog } from "@/ui/controls/NativePhaseDialog";
 
 import styles from "./index.module.scss";
 
@@ -18,15 +19,22 @@ export function LobbyDialog({
   rootClassName,
   flush = false,
   showEmblem = true,
+  animateEntry: allowEntry = true,
+  nativePhase = false,
   ...modal
-}: ModalProps & { flush?: boolean; showEmblem?: boolean }) {
-  const motion = useLobbyMotion();
+}: ModalProps & {
+  flush?: boolean;
+  showEmblem?: boolean;
+  animateEntry?: boolean;
+  nativePhase?: boolean;
+}) {
+  const motion = useLobbyMotion() && allowEntry;
   const duel = /^\/duel\/?$/.test(window.location.pathname);
   const animate = motion && !duel;
   const [animateEntry, setAnimateEntry] = useState(motion);
   const restoreFocus = modal.focusTriggerAfterClose !== false;
   useLayoutEffect(() => {
-    if (!duel || !modal.open || !restoreFocus) return;
+    if (!duel || nativePhase || !modal.open || !restoreFocus) return;
     const opener = document.activeElement;
     if (!(opener instanceof HTMLElement) || opener === document.body) return;
     return () => {
@@ -36,7 +44,7 @@ export function LobbyDialog({
           opener.focus({ preventScroll: true });
       });
     };
-  }, [modal.open, duel, restoreFocus]);
+  }, [modal.open, duel, nativePhase, restoreFocus]);
   useLayoutEffect(() => {
     // Once motion stops, re-arm the entrance only after this opening closes.
     if (!motion || !modal.open) setAnimateEntry(motion);
@@ -48,8 +56,9 @@ export function LobbyDialog({
     animateEntry && animate && modal.open && modal.transitionName === undefined;
   const duelEnter = duel && animateEntry && motion && modal.open;
   const { assetsPath } = useConfig();
+  const Shell = nativePhase ? NativePhaseDialog : Modal;
   return (
-    <Modal
+    <Shell
       centered
       width={600}
       {...modal}
@@ -65,6 +74,7 @@ export function LobbyDialog({
       )}
       className={classNames(
         styles.dialog,
+        nativePhase && "duel-phase-dialog",
         enter && styles.enter,
         duelEnter && "duel-prompt-enter",
         !flush && styles.padded,
@@ -82,6 +92,6 @@ export function LobbyDialog({
       }
     >
       {children}
-    </Modal>
+    </Shell>
   );
 }

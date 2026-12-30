@@ -11,7 +11,7 @@ import {
 import initSqlJs from "sql.js";
 import * as wire from "ygopro-msg-encode";
 
-import { snapshotDuelDom } from "./helpers/replay";
+import { buildReplayRecord, snapshotDuelDom } from "./helpers/replay";
 import { continueLocalRoute, newOfflineContext, test } from "./offline";
 
 type RendererMode = "dom" | "webgl";
@@ -3120,6 +3120,104 @@ test.describe("Neos DOM vs PixiJS WebGL 4 维自动化 A/B 对拍与极致性能
       expect(phase.webglDrawCalls).toBeGreaterThan(0);
       expect(paused.rafCallbacks).toBe(0);
       expect(paused.webglDrawCalls).toBe(0);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("暂停正在聚焦的回放后停止画布与帧回调，仍可推进下一条消息", async ({
+    browser,
+  }, testInfo) => {
+    const { context, page } = await createDuelHarnessPage(browser, "webgl");
+    try {
+      const messages = [
+        new wire.YGOProMsgStart().fromPartial({
+          playerType: 0,
+          duelRule: 5,
+          startLp0: 8000,
+          startLp1: 8000,
+          player0: { deckCount: 1, extraCount: 0 },
+          player1: { deckCount: 1, extraCount: 0 },
+        }),
+        new wire.YGOProMsgDraw().fromPartial({
+          player: 0,
+          count: 1,
+          cards: [1000001],
+        }),
+        new wire.YGOProMsgChaining().fromPartial({
+          code: 1000001,
+          controller: 0,
+          location: LOC_HAND,
+          sequence: 0,
+          chainCardLocation: { controller: 0, location: LOC_HAND, sequence: 0 },
+          desc: 1000001 * 16,
+          chainCount: 1,
+        }),
+        new wire.YGOProMsgDamage().fromPartial({ player: 0, value: 1200 }),
+      ];
+      const bytes = messages.flatMap((message) => {
+        const [code, ...data] = encodeGamePayload(message);
+        return [...buildReplayRecord(code, Uint8Array.from(data))];
+      });
+      await page.evaluate(async (records) => {
+        await (window as unknown as AbHarnessWindow).__abLoadReplay(records);
+        const { replayStore } = await import("/src/stores/index.ts");
+        if (!(await replayStore.seek(1))) throw Error("无法定位到抽卡后");
+      }, bytes);
+
+      const speed = page.getByTestId("replay-speed");
+      await speed.press("ArrowDown");
+      const menu = page.locator(".neos-dropdown");
+      const slower = menu.getByRole("menuitem", { name: "0.5×" });
+      await expect(slower).toBeFocused();
+      await slower.press("Enter");
+      await expect(speed).toHaveAttribute("data-replay-speed", "0.5");
+      await expect(menu).toHaveCount(0);
+
+      const hand = page.locator(
+        '[data-testid="duel-card"][data-card-code="1000001"][data-card-zone="HAND"]',
+      );
+      const resting = await hand.evaluate((element) => element.style.transform);
+      const toggle = page.getByTestId("replay-toggle");
+      await toggle.click();
+      await page.waitForFunction(() => {
+        if (
+          !document.querySelector(
+            '[data-testid="duel-card"][data-card-code="1000001"][data-card-focusing="true"]',
+          )
+        )
+          return false;
+        document
+          .querySelector<HTMLButtonElement>('[data-testid="replay-toggle"]')!
+          .click();
+        return true;
+      });
+      await expect(toggle).toHaveAttribute("data-replay-paused", "true");
+      await expect(toggle).toHaveAttribute("data-replay-index", "2");
+      await expect(hand).toHaveAttribute("data-card-focusing", "false");
+      expect(await hand.evaluate((element) => element.style.transform)).toBe(
+        resting,
+      );
+
+      const idle = await page.evaluate(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        return (
+          window as unknown as AbHarnessWindow
+        ).__abPerfProbe.measureIdleWindow(800);
+      });
+      await testInfo.attach("paused-focus-idle.json", {
+        body: JSON.stringify(idle),
+        contentType: "application/json",
+      });
+      expect(idle.rafCallbacks).toBe(0);
+      expect(idle.webglDrawCalls).toBe(0);
+
+      const advance = page.getByTestId("replay-advance");
+      await expect(advance).toBeEnabled();
+      await advance.click();
+      await expect(
+        page.locator('[data-testid="duel-player-life"][data-player="me"]'),
+      ).toHaveAttribute("data-life", "6800");
     } finally {
       await context.close();
     }

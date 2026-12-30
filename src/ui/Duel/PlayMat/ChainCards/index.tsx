@@ -134,12 +134,16 @@ export const CardChainMarkers = (props: CardChainProps) =>
     <LiveCardChainMarkers {...props} />
   );
 
-const LiveCardChainMarkers = ({ card, focusing }: CardChainProps) => {
-  const { chainCards } = useSnapshot(matStore);
+const LiveCardChainMarkers = ({ card, focusing, covered }: CardChainProps) => {
+  const { chainCards } = useSyncExternalStore(
+    chainView.subscribe,
+    chainView.getSnapshot,
+  );
   return (
     <CardChainMarkerList
       card={card}
       focusing={focusing}
+      covered={covered}
       chainCards={chainCards}
     />
   );

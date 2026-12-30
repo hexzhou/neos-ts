@@ -140,8 +140,7 @@ export const HitAnchorLayer: React.FC<HitAnchorLayerProps> = React.memo(
 );
 
 type ChainCards = AnchorBoard["chainCards"];
-const EMPTY_CHAINS: ChainCards = [];
-const AnchorChains = createContext<ChainCards>(EMPTY_CHAINS);
+const AnchorChains = createContext(false);
 
 const CardAnchorList: React.FC<
   Omit<HitAnchorLayerProps, "viewport"> & {
@@ -254,6 +253,7 @@ const CardAnchorList: React.FC<
       if (isRestoringReplayBoard()) return;
       const viewChanged = previousView.current !== view;
       previousView.current = view;
+      if (viewChanged && animator.consumeReplaySnap(replayRevision)) return;
       if (viewChanged && replayStore.renderPending) {
         animator.snapAllToResting();
         return;
@@ -345,10 +345,7 @@ const CardAnchorList: React.FC<
             const pileKey = inPile ? `${controller}-${zone}` : undefined;
             const zoneStackSize = pileKey ? stackSizes.get(pileKey) ?? 0 : 0;
             return (
-              <AnchorChains.Provider
-                key={uuid}
-                value={chainUuids.has(uuid) ? chainCards : EMPTY_CHAINS}
-              >
+              <AnchorChains.Provider key={uuid} value={chainUuids.has(uuid)}>
                 <InteractiveCardAnchor
                   card={liveCard}
                   animator={animator}
@@ -941,16 +938,11 @@ const AnchorChainMarkers = React.memo(function AnchorChainMarkers({
   covered: boolean;
   anchorRef: React.RefCallback<HTMLDivElement>;
 }) {
-  const chains = useContext(AnchorChains);
-  if (!chains.length) return null;
+  const hasChain = useContext(AnchorChains);
+  if (!hasChain) return null;
   return (
     <div className={styles.chainMarkers} ref={anchorRef}>
-      <CardChainMarkers
-        card={card}
-        focusing={focusing}
-        publishedChains={chains}
-        covered={covered}
-      />
+      <CardChainMarkers card={card} focusing={focusing} covered={covered} />
     </div>
   );
 });

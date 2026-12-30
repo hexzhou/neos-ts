@@ -17,7 +17,12 @@ import {
 } from "@/infra/duelPresentationBus";
 import { defaultNow } from "@/infra/packetLookahead";
 import { presentationDelay } from "@/infra/presentationDelay";
-import { isRebuilding, replayDuration } from "@/infra/replayPresentation";
+import { registerPresentationSettlement } from "@/infra/presentationSettlement";
+import {
+  isRebuilding,
+  isSettlingReplayPresentation,
+  replayDuration,
+} from "@/infra/replayPresentation";
 import { cardStore, type CardType, isMe, matStore } from "@/stores";
 import { appearanceStore, sleeveUrl } from "@/stores/appearanceStore";
 import { registerDuelDialogReset } from "@/stores/duelDialogs";
@@ -126,6 +131,12 @@ interface ActiveDestructionTween {
   startedAt: number;
   duration: number;
   resolve: () => void;
+}
+
+interface FocusJob {
+  controller: AbortController;
+  started: boolean;
+  leaving: boolean;
 }
 
 interface CardMotionEntry {
@@ -240,6 +251,7 @@ function shouldSkipAnimation(): boolean {
   return (
     (typeof document !== "undefined" && document.hidden) ||
     isRebuilding() ||
+    isSettlingReplayPresentation() ||
     !settingStore.animation.enabled
   );
 }
@@ -306,7 +318,13 @@ export class PixiDuelAnimator {
     }
   };
 
-  private dirtyVisual = true;
+  private structureDirty = true;
+  private readonly movingEntries = new Set<CardMotionEntry>();
+  private readonly movedUuids = new Set<string>();
+  private readonly pendingMoves = new Set<string>();
+  private readonly completedMotions: Array<() => void> = [];
+  private readonly focusJobs = new Map<string, Set<FocusJob>>();
+  private snappedReplayRevision?: number;
   private lastDeckReserved?: boolean;
   private hoveredUuid: string | null = null;
   private menuOpenUuid: string | null = null;
@@ -314,6 +332,7 @@ export class PixiDuelAnimator {
   private preloadListener?: (code: number) => void;
   private unsubscribeAnimationSetting?: () => void;
   private unsubscribeDialogReset?: () => void;
+  private unsubscribeSettlement?: () => void;
   private onVisibilityChange?: () => void;
 
   constructor(
@@ -347,9 +366,26 @@ export class PixiDuelAnimator {
     this.preloadListener = listener;
   }
 
-  private markVisualDirty(): void {
-    this.dirtyVisual = true;
-    this.wakeListener?.();
+  private markVisualDirty(uuid?: string): void {
+    const needsWake = !this.structureDirty && this.pendingMoves.size === 0;
+    if (uuid === undefined) this.structureDirty = true;
+    else this.pendingMoves.add(uuid);
+    if (needsWake) this.wakeListener?.();
+  }
+
+  private trackMotion(entry: CardMotionEntry): void {
+    if (
+      entry.activeTween ||
+      entry.activeHitTween ||
+      entry.handHover?.moving ||
+      (entry.flags.focusing &&
+        !isSettlingReplayPresentation() &&
+        settingStore.animation.enabled)
+    ) {
+      this.movingEntries.add(entry);
+    } else {
+      this.movingEntries.delete(entry);
+    }
   }
 
   private maybePreloadCard(card: CardType, force = false): void {
@@ -412,6 +448,7 @@ export class PixiDuelAnimator {
         this.callSetCardShuffle(hosts, signal),
       callCardAttack: (uuid, options) => this.callCardAttack(uuid, options),
       callCardHit: (uuid, options) => this.callCardHit(uuid, options),
+      settleCardFocus: (uuids) => this.settleCardFocus(uuids),
     });
 
     const handleSkip = () => {
@@ -428,7 +465,11 @@ export class PixiDuelAnimator {
       handleSkip,
       true,
     );
+    this.unsubscribeSettlement = registerPresentationSettlement(() =>
+      this.flushAllActiveTweensToEnd(),
+    );
     this.unsubscribeDialogReset = registerDuelDialogReset(() => {
+      this.settleCardFocus();
       this.setHoveredCard(null);
       this.setMenuOpenCard(null);
       this.preloadedHighCodes.clear();
@@ -450,6 +491,9 @@ export class PixiDuelAnimator {
     this.unsubscribeAnimationSetting = undefined;
     this.unsubscribeDialogReset?.();
     this.unsubscribeDialogReset = undefined;
+    this.unsubscribeSettlement?.();
+    this.unsubscribeSettlement = undefined;
+    this.settleCardFocus();
     if (this.onVisibilityChange && typeof document !== "undefined") {
       document.removeEventListener("visibilitychange", this.onVisibilityChange);
     }
@@ -472,6 +516,10 @@ export class PixiDuelAnimator {
     this.entries.clear();
     this.domAnchors.clear();
     this.activeAnimationUuids.clear();
+    this.movingEntries.clear();
+    this.movedUuids.clear();
+    this.pendingMoves.clear();
+    this.focusJobs.clear();
     this.preloadedHighCodes.clear();
     this.preloadedLowCodes.clear();
   }
@@ -496,13 +544,9 @@ export class PixiDuelAnimator {
   setHoveredCard(uuid: string | null, immediate = true): void {
     if (this.hoveredUuid === uuid) return;
     const prev = this.hoveredUuid;
-    const wasLifted = prev !== null && this.isHandCardLifted(prev);
     this.hoveredUuid = uuid;
     this.refreshHandLiftAnchor(prev, immediate);
     this.refreshHandLiftAnchor(uuid, immediate);
-    if (wasLifted || (uuid !== null && this.isHandCardLifted(uuid))) {
-      this.markVisualDirty();
-    }
   }
 
   /** 仅当当前悬停卡仍为指定 UUID 时清理悬停态，避免跨卡快速移入时误清。 */
@@ -519,7 +563,6 @@ export class PixiDuelAnimator {
     this.menuOpenUuid = uuid;
     this.refreshHandLiftAnchor(prev);
     this.refreshHandLiftAnchor(uuid);
-    this.markVisualDirty();
   }
 
   /** 仅当当前菜单卡仍为指定 UUID 时释放菜单上浮锁，防止点击另一张手牌切换菜单时发生竞争误清。 */
@@ -636,6 +679,7 @@ export class PixiDuelAnimator {
 
     const before = entry.handHover?.offset ?? 0;
     this.syncHandLift(entry, immediate);
+    this.markVisualDirty(uuid);
     if (this.isRestoringReplay()) return;
     if ((entry.handHover?.offset ?? 0) !== before) {
       this.applyDomAnchorTransform(uuid, entry, true);
@@ -668,6 +712,7 @@ export class PixiDuelAnimator {
       motion.snap(lifted);
     else motion.setLifted(lifted, defaultNow());
     if (!motion.moving && motion.offset === 0) entry.handHover = undefined;
+    this.trackMotion(entry);
   }
 
   getViewport(): ViewportProjectionParams {
@@ -807,6 +852,7 @@ export class PixiDuelAnimator {
       this.finishTweenImmediately(entry);
       this.finishHitTweenImmediately(entry);
       this.entries.delete(uuid);
+      this.movingEntries.delete(entry);
       this.domAnchors.delete(uuid);
       if (this.activeAnimationUuids.delete(uuid)) {
         activeSetChanged = true;
@@ -820,13 +866,20 @@ export class PixiDuelAnimator {
   }
 
   /** 上下文恢复或外部需要立即对齐静止位姿时，同步将全场卡片一步落位。 */
-  snapAllToResting(): void {
+  snapAllToResting(replayRevision?: number): void {
+    this.snappedReplayRevision = replayRevision;
     const cards = cardStore.inner;
     this.syncCardStore(cards, {
       placeImmediately: true,
       deckReserved: matStore.deckReserved,
     });
     this.markVisualDirty();
+  }
+
+  consumeReplaySnap(revision: number): boolean {
+    if (this.snappedReplayRevision !== revision) return false;
+    this.snappedReplayRevision = undefined;
+    return true;
   }
 
   /** 注册或注销顶层透明 DOM 交互锚点元素引用，供 rAF 零重渲染直写 transform。 */
@@ -929,21 +982,40 @@ export class PixiDuelAnimator {
   }
 
   isVisualDirty(): boolean {
-    return this.dirtyVisual;
+    return (
+      this.structureDirty ||
+      this.pendingMoves.size > 0 ||
+      this.movedUuids.size > 0
+    );
+  }
+
+  hasStructuralChanges(): boolean {
+    return this.structureDirty;
+  }
+
+  getMovedUuids(): ReadonlySet<string> {
+    return this.movedUuids;
+  }
+
+  hasDestructions(): boolean {
+    return this.destructions.size > 0;
   }
 
   clearDirtyFlag(): void {
-    this.dirtyVisual = false;
+    this.structureDirty = false;
+    this.movedUuids.clear();
   }
 
-  /** 推进一帧纯数值插值并直写发生位移卡片的透明 DOM 锚点 transform。 */
+  /** 步进只访问当前运动的卡片，复用位移集合供画布增量更新。 */
   step(now = defaultNow(), clampDelta = false, maxHoverDeltaMs = 50): boolean {
-    let anyChanged = false;
-    let stillMoving = false;
-    const animationEnabled = settingStore.animation.enabled;
-    let completedResolvers: Array<() => void> | undefined;
+    this.movedUuids.clear();
+    for (const uuid of this.pendingMoves) this.movedUuids.add(uuid);
+    this.pendingMoves.clear();
+    const animationEnabled =
+      settingStore.animation.enabled && !isSettlingReplayPresentation();
+    const completedResolvers = this.completedMotions;
 
-    for (const entry of this.entries.values()) {
+    for (const entry of this.movingEntries) {
       let entryMoved = false;
       const tween = entry.activeTween;
       if (tween) {
@@ -960,7 +1032,7 @@ export class PixiDuelAnimator {
         entryMoved = true;
         if (rawT >= 1) {
           entry.activeTween = null;
-          (completedResolvers ??= []).push(tween.resolve);
+          completedResolvers.push(tween.resolve);
         }
       }
 
@@ -979,17 +1051,19 @@ export class PixiDuelAnimator {
         entryMoved = true;
         if (rawT >= 1) {
           entry.activeHitTween = null;
-          (completedResolvers ??= []).push(hitTween.resolve);
+          completedResolvers.push(hitTween.resolve);
         }
       }
 
-      const focusing = animationEnabled && entry.flags.focusing;
-      if (focusing && entry.focusFlashDuration > 0) {
+      const focusing =
+        animationEnabled &&
+        entry.flags.focusing &&
+        entry.focusFlashDuration > 0;
+      if (focusing) {
         entry.pose.focusFlash = computeFocusFlashPulse(
           now - entry.focusFlashStartedAt,
           entry.focusFlashDuration,
         );
-        anyChanged = true;
       }
 
       const hover = entry.handHover;
@@ -997,13 +1071,19 @@ export class PixiDuelAnimator {
       if (handMoved && hover) {
         if (!hover.moving && hover.offset === 0) entry.handHover = undefined;
       }
-      if (entryMoved || handMoved) {
-        anyChanged = true;
+      if (entryMoved || handMoved)
         this.applyDomAnchorTransform(entry.uuid, entry, !entryMoved);
+      if (entryMoved || handMoved || focusing) {
+        this.movedUuids.add(entry.uuid);
+        if (
+          entry.entering ||
+          entry.deckShuffling ||
+          entry.flags.shuffling ||
+          entry.flags.overlayAnimation
+        )
+          this.structureDirty = true;
       }
-      stillMoving ||= Boolean(
-        entry.activeTween || entry.activeHitTween || hover?.moving || focusing,
-      );
+      this.trackMotion(entry);
     }
 
     let destructionsDeleted = false;
@@ -1011,25 +1091,21 @@ export class PixiDuelAnimator {
       const elapsed = Math.max(0, now - dt.startedAt);
       const rawT = dt.duration <= 0 ? 1 : Math.min(1, elapsed / dt.duration);
       dt.state.progress = rawT;
-      anyChanged = true;
+      this.structureDirty = true;
       if (rawT >= 1) {
         this.destructions.delete(uuid);
         destructionsDeleted = true;
-        (completedResolvers ??= []).push(dt.resolve);
+        completedResolvers.push(dt.resolve);
       }
     }
 
-    if (anyChanged) {
-      this.dirtyVisual = true;
-    }
     if (destructionsDeleted) {
       this.emitDestructionsChange();
     }
 
-    if (completedResolvers) {
-      for (const resolve of completedResolvers) resolve();
-    }
-    return stillMoving || this.destructions.size > 0;
+    for (let i = 0; i < completedResolvers.length; i++) completedResolvers[i]();
+    completedResolvers.length = 0;
+    return this.movingEntries.size > 0 || this.destructions.size > 0;
   }
 
   private ensureEntry(
@@ -1252,6 +1328,7 @@ export class PixiDuelAnimator {
       }
     }
     if (!changed) return;
+    const previousFlags = entry.flags;
     entry.flags = nextFlags;
 
     // 主卡组纯洗切已常驻保留栈顶 3 张锚点，无需将底层 37+ 张隐藏卡提权为重型交互锚点引发挂载卸载风暴。
@@ -1279,8 +1356,18 @@ export class PixiDuelAnimator {
       }
     }
     this.syncHandLift(entry);
+    this.trackMotion(entry);
     this.applyDomAnchorTransform(entry.uuid, entry);
-    this.markVisualDirty();
+    const zone = entry.card.location.zone;
+    const pile =
+      zone === DECK || zone === EXTRA || zone === GRAVE || zone === REMOVED;
+    const structureChanged =
+      (pile && hadActive !== isActive) ||
+      previousFlags.shuffling !== nextFlags.shuffling ||
+      previousFlags.overlayAnimation !== nextFlags.overlayAnimation ||
+      previousFlags.hiddenByDestruction !== nextFlags.hiddenByDestruction ||
+      (zone === TZONE && previousFlags.presenting !== nextFlags.presenting);
+    this.markVisualDirty(structureChanged ? undefined : entry.uuid);
   }
 
   private setPoseImmediate(
@@ -1289,7 +1376,7 @@ export class PixiDuelAnimator {
   ): void {
     if (!this.isCurrent(entry)) return;
     Object.assign(entry.pose, patch);
-    this.markVisualDirty();
+    this.markVisualDirty(entry.uuid);
     this.applyDomAnchorTransform(entry.uuid, entry);
   }
 
@@ -1321,7 +1408,7 @@ export class PixiDuelAnimator {
         : replayDuration(durationMs);
     if (duration <= 0 || keys.length === 0) {
       for (const key of keys) entry.pose[key] = target[key]!;
-      this.markVisualDirty();
+      this.markVisualDirty(entry.uuid);
       this.applyDomAnchorTransform(entry.uuid, entry);
       return Promise.resolve();
     }
@@ -1336,7 +1423,8 @@ export class PixiDuelAnimator {
         easings: entry.propEasings,
         resolve,
       };
-      this.markVisualDirty();
+      this.trackMotion(entry);
+      this.markVisualDirty(entry.uuid);
     });
   }
 
@@ -1355,7 +1443,7 @@ export class PixiDuelAnimator {
     if (scaledDuration <= 0) {
       entry.pose.hitX = toX;
       entry.pose.hitY = toY;
-      this.markVisualDirty();
+      this.markVisualDirty(entry.uuid);
       this.applyDomAnchorTransform(entry.uuid, entry);
       return Promise.resolve();
     }
@@ -1371,7 +1459,8 @@ export class PixiDuelAnimator {
         easing: EASINGS.easeOutSine,
         resolve,
       };
-      this.markVisualDirty();
+      this.trackMotion(entry);
+      this.markVisualDirty(entry.uuid);
     });
   }
 
@@ -1384,7 +1473,8 @@ export class PixiDuelAnimator {
       const value = tween.to[key];
       if (value !== undefined) entry.pose[key] = value;
     }
-    this.markVisualDirty();
+    this.trackMotion(entry);
+    this.markVisualDirty(entry.uuid);
     this.applyDomAnchorTransform(entry.uuid, entry);
     tween.resolve();
   }
@@ -1395,7 +1485,8 @@ export class PixiDuelAnimator {
     entry.activeHitTween = null;
     entry.pose.hitX = hitTween.toX;
     entry.pose.hitY = hitTween.toY;
-    this.markVisualDirty();
+    this.trackMotion(entry);
+    this.markVisualDirty(entry.uuid);
     this.applyDomAnchorTransform(entry.uuid, entry);
     hitTween.resolve();
   }
@@ -1405,16 +1496,18 @@ export class PixiDuelAnimator {
       if (entry.handHover) {
         this.syncHandLift(entry, true);
         this.applyDomAnchorTransform(entry.uuid, entry);
+        this.markVisualDirty(entry.uuid);
       }
       this.finishTweenImmediately(entry);
       this.finishHitTweenImmediately(entry);
     }
+    const hadDestructions = this.destructions.size > 0;
     for (const [uuid, dt] of this.destructions) {
       dt.state.progress = 1;
       this.destructions.delete(uuid);
       dt.resolve();
     }
-    this.emitDestructionsChange();
+    if (hadDestructions) this.emitDestructionsChange();
   }
 
   private abortTransientPresentations(): void {
@@ -1768,6 +1861,7 @@ export class PixiDuelAnimator {
     uuid: string,
     options?: CardConfirmOptions,
     forActivation = false,
+    focusJob?: FocusJob,
   ): Promise<void> {
     if (!this.attached) return;
     const card = cardStore.byUuid(uuid);
@@ -1782,6 +1876,7 @@ export class PixiDuelAnimator {
       entry,
       options?.signal,
       async (controller, current) => {
+        if (focusJob) focusJob.started = true;
         const liveCard = cardStore.byUuid(uuid);
         if (!liveCard) return;
         this.maybePreloadCard(liveCard, true);
@@ -1878,13 +1973,71 @@ export class PixiDuelAnimator {
     );
   }
 
+  settleCardFocus(uuids?: Iterable<string>): void {
+    if (uuids) {
+      for (const uuid of uuids)
+        this.focusJobs.get(uuid)?.forEach((job) => job.controller.abort());
+    } else {
+      for (const jobs of this.focusJobs.values())
+        jobs.forEach((job) => job.controller.abort());
+    }
+  }
+
   private async callCardFocus(
     uuid: string,
     options?: CardFocusOptions,
   ): Promise<void> {
-    if (!this.attached) return;
+    if (!this.attached || options?.signal?.aborted) return;
     const card = cardStore.byUuid(uuid);
     if (!card) return;
+    let jobs = this.focusJobs.get(uuid);
+    if (!jobs) this.focusJobs.set(uuid, (jobs = new Set()));
+    for (const previous of jobs) {
+      if (!previous.started || previous.leaving) previous.controller.abort();
+    }
+    const controller = new AbortController();
+    const job = { controller, started: false, leaving: false };
+    jobs.add(job);
+    const cancel = () => controller.abort();
+    options?.signal?.addEventListener("abort", cancel, { once: true });
+    let finishQueued!: () => void;
+    const queued = new Promise<void>((resolve) => {
+      finishQueued = resolve;
+    });
+    const cancelQueued = () => {
+      if (!job.started) finishQueued();
+    };
+    controller.signal.addEventListener("abort", cancelQueued, { once: true });
+    try {
+      await Promise.race([
+        queued,
+        this.playCardFocus(
+          uuid,
+          card,
+          {
+            signal: controller.signal,
+            onReturnStart: () => {
+              job.leaving = true;
+              options?.onReturnStart?.();
+            },
+          },
+          job,
+        ),
+      ]);
+    } finally {
+      controller.signal.removeEventListener("abort", cancelQueued);
+      options?.signal?.removeEventListener("abort", cancel);
+      jobs.delete(job);
+      if (!jobs.size) this.focusJobs.delete(uuid);
+    }
+  }
+
+  private async playCardFocus(
+    uuid: string,
+    card: CardType,
+    options: CardFocusOptions,
+    job: FocusJob,
+  ): Promise<void> {
     const entry = this.ensureEntry(card);
     eventbus.emit(Task.Focus, { taskId: "", args: [uuid, options] });
     this.maybePreloadCard(card, true);
@@ -1893,7 +2046,7 @@ export class PixiDuelAnimator {
       card.location.zone === DECK ||
       card.location.zone === EXTRA
     ) {
-      await this.callCardConfirm(uuid, options, true);
+      await this.callCardConfirm(uuid, options, true, job);
       return;
     }
 
@@ -1901,6 +2054,7 @@ export class PixiDuelAnimator {
       entry,
       options?.signal,
       async (controller, current) => {
+        job.started = true;
         const liveCard = cardStore.byUuid(uuid);
         if (
           !liveCard ||

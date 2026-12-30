@@ -104,6 +104,9 @@ export function createCardActionMenu(animator: PixiDuelAnimator) {
 
 export type CardActionMenuStore = ReturnType<typeof createCardActionMenu>;
 
+const isOtherCardTrigger = (target: Element) =>
+  !!target.closest('[data-testid="duel-card"] [aria-haspopup="menu"]');
+
 export const CardActionMenuOverlay = memo(function CardActionMenuOverlay({
   store,
 }: {
@@ -147,12 +150,12 @@ export const CardActionMenuOverlay = memo(function CardActionMenuOverlay({
   if (!menu) return null;
   return (
     <FastMenuOverlay
-      key={menu.uuid}
       anchor={menu.anchor}
       keyboard={menu.keyboard}
       items={menu.items}
       onClose={() => store.close(menu)}
       className={styles.dropdown}
+      keepOpenOnPointerDown={isOtherCardTrigger}
       arrow
     />
   );

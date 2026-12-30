@@ -8,6 +8,7 @@ import {
   defaultNow,
   subscribeBarrierArrived,
 } from "@/infra/packetLookahead";
+import { registerPresentationSettlement } from "@/infra/presentationSettlement";
 import { replayDuration, replayPresentation } from "@/infra/replayPresentation";
 import { registerDuelDialogReset } from "@/stores/duelDialogs";
 import { settingStore } from "@/stores/settingStore";
@@ -27,7 +28,12 @@ export const asyncStart = <T extends {}>(
 ) => {
   return (p: Partial<T> & { config?: SpringConfig }) => {
     const { config: _config, ...values } = p;
-    if (immediate || document.hidden || replayPresentation.seeking) {
+    if (
+      immediate ||
+      document.hidden ||
+      replayPresentation.seeking ||
+      replayPresentation.settling
+    ) {
       setImmediate(api, values as Partial<T>);
       return Promise.resolve();
     }
@@ -54,6 +60,7 @@ export const asyncStart = <T extends {}>(
         document.removeEventListener("visibilitychange", finishWhenSkipped);
         unsubscribe();
         unregisterReset();
+        unregisterSettlement();
         unsubscribeBarrier();
       };
 
@@ -123,6 +130,8 @@ export const asyncStart = <T extends {}>(
         "presentation",
       );
       const unsubscribeBarrier = subscribeBarrierArrived(onBarrier);
+      const unregisterSettlement =
+        registerPresentationSettlement(stopAndSetEnd);
 
       launch(config);
     });
