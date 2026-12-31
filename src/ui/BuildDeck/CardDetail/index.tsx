@@ -1,3 +1,4 @@
+import { ApartmentOutlined } from "@ant-design/icons";
 import classNames from "classnames";
 import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
@@ -35,6 +36,7 @@ interface CardDetailProps {
   notice?: string;
   open: boolean;
   onClose?: () => void;
+  onRelated?: (card: CardMeta) => void;
   portraitAction?: React.ReactNode;
   renderFooter?: (card: CardMeta) => React.ReactNode;
 }
@@ -72,6 +74,7 @@ const CardDetailContent = ({
   notice,
   open,
   onClose,
+  onRelated,
   portraitAction,
   renderFooter,
   compact,
@@ -206,6 +209,18 @@ const CardDetailContent = ({
     </a>
   );
   const title = <span data-testid="deck-card-detail-name">{text.name}</span>;
+  const relatedButton = onRelated && !notice && text.name && (
+    <Button
+      className={editorStyles.related}
+      icon={<ApartmentOutlined />}
+      onClick={() => {
+        if (compact) onClose?.();
+        onRelated(card);
+      }}
+    >
+      {i18n("BuildDeck:RelatedCards")}
+    </Button>
+  );
   const closeButton = onClose && (
     <Button
       className={styles["btn-close"]}
@@ -226,6 +241,7 @@ const CardDetailContent = ({
       title={title}
       actions={
         <>
+          {relatedButton}
           {portraitAction}
           {closeButton}
         </>
@@ -239,6 +255,7 @@ const CardDetailContent = ({
       {closeButton}
       {artwork}
       <div className={styles.title}>{title}</div>
+      {relatedButton}
       <ScrollableArea>
         <Descriptions items={items} />
         <Descriptions items={effects} />

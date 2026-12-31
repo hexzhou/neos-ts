@@ -81,12 +81,11 @@ import { useRequireLogin } from "@/ui/Shared/useRequireLogin";
 import { TrainingModal } from "@/ui/Training/TrainingModal";
 
 import { CardDetail } from "./CardDetail";
-import { DeckDatabase } from "./DeckDatabase";
+import { DeckDatabase, type RelatedRequest } from "./DeckDatabase";
 import { DeckSelect } from "./DeckSelect";
 import styles from "./index.module.scss";
 import { editDeckStore, hasDeckEdits } from "./store";
-import { DeckTour, type Step, steps } from "./Tour";
-import { hasSeenDeckTour } from "./Tour/firstVisit";
+import { DeckTour, deckTourPreference, type Step, steps } from "./Tour";
 import { useAddCard } from "./useAddCard";
 import {
   copyDeckToClipboard,
@@ -163,7 +162,7 @@ const Workbench = () => {
   const [tour, setTour] = useState<
     { step: Step; automatic: boolean } | undefined
   >(() =>
-    initStore.sqlite.progress === 1 && !hasSeenDeckTour()
+    initStore.sqlite.progress === 1 && !deckTourPreference.hasSeen()
       ? { step: steps[0], automatic: true }
       : undefined,
   );
@@ -172,9 +171,12 @@ const Workbench = () => {
   const [requestedDatabaseTab, requestDatabaseTab] = useState<{
     showDecks: boolean;
   }>();
+  const [related, setRelated] = useState<RelatedRequest>();
+  const returnToSearch = useCallback(() => setRelated(undefined), []);
   const startButton = useRef<HTMLButtonElement>(null);
   const visit = useCallback((next?: Step, automatic = false) => {
     if (next) {
+      setRelated(undefined);
       selectedCard.open = false;
       if (next === "Search" || next === "Add" || next === "Filter")
         requestDatabaseTab({ showDecks: false });
@@ -203,7 +205,7 @@ const Workbench = () => {
   useEffect(() => {
     if (progress !== 1 || consideredAutoTour.current) return;
     consideredAutoTour.current = true;
-    if (!hasSeenDeckTour()) visit(steps[0], true);
+    if (!deckTourPreference.hasSeen()) visit(steps[0], true);
   }, [progress, visit]);
   useEffect(() => {
     if (tour?.automatic) selectedCard.open = false;
@@ -337,7 +339,16 @@ const Workbench = () => {
               else return false;
             }}
           />
-          <HigherCardDetail />
+          <HigherCardDetail
+            onRelated={
+              step
+                ? undefined
+                : (card) => {
+                    requestDatabaseTab({ showDecks: false });
+                    setRelated({ id: card.id, name: card.text.name });
+                  }
+            }
+          />
         </div>
         <div className={styles.content}>
           {progress === 1 ? (
@@ -364,6 +375,8 @@ const Workbench = () => {
                 <DeckDatabase
                   requestedTab={requestedDatabaseTab}
                   guideAdd={step === "Add"}
+                  related={related}
+                  onReturn={returnToSearch}
                 />
               </div>
             </>
@@ -852,7 +865,9 @@ const CardQuantities = ({
   });
 };
 
-const HigherCardDetail: React.FC = () => {
+const HigherCardDetail: React.FC<{
+  onRelated?: (card: CardMeta) => void;
+}> = ({ onRelated }) => {
   const { id, open } = useSnapshot(selectedCard);
   const selection = useSnapshot(banlistStore);
   const { environment, pool1103 } = selection;
@@ -881,6 +896,7 @@ const HigherCardDetail: React.FC = () => {
     <CardDetail
       open={open}
       code={id}
+      onRelated={onRelated}
       override={card}
       hideArtwork={historical && !historicalCard}
       notice={notice}

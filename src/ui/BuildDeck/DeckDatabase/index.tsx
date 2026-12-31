@@ -1,5 +1,6 @@
 import {
   AppstoreOutlined,
+  ArrowLeftOutlined,
   CloudOutlined,
   DeleteOutlined,
   FilterOutlined,
@@ -48,6 +49,12 @@ import { editDeckStore } from "../store";
 import { focusAtCurrentZoom } from "../utils";
 import { CardResults } from "./CardResults";
 import { DeckResults } from "./DeckResults";
+import { RelatedResults } from "./RelatedResults";
+
+export interface RelatedRequest {
+  id: number;
+  name?: string;
+}
 
 const EMPTY_RESULTS: readonly CardMeta[] = [];
 const defaultSort = (a: CardMeta, b: CardMeta) => a.id - b.id;
@@ -84,7 +91,9 @@ function sameSearchPool(a: SearchPool, b: SearchPool) {
 export const DeckDatabase: React.FC<{
   requestedTab?: { showDecks: boolean };
   guideAdd: boolean;
-}> = memo(({ requestedTab, guideAdd }) => {
+  related?: RelatedRequest;
+  onReturn: () => void;
+}> = memo(({ requestedTab, guideAdd, related, onReturn }) => {
   const [tab, setTab] = useState({
     request: requestedTab,
     showDecks: requestedTab?.showDecks ?? false,
@@ -197,6 +206,20 @@ export const DeckDatabase: React.FC<{
     sameSearchPool(searchBatch.pool, { environment, pool408, pool1103 });
   const pendingSearch =
     !currentPool || (searchBatch?.sequence ?? 0) < requestedSearch;
+  const [fullBatch, setFullBatch] = useState<Omit<SearchBatch, "sequence">>();
+  const needsCatalog = !!related;
+  const catalog = useMemo(() => {
+    if (
+      !needsCatalog ||
+      !fullBatch ||
+      !sameSearchPool(fullBatch.pool, banlistStore)
+    )
+      return;
+    return fullBatch.cards.filter(
+      (card) =>
+        !isToken(card.data.type ?? 0) && inDeckPool(card, fullBatch.pool),
+    );
+  }, [needsCatalog, fullBatch, environment, pool408, pool1103]);
   const searchCardResult = useMemo(() => {
     if (!currentPool || !searchBatch?.cards.length) return EMPTY_RESULTS;
     return searchBatch.cards
@@ -238,6 +261,8 @@ export const DeckDatabase: React.FC<{
       if (!isCurrent()) return;
       const next = { sequence, pool, cards };
       startTransition(() => {
+        if (!cardQuery && isEqual(conditions, emptySearchConditions))
+          setFullBatch(next);
         setSearchBatch((previous) =>
           previous && previous.sequence > sequence ? previous : next,
         );
@@ -309,7 +334,57 @@ export const DeckDatabase: React.FC<{
     const viewport = getScrollElement();
     if (viewport) viewport.scrollTop = 0;
   }, [getScrollElement]);
-  const { t: i18n } = useTranslation("BuildDeck");
+  // Each explicit request should reveal the results, even for the same ID.
+  const source = showMdproDecks ? undefined : related;
+  // 筛选结果不能用作关联卡索引。只在需要且未命中空查询缓存时读取完整卡池。
+  useEffect(() => {
+    if (
+      !source ||
+      catalog ||
+      issue ||
+      (pendingSearch &&
+        !cardQuery &&
+        isEqual(searchConditions, emptySearchConditions))
+    )
+      return;
+    let active = true;
+    const pool = readSearchPool();
+    const params = { query: "", conditions: emptySearchConditions };
+    const load = async () =>
+      pool.environment === "1103"
+        ? pool.pool1103?.search(params) ?? EMPTY_RESULTS
+        : searchCardAsync(params);
+    void load()
+      .catch(() => EMPTY_RESULTS)
+      .then((cards) => {
+        if (active && sameSearchPool(pool, banlistStore))
+          setFullBatch({ pool, cards });
+      });
+    return () => {
+      active = false;
+    };
+  }, [
+    source,
+    catalog,
+    issue,
+    environment,
+    pool408,
+    pool1103,
+    pendingSearch,
+    cardQuery,
+    searchConditions,
+  ]);
+  const sourceName = useMemo(() => {
+    if (!source) return undefined;
+    return (
+      catalog?.find((card) => card.id === source.id)?.text.name ?? source.name
+    );
+  }, [source, catalog]);
+  const relatedHeader = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    scrollToTop();
+    if (source) relatedHeader.current?.scrollIntoView({ block: "start" });
+  }, [source, scrollToTop]);
   return (
     <div className={styles.container} ref={dropRef}>
       {filterOpen && (
@@ -323,11 +398,7 @@ export const DeckDatabase: React.FC<{
           onCancel={closeFilter}
         />
       )}
-      <div
-        className={styles.sourceTabs}
-        role="group"
-        aria-label={i18n("Source")}
-      >
+      <div className={styles.sourceTabs} role="group" aria-label={t("Source")}>
         <button
           type="button"
           data-tour="cards"
@@ -335,7 +406,7 @@ export const DeckDatabase: React.FC<{
           onClick={() => setShowMdproDecks(false)}
         >
           <AppstoreOutlined aria-hidden />
-          {i18n("CardDatabase")}
+          {t("CardDatabase")}
         </button>
         <button
           type="button"
@@ -344,17 +415,33 @@ export const DeckDatabase: React.FC<{
           onClick={() => setShowMdproDecks(true)}
         >
           <CloudOutlined aria-hidden />
-          {i18n("MDProOnlineDeck")}
+          {t("MDProOnlineDeck")}
         </button>
       </div>
+      {source && (
+        <div
+          className={styles.relatedHeader}
+          ref={relatedHeader}
+          data-testid="related-source"
+        >
+          <div>
+            <span>{t("RelatedCards")}</span>
+            <strong>{sourceName}</strong>
+          </div>
+          <Button icon={<ArrowLeftOutlined />} onClick={onReturn}>
+            {t("ReturnToSearch")}
+          </Button>
+        </div>
+      )}
       <div
+        hidden={!!source}
         data-tour="query"
         className={`${styles.title} ${styles["database-title"]}`}
       >
         <Input
           ref={keywordInput}
           data-testid="deck-search-input"
-          placeholder={i18n("KeywordsPlaceholder")}
+          placeholder={t("KeywordsPlaceholder")}
           onMouseDown={focusAtCurrentZoom}
           variant="borderless"
           suffix={
@@ -362,7 +449,7 @@ export const DeckDatabase: React.FC<{
               data-testid="deck-search-submit"
               type="text"
               icon={<SearchOutlined />}
-              aria-label={i18n("Search")}
+              aria-label={t("Search")}
               onClick={() => handleSearch()}
             />
           }
@@ -372,13 +459,15 @@ export const DeckDatabase: React.FC<{
           allowClear
         />
       </div>
-      <div className={styles["select-btns"]}>
+      <div hidden={!!source} className={styles["select-btns"]}>
         {!showMdproDecks && (
           <Checkbox
             className={styles["search-name-only"]}
             data-testid="deck-search-name-only"
             checked={namesOnly}
-            onChange={(event) => setNamesOnly(event.target.checked)}
+            onChange={(event) => {
+              setNamesOnly(event.target.checked);
+            }}
           >
             {t("SearchNameOnly")}
           </Checkbox>
@@ -391,8 +480,8 @@ export const DeckDatabase: React.FC<{
             style={{ width: "100%" }}
             value={onlyMine ? "mine" : "all"}
             options={[
-              { value: "mine", label: i18n("OnlyShowDecksIUploaded") },
-              { value: "all", label: i18n("ShowAllOnlineDecks") },
+              { value: "mine", label: t("OnlyShowDecksIUploaded") },
+              { value: "all", label: t("ShowAllOnlineDecks") },
             ]}
             onChange={(value) => {
               if (value === "mine" && !requireLogin("EditorCloud")) return;
@@ -411,12 +500,12 @@ export const DeckDatabase: React.FC<{
             icon={<FilterOutlined />}
             onClick={() => setFilterOpen(true)}
           >
-            {i18n("Filter")}
+            {t("Filter")}
           </Button>
         )}
         {showMdproDecks ? (
           <span className={styles.resultCount}>
-            {i18n("ResultCount", { count: total })}
+            {t("ResultCount", { count: total })}
           </span>
         ) : (
           <>
@@ -431,7 +520,7 @@ export const DeckDatabase: React.FC<{
                 icon={<SortAscendingOutlined />}
               >
                 <span>
-                  {i18n("SortBy")}
+                  {t("SortBy")}
                   <span className={styles["search-count"]}>
                     ({searchCardResult.length})
                   </span>
@@ -448,7 +537,7 @@ export const DeckDatabase: React.FC<{
                 handleSearch(emptySearchConditions);
               }}
             >
-              {i18n("Reset")}
+              {t("Reset")}
             </Button>
           </>
         )}
@@ -468,6 +557,17 @@ export const DeckDatabase: React.FC<{
             </div>
           ) : issue ? (
             <Loading />
+          ) : source ? (
+            catalog ? (
+              <RelatedResults
+                catalog={catalog}
+                source={source.id}
+                scrollToTop={scrollToTop}
+                getScrollElement={getScrollElement}
+              />
+            ) : (
+              <Loading />
+            )
           ) : (
             <div
               style={{ display: "contents" }}

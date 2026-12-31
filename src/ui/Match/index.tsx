@@ -55,6 +55,7 @@ import {
   type RoomDraft,
   useCustomRoomDraft,
 } from "./MatchModal";
+import { MatchTour } from "./MatchTour";
 import { ReplayModal, replayOpen } from "./ReplayModal";
 import { SinglePlayerContent } from "./SinglePlayerContent";
 import { connectSrvpro, disconnectSession } from "./util";
@@ -300,13 +301,16 @@ export const Component: React.FC = () => {
 
   return (
     <>
-      <div className={styles.container}>
+      <div className={styles.container} data-tour-viewport>
         <div className={styles.wrap}>
           <header className={styles.header}>
-            <h1>
-              {i18n("LobbyTitle")}
-              <img src={`${assetsPath}/neos-logo.svg`} alt="" />
-            </h1>
+            <div className={styles.heading}>
+              <h1>
+                {i18n("LobbyTitle")}
+                <img src={`${assetsPath}/neos-logo.svg`} alt="" />
+              </h1>
+              <MatchTour ready={inLobby && ready} />
+            </div>
             <div className={styles.deckTools}>
               <DeckLibraryPicker
                 testId="match-deck-select"
@@ -320,6 +324,7 @@ export const Component: React.FC = () => {
           </header>
           <div className={styles.queues}>
             <Mode
+              testId="match-mode-competitive"
               title={i18n("MCCompetitiveMatchmakingTitle")}
               desc={queueStatus ?? i18n("MCCompetitiveMatchmakingDesc")}
               disabled={!ready}
@@ -334,6 +339,7 @@ export const Component: React.FC = () => {
               onClick={onCompetitiveMatch}
             />
             <Mode
+              testId="match-mode-casual"
               title={i18n("MCCasualMatchmakingTitle")}
               desc={queueStatus ?? i18n("MCCasualMatchmakingDesc")}
               disabled={!ready}

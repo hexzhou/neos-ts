@@ -1,6 +1,8 @@
 .item {
-  display: flex;
+  display: grid;
+  grid-template-columns: max(60px, 20%) minmax(0, 1fr);
   align-items: center;
+  row-gap: 6px;
   .item-name {
     display: flex;
     gap: 4px;
@@ -9,8 +11,41 @@
     padding-right: 6px;
     white-space: nowrap;
   }
-  > :last-child {
+  > :not(.item-name) {
+    grid-column: 2;
     min-width: 0;
+  }
+}
+
+.typeMatch {
+  display: flex;
+  justify-self: start;
+  padding: 2px;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  background: var(--field-glass);
+  button {
+    padding: 4px 12px;
+    min-height: 32px;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--muted);
+    font: 600 14px/1.3 system-ui;
+    &:enabled {
+      cursor: pointer;
+    }
+    &:enabled:hover {
+      background: var(--hover);
+    }
+    &[aria-pressed="true"] {
+      color: var(--ink-light);
+      border-color: var(--signal);
+      background: var(--raised);
+    }
+    &:disabled {
+      opacity: 0.65;
+    }
   }
 }
 

@@ -29,6 +29,7 @@ import {
   stableView,
   watchFields,
 } from "../publishedDuel";
+import { FpsCounter } from "./FpsCounter";
 import styles from "./index.module.scss";
 import { playerTimer } from "./playerTimer";
 import { useClockNow } from "./useClockNow";
@@ -81,6 +82,7 @@ const lifeView = createPublishedDuelSource(
 export const LifeBar: React.FC = () => {
   const [players, setPlayers] = useState<HTMLDivElement | null>(null);
   usePanelBounds(players, "--duel-player-edge");
+  const { showFps } = useSnapshot(settingStore.duel);
   const {
     init,
     clock,
@@ -121,6 +123,7 @@ export const LifeBar: React.FC = () => {
         isMe={true}
         hints={hints[me] ?? noHints}
       />
+      {showFps && <FpsCounter />}
     </div>,
     getPortalRoot(),
   );

@@ -2,7 +2,7 @@ import { useConfig } from "@/config";
 import { fetchCardResource } from "@/infra/cardResource";
 import { getCardResourceLocale } from "@/infra/language";
 
-import { fetchCard, getCardStr } from "./cards";
+import { fetchCardReadonly, getCardStr } from "./cards";
 import { DESCRIPTION_LIMIT } from "./releasedCardCodeMap";
 
 export { DESCRIPTION_LIMIT };
@@ -10,18 +10,27 @@ export { DESCRIPTION_LIMIT };
 const stringsByLocale = new Map<string, Map<string, string>>();
 const { stringsUrl } = useConfig();
 
+const setsByLocale = new Map<string, ReadonlyMap<number, string>>();
+
+export function getSetNames(): ReadonlyMap<number, string> {
+  return setsByLocale.get(getCardResourceLocale()) ?? new Map();
+}
+
 export async function initStrings() {
   const locale = getCardResourceLocale();
   const url = stringsUrl.replace("zh-CN", locale);
   const text = await (await fetchCardResource(url)).text();
   const strings = new Map<string, string>();
+  const sets = new Map<number, string>();
   for (const line of text.split(/\r?\n/)) {
-    const match = /^(!system|!victory|!counter)\s+(\S+)\s+(.+)$/.exec(
+    const match = /^(!system|!victory|!counter|!setname)\s+(\S+)\s+(.+)$/.exec(
       line.trim(),
     );
     if (!match) continue;
-    strings.set(match[1] + "_" + match[2], match[3]);
+    if (match[1] === "!setname") sets.set(Number(match[2]), match[3]);
+    else strings.set(match[1] + "_" + match[2], match[3]);
   }
+  setsByLocale.set(locale, sets);
   stringsByLocale.set(locale, strings);
 }
 
@@ -50,6 +59,6 @@ export function getStrings(description: number): string {
     const code = description >>> 4;
     const index = description & 0xf;
 
-    return getCardStr(fetchCard(code), index) ?? "[?]";
+    return getCardStr(fetchCardReadonly(code), index) ?? "[?]";
   }
 }

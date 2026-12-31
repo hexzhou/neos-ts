@@ -99,6 +99,7 @@ export function DeckEditButton({
   const navigate = useNavigate();
   return (
     <Button
+      data-testid="deck-edit"
       className={styles.deckEdit}
       icon={<EditOutlined />}
       onClick={() => {

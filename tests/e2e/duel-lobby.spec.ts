@@ -27,11 +27,16 @@ import { CTOS_JOIN_GAME } from "../../src/api/ocgcore/ocgAdapter/protoDecl";
 import { returningDeckEditor } from "./helpers/deckTour";
 import { expectDialogScroll } from "./helpers/dialog-geometry";
 import { readYdkDeck } from "./helpers/live";
-import { mockLobbyResources, mockLobbySignIn } from "./helpers/lobbyResources";
+import {
+  mockLobbyResources,
+  mockLobbySignIn,
+  returningLobby,
+} from "./helpers/lobbyResources";
 import { serverReplayPayload } from "./helpers/serverReplay";
 import { continueLocalRoute, test } from "./offline";
 
 test.beforeEach(returningDeckEditor);
+test.beforeEach(returningLobby);
 
 test("Safari and the web app manifest share a full-size Home Screen icon", async ({
   page,

@@ -5483,6 +5483,12 @@ bridgeTest(
     );
     expect(bounds).toBeLessThan((await pet.boundingBox())!.y);
 
+    await page.evaluate(async () => {
+      const { settingStore } = await import(
+        "/src/stores/settingStore/index.ts"
+      );
+      settingStore.saveDuelConfig({ showFps: true });
+    });
     await page.setViewportSize({ width: 1000, height: 280 });
     const inspector = page.locator(
       ".duel-inspection-detail .neos-drawer-content",
@@ -5491,6 +5497,8 @@ bridgeTest(
     const box = (await inspector.boundingBox())!;
     expect(box.height).toBeGreaterThanOrEqual(120);
     expect((await pet.boundingBox())!.x).toBeGreaterThan(box.x + box.width);
+    const fps = (await page.getByTestId("duel-fps").boundingBox())!;
+    expect((await pet.boundingBox())!.y).toBeGreaterThan(fps.y + fps.height);
     await expect(stopButton(page)).toBeVisible();
     if (process.env.AGENT_EVIDENCE)
       await page.screenshot({

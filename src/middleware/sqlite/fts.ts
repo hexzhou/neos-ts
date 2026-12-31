@@ -4,6 +4,9 @@ import type { Database } from "sql.js";
 
 import type { CardData, CardMeta, CardText } from "@/api/cards";
 import { constructCardMeta } from "@/api/ocgcore/cardSources";
+
+import { typeCondition, type TypeMatch } from "./typeCondition";
+
 const TYPE_MONSTER = 0x1;
 
 /** 过滤条件 */
@@ -11,6 +14,7 @@ export interface FtsConditions {
   levels: number[]; // 星阶/link值
   lscales: number[]; // 左刻度
   types: number[]; // 卡片类型
+  typeMatch?: TypeMatch;
   races: number[]; // 种族
   attributes: number[]; // 属性
   atk: { min: number | null; max: number | null }; // 攻击力区间
@@ -35,6 +39,7 @@ export const emptySearchConditions: FtsConditions = {
   races: [],
   attributes: [],
   types: [],
+  typeMatch: "any",
 };
 
 export interface FtsParams {
@@ -81,9 +86,6 @@ function getFtsCondtions(conditions: FtsConditions): string {
   const { types, levels, lscales, atk, def, races, attributes } = conditions;
   const assertMonster = `(type & ${TYPE_MONSTER}) > 0`;
 
-  const typesCondition = types
-    .map((type) => `(type & ${type}) > 0`)
-    .join(" OR ");
   const levelsCondition = levels
     .map((level) => `(level & 0xff) = ${level}`)
     .join(" OR ");
@@ -110,7 +112,7 @@ function getFtsCondtions(conditions: FtsConditions): string {
     .join(" OR ");
 
   const merged = [
-    typesCondition,
+    typeCondition(types, conditions.typeMatch),
     levelsCondition,
     lscalesCondition,
     atkCondition,
