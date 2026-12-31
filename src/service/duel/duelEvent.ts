@@ -1,7 +1,7 @@
 import { ygopro } from "@/api";
 import type { DuelEvent } from "@/api/ocgcore/protocol";
 import type { Container } from "@/container";
-import { AudioActionType, playEffect } from "@/infra/audio";
+import { AudioActionType } from "@/infra/audio";
 import { liveProgress } from "@/infra/diagnostics";
 import { duelAnimation } from "@/infra/duelAnimation";
 import i18next from "@/infra/i18n";
@@ -22,7 +22,7 @@ function updateDescription(
 }
 
 export default async (container: Container, event: DuelEvent) => {
-  const { cardStore, matStore, historyStore } = container.context;
+  const { cardStore, matStore, historyStore, presentation } = container.context;
   if (event.kind === "card-hint") {
     const card = cardStore.find(event.location);
     if (!card) return;
@@ -56,21 +56,23 @@ export default async (container: Container, event: DuelEvent) => {
     const entry = matStore.chainCards[event.index - 1];
     if (!entry || entry.solved) return;
     if (event.stage === "built") {
-      entry.building = true;
-      // 短闪与发动收回并行，不另加协议等待。
-      presentationDelay(duelAnimation.chain.built)
-        .then(() => {
-          if (matStore.chainCards[event.index - 1] === entry)
-            entry.building = false;
+      presentation
+        .run(() => {
+          entry.building = true;
+          // 短闪与发动收回并行，不另加协议等待。
+          return presentationDelay(duelAnimation.chain.built).then(() => {
+            if (matStore.chainCards[event.index - 1] === entry)
+              entry.building = false;
+          });
         })
-        .catch((error: unknown) =>
+        ?.catch((error: unknown) =>
           console.warn("Unable to finish chain highlight", error),
         );
     } else {
       for (const item of matStore.chainCards) item.resolving = false;
       entry.building = false;
       entry.resolving = true;
-      await presentationDelay(duelAnimation.chain.solving);
+      await presentation.delay(duelAnimation.chain.solving);
     }
   } else if (event.kind === "chain-result") {
     const entry = matStore.chainCards[event.index - 1];
@@ -83,10 +85,10 @@ export default async (container: Container, event: DuelEvent) => {
     }`;
     matStore.hint.esHint = text;
     historyStore.putHint(container.context, entry.controller, text, entry.code);
-    playEffect(AudioActionType.SOUND_INFO);
+    presentation.sound(AudioActionType.SOUND_INFO);
     if (!entry.resolving) {
       entry.resolving = true;
-      await presentationDelay(duelAnimation.chain.solving);
+      await presentation.delay(duelAnimation.chain.solving);
       entry.resolving = false;
     }
   }

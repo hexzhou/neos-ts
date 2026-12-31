@@ -93,6 +93,7 @@ export class SharedAudioEngine {
     buffer: AudioBuffer;
     requestedAt: number;
     sequence: number;
+    distinct: boolean;
   };
   private effectsActive = false;
   private gestureTarget?: EventTargetLike;
@@ -261,14 +262,14 @@ export class SharedAudioEngine {
   }
 
   /** 在手势栈中发起恢复，序号和有效期均从触发时算起，避免旧音效后解码先播放。 */
-  public beginEffect() {
+  public beginEffect(distinct = false) {
     const ctx = this.getContext();
     const sequence = ++this.effectSequence;
     this.pendingEffect = undefined;
     const requestedAt = Date.now();
     const paused = isPausedState(ctx?.state);
     const resume = paused ? this.resumeContext() : undefined;
-    return { sequence, requestedAt, paused, resume };
+    return { sequence, requestedAt, paused, resume, distinct };
   }
 
   public playEffectBuffer(
@@ -287,7 +288,12 @@ export class SharedAudioEngine {
     this.effectsActive = true;
     if (isPausedState(ctx.state)) {
       this.attachUnlockListeners();
-      this.pendingEffect = { buffer, requestedAt, sequence };
+      this.pendingEffect = {
+        buffer,
+        requestedAt,
+        sequence,
+        distinct: request.distinct,
+      };
       const unlocking = resume ?? this.resumeContext();
       // 恢复结束后若仍未解锁，不把这次音效留到下一次手势。
       void Promise.resolve(unlocking).then(() => {
@@ -296,7 +302,7 @@ export class SharedAudioEngine {
       });
       return null;
     }
-    return this.startEffect(buffer);
+    return this.startEffect(buffer, request.distinct);
   }
 
   private flushPendingEffect() {
@@ -309,20 +315,21 @@ export class SharedAudioEngine {
       pending.sequence === this.effectSequence &&
       Date.now() - pending.requestedAt <= EFFECT_UNLOCK_WINDOW_MS
     ) {
-      this.startEffect(pending.buffer);
+      this.startEffect(pending.buffer, pending.distinct);
     }
   }
 
-  private startEffect(buffer: AudioBuffer) {
+  private startEffect(buffer: AudioBuffer, distinct: boolean) {
     const ctx = this.ctx;
     const gain = this.effectGainNode;
     if (!ctx || ctx.state !== "running" || !gain) return null;
-    const now = performance.now();
-    if (
-      this.activeEffectSources.size >= MAX_EFFECT_SOURCES ||
-      now - (this.lastEffectStart.get(buffer) ?? -Infinity) < EFFECT_COOLDOWN_MS
-    )
-      return null;
+    if (this.activeEffectSources.size >= MAX_EFFECT_SOURCES) return null;
+    // 按音频时钟限流，不受页面时钟重置或暂停的影响。独立事件错峰播，重复触发仍丢弃。
+    const now = ctx.currentTime * 1000;
+    const next =
+      (this.lastEffectStart.get(buffer) ?? -Infinity) + EFFECT_COOLDOWN_MS;
+    if (now < next && !distinct) return null;
+    const startAt = Math.max(now, next);
     const source = ctx.createBufferSource();
     source.buffer = buffer;
     source.connect?.(gain);
@@ -339,8 +346,8 @@ export class SharedAudioEngine {
     };
     source.addEventListener?.("ended", handleEnded);
     try {
-      source.start?.();
-      this.lastEffectStart.set(buffer, now);
+      source.start?.(startAt / 1000);
+      this.lastEffectStart.set(buffer, startAt);
     } catch (error) {
       handleEnded();
       throw error;

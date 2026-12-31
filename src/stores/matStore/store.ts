@@ -6,7 +6,7 @@ import { ygopro } from "@/api";
 import { ActiveActionProcess } from "../activeActionProcess";
 import { BattlePresentation } from "../battlePresentation";
 import type { CardType } from "../cardStore";
-import { registerDuelDialogReset, runDuelCleanup } from "../duelDialogs";
+import { type DuelScope, runDuelCleanup, uiScope } from "../duelDialogs";
 import type { DuelHint } from "../plainDuelState";
 import { type NeosStore } from "../shared";
 import { remainingTime } from "./clock";
@@ -16,15 +16,6 @@ import {
   MatState,
   type PendingAuthoritativeTimeLimit,
 } from "./types";
-
-/**
- * 根据controller判断是自己还是对方。
- * 这个无需export，尽量逻辑收拢在store内部。
- */
-const getWhom = (controller: number): "me" | "op" =>
-  isMe(controller) ? "me" : "op";
-
-let preservingStartGeneration: number | null = null;
 
 /**
  * 按 decodeGame.ts 与 start.ts 规范将 MSG_START 的原始 playerType 转换为权威 selfType：
@@ -80,18 +71,6 @@ const defaultInitInfo = {
   extraSize: 0,
 };
 
-const initInfo: MatState["initInfo"] = proxy({
-  me: { ...defaultInitInfo },
-  op: { ...defaultInitInfo },
-  of: (controller: number) => initInfo[getWhom(controller)],
-  set: (controller: number, obj: Partial<InitInfo>) => {
-    initInfo[getWhom(controller)] = {
-      ...initInfo[getWhom(controller)],
-      ...obj,
-    };
-  },
-});
-
 interface OrderedTimeLimits
   extends Omit<MatState["timeLimits"], "set" | "stageAuthoritative"> {
   pendingAuthoritative:
@@ -113,197 +92,220 @@ interface InitialMatState
   hint: DuelHint;
 }
 
-const initialState: InitialMatState = {
-  chains: [],
-  attackMessage: null,
-  attackDeclaration: null,
-  chainCards: [],
-  playerHints: {},
-  timeLimits: {
-    activePlayer: null,
-    receivedAt: 0,
-    limit: 0,
-    pendingAuthoritative: null,
-    authoritativeSelfType: ygopro.StocTypeChange.SelfType.UNKNOWN,
-    authoritativeTagSeats: undefined,
-    authoritativeGeneration: 0,
-    consumedGeneration: 0,
-    // 时间限制
-    me: -1,
-    op: -1,
-    of: (controller: number) => matStore.timeLimits[getWhom(controller)],
-    set: (controller, time, packetSeq) => {
-      matStore.stopClock();
-      const clock = matStore.timeLimits;
-      clock[getWhom(controller)] = Math.max(0, time);
-      clock.limit = Math.max(clock.limit, time);
-      // 较早的重置只更新基准，较晚到达的读秒仍等到交互开始再激活。
-      const pendingSeq = clock.pendingAuthoritative?.packetSeq;
-      if (
-        packetSeq !== undefined &&
-        pendingSeq !== undefined &&
-        pendingSeq > packetSeq
-      )
-        return;
-      clock.pendingAuthoritative = null;
-      clock.activePlayer = controller;
-      clock.receivedAt = Date.now();
-    },
-    noteAuthoritativeStart: (selfType: number, tagSeats?: [number, number]) => {
-      const nextGen = matStore.timeLimits.authoritativeGeneration + 1;
-      matStore.timeLimits.authoritativeGeneration = nextGen;
-      matStore.timeLimits.authoritativeSelfType = selfType;
-      matStore.timeLimits.authoritativeTagSeats = tagSeats
-        ? [tagSeats[0], tagSeats[1]]
-        : undefined;
-      const pending = matStore.timeLimits.pendingAuthoritative;
-      if (pending && (pending.generation ?? 0) < nextGen) {
-        matStore.timeLimits.pendingAuthoritative = null;
-      }
-      return nextGen;
-    },
-    noteAuthoritativeTagSwap: (side: number) => {
-      const seats = matStore.timeLimits.authoritativeTagSeats;
-      if (seats && (side === 0 || side === 1)) {
-        seats[side] ^= 1;
-      }
-    },
-    resetAuthoritative: () => {
-      matStore.timeLimits.authoritativeSelfType =
-        ygopro.StocTypeChange.SelfType.UNKNOWN;
-      matStore.timeLimits.authoritativeTagSeats = undefined;
-      matStore.timeLimits.authoritativeGeneration = 0;
-      matStore.timeLimits.consumedGeneration = 0;
-      matStore.timeLimits.pendingAuthoritative = null;
-    },
-    stageAuthoritative: (
-      controller: number,
-      leftTime: number,
-      serverArrivedAt: number,
-      generation = matStore.timeLimits.authoritativeGeneration,
-      packetSeq,
-    ) => {
-      const clamped = Math.max(0, leftTime);
-      matStore.timeLimits.pendingAuthoritative = {
-        player: controller,
-        leftTime: clamped,
-        serverArrivedAt,
-        generation,
-        packetSeq,
+function createInitialState(owner: () => MatStore) {
+  const getWhom = (controller: number) =>
+    isMe(controller, owner()) ? "me" : "op";
+  const initInfo: MatState["initInfo"] = proxy({
+    me: { ...defaultInitInfo },
+    op: { ...defaultInitInfo },
+    of: (controller: number) => initInfo[getWhom(controller)],
+    set: (controller: number, obj: Partial<InitInfo>) => {
+      initInfo[getWhom(controller)] = {
+        ...initInfo[getWhom(controller)],
+        ...obj,
       };
-      matStore.timeLimits.limit = Math.max(matStore.timeLimits.limit, clamped);
     },
-    activatePendingAuthoritative: (
-      nowPerf = typeof performance !== "undefined"
-        ? performance.now()
-        : Date.now(),
-      nowWall = Date.now(),
-    ) => {
-      const pending = matStore.timeLimits.pendingAuthoritative;
-      if (!pending) return false;
-      if (
-        pending.generation !== undefined &&
-        pending.generation > matStore.timeLimits.consumedGeneration
-      ) {
-        // 所属新局的 MSG_START 尚未完成异步初始化，继续暂挂直至新局开局就绪。
-        return false;
-      }
-      matStore.timeLimits.pendingAuthoritative = null;
-      const elapsedMs = Math.max(0, nowPerf - pending.serverArrivedAt);
-      const elapsedSec = Math.floor(elapsedMs / 1000);
-      const effectiveLeft = Math.max(0, pending.leftTime - elapsedSec);
-      const remainderMs = elapsedMs % 1000;
-      matStore.stopClock();
-      matStore.timeLimits[getWhom(pending.player)] = effectiveLeft;
-      matStore.timeLimits.limit = Math.max(
-        matStore.timeLimits.limit,
-        pending.leftTime,
-      );
-      matStore.timeLimits.activePlayer = pending.player;
-      matStore.timeLimits.receivedAt = nowWall - remainderMs;
-      return true;
+  });
+
+  const initialState: InitialMatState = {
+    chains: [],
+    attackMessage: null,
+    attackDeclaration: null,
+    chainCards: [],
+    playerHints: {},
+    timeLimits: {
+      activePlayer: null,
+      receivedAt: 0,
+      limit: 0,
+      pendingAuthoritative: null,
+      authoritativeSelfType: ygopro.StocTypeChange.SelfType.UNKNOWN,
+      authoritativeTagSeats: undefined,
+      authoritativeGeneration: 0,
+      consumedGeneration: 0,
+      // 时间限制
+      me: -1,
+      op: -1,
+      of: (controller: number) => owner().timeLimits[getWhom(controller)],
+      set: (controller, time, packetSeq) => {
+        owner().stopClock();
+        const clock = owner().timeLimits;
+        clock[getWhom(controller)] = Math.max(0, time);
+        clock.limit = Math.max(clock.limit, time);
+        // 较早的重置只更新基准，较晚到达的读秒仍等到交互开始再激活。
+        const pendingSeq = clock.pendingAuthoritative?.packetSeq;
+        if (
+          packetSeq !== undefined &&
+          pendingSeq !== undefined &&
+          pendingSeq > packetSeq
+        )
+          return;
+        clock.pendingAuthoritative = null;
+        clock.activePlayer = controller;
+        clock.receivedAt = Date.now();
+      },
+      noteAuthoritativeStart: (
+        selfType: number,
+        tagSeats?: [number, number],
+      ) => {
+        const nextGen = owner().timeLimits.authoritativeGeneration + 1;
+        owner().timeLimits.authoritativeGeneration = nextGen;
+        owner().timeLimits.authoritativeSelfType = selfType;
+        owner().timeLimits.authoritativeTagSeats = tagSeats
+          ? [tagSeats[0], tagSeats[1]]
+          : undefined;
+        const pending = owner().timeLimits.pendingAuthoritative;
+        if (pending && (pending.generation ?? 0) < nextGen) {
+          owner().timeLimits.pendingAuthoritative = null;
+        }
+        return nextGen;
+      },
+      noteAuthoritativeTagSwap: (side: number) => {
+        const seats = owner().timeLimits.authoritativeTagSeats;
+        if (seats && (side === 0 || side === 1)) {
+          seats[side] ^= 1;
+        }
+      },
+      resetAuthoritative: () => {
+        owner().timeLimits.authoritativeSelfType =
+          ygopro.StocTypeChange.SelfType.UNKNOWN;
+        owner().timeLimits.authoritativeTagSeats = undefined;
+        owner().timeLimits.authoritativeGeneration = 0;
+        owner().timeLimits.consumedGeneration = 0;
+        owner().timeLimits.pendingAuthoritative = null;
+      },
+      stageAuthoritative: (
+        controller: number,
+        leftTime: number,
+        serverArrivedAt: number,
+        generation = owner().timeLimits.authoritativeGeneration,
+        packetSeq,
+      ) => {
+        const clamped = Math.max(0, leftTime);
+        owner().timeLimits.pendingAuthoritative = {
+          player: controller,
+          leftTime: clamped,
+          serverArrivedAt,
+          generation,
+          packetSeq,
+        };
+        owner().timeLimits.limit = Math.max(owner().timeLimits.limit, clamped);
+      },
+      activatePendingAuthoritative: (
+        nowPerf = typeof performance !== "undefined"
+          ? performance.now()
+          : Date.now(),
+        nowWall = Date.now(),
+      ) => {
+        const pending = owner().timeLimits.pendingAuthoritative;
+        if (!pending) return false;
+        if (
+          pending.generation !== undefined &&
+          pending.generation > owner().timeLimits.consumedGeneration
+        ) {
+          // 所属新局的 MSG_START 尚未完成异步初始化，继续暂挂直至新局开局就绪。
+          return false;
+        }
+        owner().timeLimits.pendingAuthoritative = null;
+        const elapsedMs = Math.max(0, nowPerf - pending.serverArrivedAt);
+        const elapsedSec = Math.floor(elapsedMs / 1000);
+        const effectiveLeft = Math.max(0, pending.leftTime - elapsedSec);
+        const remainderMs = elapsedMs % 1000;
+        owner().stopClock();
+        owner().timeLimits[getWhom(pending.player)] = effectiveLeft;
+        owner().timeLimits.limit = Math.max(
+          owner().timeLimits.limit,
+          pending.leftTime,
+        );
+        owner().timeLimits.activePlayer = pending.player;
+        owner().timeLimits.receivedAt = nowWall - remainderMs;
+        return true;
+      },
+      clearPendingAuthoritative: (force = false) => {
+        const pending = owner().timeLimits.pendingAuthoritative;
+        if (!pending) return;
+        if (
+          !force &&
+          pending.generation !== undefined &&
+          pending.generation > owner().timeLimits.consumedGeneration
+        ) {
+          // 异步队列清理旧局时保留已提前抵达的下一局首回合权威读秒。
+          return;
+        }
+        owner().timeLimits.pendingAuthoritative = null;
+      },
     },
-    clearPendingAuthoritative: (force = false) => {
-      const pending = matStore.timeLimits.pendingAuthoritative;
-      if (!pending) return;
-      if (
-        !force &&
-        pending.generation !== undefined &&
-        pending.generation > matStore.timeLimits.consumedGeneration
-      ) {
-        // 异步队列清理旧局时保留已提前抵达的下一局首回合权威读秒。
-        return;
-      }
-      matStore.timeLimits.pendingAuthoritative = null;
+    stopClock: () => {
+      const clock = owner().timeLimits;
+      if (clock.activePlayer === null) return;
+      const who = getWhom(clock.activePlayer);
+      clock[who] = remainingTime(clock[who], clock.receivedAt, Date.now());
+      clock.activePlayer = null;
     },
-  },
-  stopClock: () => {
-    const clock = matStore.timeLimits;
-    if (clock.activePlayer === null) return;
-    const who = getWhom(clock.activePlayer);
-    clock[who] = remainingTime(clock[who], clock.receivedAt, Date.now());
-    clock.activePlayer = null;
-  },
-  initInfo,
-  selfType: ygopro.StocTypeChange.SelfType.UNKNOWN,
-  waitingForPlayer: false,
-  hint: { code: -1 },
-  currentPlayer: -1,
-  phase: {
-    currentPhase: ygopro.StocGameMessage.MsgNewPhase.PhaseType.UNKNOWN,
-    command: null,
-    enableBp: false, // 允许进入战斗阶段
-    enableM2: false, // 允许进入M2阶段
-    enableEp: false, // 允许回合结束
-  },
-  unimplemented: 0,
-  handResults: {
-    me: 0,
-    op: 0,
-    of: (controller: number) => matStore.handResults[getWhom(controller)],
-    set(controller, result) {
-      matStore.handResults[getWhom(controller)] = result;
+    initInfo,
+    selfType: ygopro.StocTypeChange.SelfType.UNKNOWN,
+    waitingForPlayer: false,
+    hint: { code: -1 },
+    currentPlayer: -1,
+    phase: {
+      currentPhase: ygopro.StocGameMessage.MsgNewPhase.PhaseType.UNKNOWN,
+      command: null,
+      enableBp: false, // 允许进入战斗阶段
+      enableM2: false, // 允许进入M2阶段
+      enableEp: false, // 允许回合结束
     },
-  },
-  tossResult: undefined,
-  chainSetting: ChainSetting.CHAIN_SMART,
-  deckReserved: false,
-  duelEnd: false,
-  // methods
-  isMe,
-  turnCount: 0,
-  error: "",
-};
+    unimplemented: 0,
+    handResults: {
+      me: 0,
+      op: 0,
+      of: (controller: number) => owner().handResults[getWhom(controller)],
+      set(controller, result) {
+        owner().handResults[getWhom(controller)] = result;
+      },
+    },
+    tossResult: undefined,
+    chainSetting: ChainSetting.CHAIN_SMART,
+    deckReserved: false,
+    duelEnd: false,
+    // methods
+    isMe: (player) => isMe(player, owner()),
+    turnCount: 0,
+    error: "",
+  };
+
+  return initialState;
+}
 
 export class MatStore implements MatState, NeosStore {
   readonly activeActions = ref(new ActiveActionProcess<CardType>());
   readonly battlePresentation = ref(new BattlePresentation());
   attackMessage: MatState["attackMessage"] = null;
   attackDeclaration: MatState["attackDeclaration"] = null;
-  stopClock = initialState.stopClock;
-  chains = initialState.chains;
+  private readonly initial = ref(createInitialState(() => proxy(this)));
+  stopClock = this.initial.stopClock;
+  chains = this.initial.chains;
   chainCards: MatState["chainCards"] = [];
   playerHints: MatState["playerHints"] = {};
-  chainSetting = initialState.chainSetting;
-  deckReserved = initialState.deckReserved;
-  timeLimits = initialState.timeLimits;
-  initInfo = initialState.initInfo;
+  chainSetting = this.initial.chainSetting;
+  deckReserved = this.initial.deckReserved;
+  timeLimits = this.initial.timeLimits;
+  initInfo = this.initial.initInfo;
   observerSide = 0;
-  selfType = initialState.selfType;
-  waitingForPlayer = initialState.waitingForPlayer;
-  hint = initialState.hint;
   matchKill?: number;
-  currentPlayer = initialState.currentPlayer;
-  phase = initialState.phase;
-  unimplemented = initialState.unimplemented;
-  handResults = initialState.handResults;
-  tossResult = initialState.tossResult;
-  duelEnd = initialState.duelEnd;
-  turnCount = initialState.turnCount;
-  error = initialState.error;
+  private preservingStartGeneration: number | null = null;
+  selfType = this.initial.selfType;
+  waitingForPlayer = this.initial.waitingForPlayer;
+  hint = this.initial.hint;
+  currentPlayer = this.initial.currentPlayer;
+  phase = this.initial.phase;
+  unimplemented = this.initial.unimplemented;
+  handResults = this.initial.handResults;
+  tossResult = this.initial.tossResult;
+  duelEnd = this.initial.duelEnd;
+  turnCount = this.initial.turnCount;
+  error = this.initial.error;
 
   // methods
-  isMe = initialState.isMe;
+  isMe = this.initial.isMe;
   clearAttack(): void {
     this.attackMessage = null;
     this.clearAttackPresentation();
@@ -340,18 +342,18 @@ export class MatStore implements MatState, NeosStore {
       this.timeLimits.authoritativeGeneration = nextConsumed;
     }
     this.timeLimits.consumedGeneration = nextConsumed;
-    preservingStartGeneration = nextConsumed;
+    this.preservingStartGeneration = nextConsumed;
     return {
       hadAuthoritative,
       finish: () => {
-        if (preservingStartGeneration === nextConsumed) {
-          preservingStartGeneration = null;
+        if (this.preservingStartGeneration === nextConsumed) {
+          this.preservingStartGeneration = null;
         }
       },
     };
   }
   reset(): void {
-    const targetGen = preservingStartGeneration;
+    const targetGen = this.preservingStartGeneration;
     const preservedAuthGen = this.timeLimits.authoritativeGeneration;
     const preservedConsumedGen = this.timeLimits.consumedGeneration;
     const preservedAuthSelfType = this.timeLimits.authoritativeSelfType;
@@ -390,8 +392,8 @@ export class MatStore implements MatState, NeosStore {
         ygopro.StocTypeChange.SelfType.UNKNOWN;
       this.timeLimits.authoritativeTagSeats = undefined;
     }
-    this.initInfo.me = defaultInitInfo;
-    this.initInfo.op = defaultInitInfo;
+    this.initInfo.me = { ...defaultInitInfo };
+    this.initInfo.op = { ...defaultInitInfo };
     this.observerSide = 0;
     this.selfType = ygopro.StocTypeChange.SelfType.UNKNOWN;
     this.waitingForPlayer = false;
@@ -411,7 +413,7 @@ export class MatStore implements MatState, NeosStore {
     this.tossResult = undefined;
     this.duelEnd = false;
     this.turnCount = 0;
-    this.error = initialState.error;
+    this.error = this.initial.error;
   }
 }
 
@@ -420,21 +422,24 @@ export class MatStore implements MatState, NeosStore {
  * 具体介绍可以点进`MatState`去看
  */
 export const matStore = proxy<MatStore>(new MatStore());
-registerDuelDialogReset(() => matStore.clearAttack(), "presentation", true);
-registerDuelDialogReset(
-  () => {
-    if (!runDuelCleanup(() => matStore.clearPhaseCommands()))
-      runDuelCleanup(() => matStore.activeActions.reset());
+export function registerMatCleanup(scope: DuelScope, mat: MatStore) {
+  scope.register(() => mat.clearAttack(), "presentation", true);
+  scope.register(
+    () => {
+      if (!runDuelCleanup(() => mat.clearPhaseCommands()))
+        runDuelCleanup(() => mat.activeActions.reset());
 
-    matStore.chainCards = [];
-    matStore.playerHints = {};
-    matStore.waitingForPlayer = false;
-    matStore.hint.zones = [];
-    matStore.hint.detailCardCode = undefined;
-  },
-  false,
-  true,
-);
+      mat.chainCards = [];
+      mat.playerHints = {};
+      mat.waitingForPlayer = false;
+      mat.hint.zones = [];
+      mat.hint.detailCardCode = undefined;
+    },
+    false,
+    true,
+  );
+}
+registerMatCleanup(uiScope, matStore);
 
 declare global {
   interface Window {

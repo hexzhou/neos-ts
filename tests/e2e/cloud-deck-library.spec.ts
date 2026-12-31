@@ -1342,6 +1342,7 @@ test("a cloud deck is directly selectable in match and room and sends its exact 
       ...(await import("/src/api/index.ts")),
     };
     window.__cloudDeckPackets = [];
+    roomStore.joined = true;
     initUIContainer(
       makeTestTransport({
         isClosed: () => false,

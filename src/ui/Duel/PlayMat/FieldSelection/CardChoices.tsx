@@ -137,7 +137,7 @@ export function CardChoices({ kind, hidden = false }: CardChoicesProps) {
                 (inSlot ? effects.get(index) : undefined)
               }
               checked={selectedIndices.has(index)}
-              disabled={!dialog && !duelSelection.canChoose(index)}
+              disabled={!duelSelection.canChoose(index)}
               hideEffectCaption={hideEffectCaption}
               controls={controls}
               t={t}

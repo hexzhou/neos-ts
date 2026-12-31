@@ -1,7 +1,6 @@
 import { fetchCardReadonly, ygopro } from "@/api";
 import { Container } from "@/container";
-import { AudioActionType, playEffect } from "@/infra/audio";
-import { currentFieldEffects } from "@/infra/duelPresentationBus";
+import { AudioActionType } from "@/infra/audio";
 import i18next from "@/infra/i18n";
 import { isRebuilding } from "@/infra/replayPresentation";
 
@@ -12,9 +11,9 @@ export default async (
   summoning: ygopro.StocGameMessage.MsgSummoning,
 ) => {
   if (container.conn.cancelled) return;
-  playEffect(AudioActionType.SOUND_SUMMON);
-
   const context = container.context;
+  context.presentation.sound(AudioActionType.SOUND_SUMMON);
+
   fetchEsHintMeta({
     context: context,
     originMsg: i18next.t("Hint:Summon"),
@@ -22,8 +21,8 @@ export default async (
   });
 
   context.historyStore.putSummon(context, summoning.code, summoning.location);
-  if (isRebuilding()) return;
-  await currentFieldEffects()?.summon(
+  if (context.headless || isRebuilding()) return;
+  await context.presentation.summon(
     summoning.location,
     fetchCardReadonly(summoning.code).data.type ?? 0,
     "normal",

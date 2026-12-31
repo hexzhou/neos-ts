@@ -8,7 +8,11 @@ export default (
 ) => {
   console.info(`<ChainEnd>chain has been end`);
   const context = container.context;
-  settleCardFocus();
+  context.presentation
+    .run(settleCardFocus)
+    ?.catch((error: unknown) =>
+      console.warn("Unable to settle card focus", error),
+    );
   if (context.matStore.chainCards.length) context.matStore.chainCards = [];
 
   while (true) {

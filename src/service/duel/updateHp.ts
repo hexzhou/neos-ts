@@ -3,7 +3,7 @@ import i18next from "@/infra/i18n";
 
 import MsgUpdateHp = ygopro.StocGameMessage.MsgUpdateHp;
 import { Container } from "@/container";
-import { AudioActionType, changeScene, playEffect } from "@/infra/audio";
+import { AudioActionType, changeScene } from "@/infra/audio";
 import { displayLifeChange } from "@/infra/lifeChangePresentation";
 import { isRebuilding } from "@/infra/replayPresentation";
 
@@ -19,33 +19,35 @@ export default async (
   let amount = 0;
   if (msgUpdateHp.type_ === MsgUpdateHp.ActionType.DAMAGE) {
     if (source !== "cost") {
-      playEffect(AudioActionType.SOUND_DAMAGE);
+      context.presentation.sound(AudioActionType.SOUND_DAMAGE);
       fetchEsHintMeta({ context, originMsg: i18next.t("Hint:Damage") });
     }
     amount = -msgUpdateHp.value;
   } else if (msgUpdateHp.type_ === MsgUpdateHp.ActionType.RECOVER) {
-    playEffect(AudioActionType.SOUND_RECOVER);
+    context.presentation.sound(AudioActionType.SOUND_RECOVER);
     fetchEsHintMeta({ context, originMsg: i18next.t("Hint:Recover") });
     amount = msgUpdateHp.value;
   }
   player.life += amount;
-  if (
-    context.matStore.initInfo.me.life >
-    context.matStore.initInfo.op.life * 2
-  ) {
-    changeScene(AudioActionType.BGM_ADVANTAGE);
-  }
-  if (
-    context.matStore.initInfo.me.life * 2 <
-    context.matStore.initInfo.op.life
-  ) {
-    changeScene(AudioActionType.BGM_DISADVANTAGE);
-  }
-  if (isRebuilding() || !amount) return;
-  if (container.conn.cancelled) return;
-  await displayLifeChange(
-    context.matStore.isMe(msgUpdateHp.player),
-    amount,
-    source,
-  );
+  await context.presentation.run(async () => {
+    if (
+      context.matStore.initInfo.me.life >
+      context.matStore.initInfo.op.life * 2
+    ) {
+      changeScene(AudioActionType.BGM_ADVANTAGE);
+    }
+    if (
+      context.matStore.initInfo.me.life * 2 <
+      context.matStore.initInfo.op.life
+    ) {
+      changeScene(AudioActionType.BGM_DISADVANTAGE);
+    }
+    if (isRebuilding() || !amount) return;
+    if (container.conn.cancelled) return;
+    await displayLifeChange(
+      context.matStore.isMe(msgUpdateHp.player),
+      amount,
+      source,
+    );
+  });
 };

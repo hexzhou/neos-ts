@@ -354,6 +354,7 @@ export const SelectCardsModal: React.FC<SelectCardsModalProps> = ({
                       index={index}
                       card={card}
                       checked={selected.has(index)}
+                      disabled={!process.canChoose(index)}
                       controls={controls}
                     />
                   ))}
@@ -374,11 +375,13 @@ const SelectableCard = memo(function SelectableCard({
   card,
   index,
   checked,
+  disabled,
   controls,
 }: {
   card: DisplayOption;
   label: string;
   index: number;
+  disabled: boolean;
   checked: boolean;
   controls: ReturnType<CardSelectionProcess<Option>["controls"]>;
 }) {
@@ -389,6 +392,7 @@ const SelectableCard = memo(function SelectableCard({
       className={styles.option}
       data-testid="duel-select-card-option"
       aria-label={label}
+      disabled={disabled}
       aria-pressed={checked}
       data-card-code={card.meta.id}
       data-card-controller={card.location?.controller}

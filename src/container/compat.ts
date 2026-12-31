@@ -9,16 +9,40 @@ import {
   sideStore,
   trainingStore,
 } from "@/stores";
+import { uiScope } from "@/stores/duelDialogs";
 
 import { CONTAINERS } from ".";
 import { Context } from "./context";
 import { Container } from "./impl";
 import type { SessionSource } from "./sessionSource";
+import { uiPresentation } from "./uiPresentation";
 
 const UI_KEY = "NEOS_UI";
+const GUEST_KEY = "HARNESS_GUEST";
+export function registerGuest(conn: WebSocketStream) {
+  const guest = new Container(new Context(), conn, "harness-opponent");
+  CONTAINERS.set(GUEST_KEY, guest);
+  return guest;
+}
+export function removeGuest(guest: Container) {
+  if (CONTAINERS.get(GUEST_KEY) === guest) CONTAINERS.delete(GUEST_KEY);
+}
+export function isCurrent(container: Container) {
+  return (
+    CONTAINERS.get(container.context.headless ? GUEST_KEY : UI_KEY) ===
+    container
+  );
+}
+export function socketOwner(conn: WebSocketStream) {
+  for (const container of CONTAINERS.values())
+    if (container.conn === conn) return container;
+  return undefined;
+}
 
 export function initUIContainer(conn: WebSocketStream, source: SessionSource) {
   const context = new Context({
+    scope: uiScope,
+    presentation: uiPresentation,
     matStore,
     cardStore,
     placeStore,

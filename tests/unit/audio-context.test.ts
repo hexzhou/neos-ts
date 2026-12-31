@@ -175,6 +175,7 @@ function setupAudioEnv(
 
   class FakeAudioContext extends EventTarget {
     public state: string = options.initialState ?? "suspended";
+    public currentTime = 0;
     public readonly destination = { id: "destination" };
     public readonly resume = resume.bind(this);
     public readonly decodeAudioData = decodeAudioData;
@@ -312,17 +313,17 @@ test("effects reuse a single lazy AudioContext, cache AudioBuffers, and respond 
   // 尚未播放任何声音前，绝不提前创建 AudioContext。
   assert.equal(env.createdContexts.length, 0);
 
-  let now = 100;
-  t.mock.method(performance, "now", () => now);
   await manager.warmEffect(AudioActionType.SOUND_SUMMON);
+  const ctx = env.createdContexts[0];
+  ctx.currentTime = 0.1;
   assert.equal(env.createdSources.length, 0);
   const first = manager.playEffect(AudioActionType.SOUND_SUMMON, 0.8);
   assert.equal(first, undefined);
   assert.equal(env.createdSources.length, 1);
-  now += 39;
+  ctx.currentTime = 0.139;
   void manager.playEffect(AudioActionType.SOUND_SUMMON, 0.8);
   assert.equal(env.createdSources.length, 1);
-  now++;
+  ctx.currentTime = 0.14;
   void manager.playEffect(AudioActionType.SOUND_SUMMON, 0.8);
   assert.equal(env.createdSources.length, 2);
   await manager.playEffect(AudioActionType.SOUND_DRAW, 0.6);
@@ -344,6 +345,40 @@ test("effects reuse a single lazy AudioContext, cache AudioBuffers, and respond 
   for (const source of env.createdSources) {
     assert.equal(source.stop.mock.callCount(), 1);
   }
+});
+
+test("独立伤害与抽卡事件按音频时间错峰，页面时钟回退不吞掉第二段伤害", async (t) => {
+  const env = setupAudioEnv(t, { initialState: "running" });
+  const engine = new SharedAudioEngine();
+  const manager = new AudioManager({
+    engine,
+    loadEffectResource: async () => new ArrayBuffer(4),
+  });
+  t.after(() => {
+    manager.dispose();
+    engine.reset();
+  });
+  let wall = 4500;
+  t.mock.method(performance, "now", () => wall);
+  const { SOUND_DAMAGE, SOUND_DRAW } = AudioActionType;
+  engine.getContext();
+  const ctx = env.createdContexts[0];
+  ctx.currentTime = 4.5;
+  await manager.playEffect(SOUND_DAMAGE, 0.8);
+  wall = 1000;
+  ctx.currentTime = 5;
+  void manager.playEffect(SOUND_DAMAGE, 0.8);
+  void manager.playEffect(SOUND_DAMAGE, 0.8);
+  await Promise.all([
+    manager.playEffect(SOUND_DRAW, 0.8),
+    manager.playEffect(SOUND_DRAW, 0.8),
+  ]);
+  assert.deepEqual(
+    env.createdSources.map((source) => source.start.mock.calls[0].arguments[0]),
+    [4.5, 5, 5.04, 5, 5.04],
+  );
+  for (let i = 0; i < 20; i++) void manager.playEffect(SOUND_DAMAGE, 0.8);
+  assert.equal(env.createdSources.length, 8);
 });
 
 test("短音效只分配八个活跃节点，结束后释放名额", (t) => {

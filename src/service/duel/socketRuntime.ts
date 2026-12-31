@@ -37,13 +37,12 @@ import { finishNegatedLinks } from "./chainSolved";
 import handleGameMsg from "./gameMsg";
 import handleTimeLimit from "./timeLimit";
 
-// FIXME: 下面的所有`handler`中访问`Store`的时候都应该通过`Container`进行访问
 export async function dispatchSocketMessage(
   container: Container,
   e: MessageEvent,
 ) {
   if (container.conn.cancelled) return;
-  if (e instanceof ReplayGameEvent) {
+  if (!container.context.headless && e instanceof ReplayGameEvent) {
     await dispatchReplayGame(container, e.data, e);
     return;
   }
@@ -63,7 +62,11 @@ export async function dispatchSocketMessage(
       const message = adaptStoc(packet);
       if (e instanceof LiveFrame && message.msg === "stoc_chat")
         e.chatDelivered(packet);
-      if (replayStore.isReplay && message.msg === "stoc_game_msg") {
+      if (
+        !container.context.headless &&
+        replayStore.isReplay &&
+        message.msg === "stoc_game_msg"
+      ) {
         const game = resolveGameMessageCardCodes(
           message.stoc_game_msg,
           resolveReleasedCardCode,
@@ -100,7 +103,7 @@ export async function dispatchSocketMessage(
       !lookahead.shouldDeferClock() &&
       !container.conn.cancelled &&
       !container.conn.isClosed() &&
-      !replayStore.isReplay &&
+      (container.context.headless || !replayStore.isReplay) &&
       !container.context.matStore.duelEnd &&
       container.context.matStore.timeLimits.pendingAuthoritative
     ) {

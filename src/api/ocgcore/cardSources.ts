@@ -2,6 +2,7 @@ import type { Database, SqlJsStatic } from "sql.js";
 
 import i18next from "../../infra/i18n.ts";
 import type { FtsParams } from "../../middleware/sqlite/fts";
+import { matchesType } from "../../middleware/sqlite/typeCondition.ts";
 import type { CardData, CardMeta, CardText } from "../cards";
 
 export interface CardDatabaseResources {
@@ -245,7 +246,11 @@ class CardDbIndex {
       }
     }
 
-    const { mask: typeMask, slow: slowTypes } = buildRangeMask(types, "bit");
+    const allTypes = params.conditions.typeMatch === "all";
+    const { mask: typeMask, slow: slowTypes } = buildRangeMask(
+      types,
+      allTypes ? "pow2" : "bit",
+    );
     const { mask: levelMask, slow: slowLevels } = buildRangeMask(
       levels,
       "index",
@@ -268,12 +273,10 @@ class CardDbIndex {
       if (wildcardIds && !wildcardIds.has(e.id)) continue;
       if (
         types.length &&
-        (e.type === undefined ||
-          (slowTypes
-            ? !types.some((t) => (e.type! & t) > 0)
-            : (e.type & typeMask) === 0))
+        !matchesType(e.type, types, typeMask, slowTypes, allTypes)
       )
         continue;
+
       if (!matchIndexMask(e.levelLow, levels, levelMask, slowLevels)) continue;
       if (!matchIndexMask(e.lscale, lscales, lscaleMask, slowLscales)) continue;
       if (hasAtk && !inStatRange(e.type, e.atk, atkMin, atkMax)) continue;

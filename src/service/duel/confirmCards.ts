@@ -1,13 +1,12 @@
 import { fetchCardReadonly, ygopro } from "@/api";
 import { Container } from "@/container";
-import { AudioActionType, playEffect } from "@/infra/audio";
+import { AudioActionType } from "@/infra/audio";
 import { callCardConfirm } from "@/infra/duelPresentationBus";
 import { type CardType, replayStore } from "@/stores";
-import { registerDuelDialogReset } from "@/stores/duelDialogs";
 
 import { setKnownCardIdentity } from "../utils/genCard";
-import { offerFor } from "./agent/bridge";
-import { displayConfirmCardsModal } from "./decisions";
+import { offerFor, rememberReveal } from "./agent/bridge";
+import { decisionsFor } from "./decisions";
 import { captureRequest, retireRequest } from "./request";
 
 const { DECK, EXTRA, GRAVE, REMOVED } = ygopro.CardZone;
@@ -41,13 +40,14 @@ export default async (
         .sort((a, b) => b.location.sequence - a.location.sequence)
     : [];
   const targets: CardType[] = [];
+  const codes: number[] = [];
 
   for (const [index, card] of confirmCards.cards.entries()) {
     const target = isDeckTop
       ? deck[index]
       : context.cardStore.at(card.location, card.controller, card.sequence);
     if (!target) {
-      console.warn(`card of ${card} is null`);
+      console.warn("Missing reveal target");
       continue;
     }
     if (card.code !== 0) {
@@ -57,13 +57,14 @@ export default async (
         setKnownCardIdentity(target, card.code, fetchCardReadonly(card.code));
     }
     targets.push(target);
+    codes.push(card.code);
     context.historyStore.putConfirmed(context, target.meta.id, target.location);
   }
 
   if (!targets.length || container.conn.isClosed()) return;
   const controller = new AbortController();
   // 断线或退出时取消尚未结束的展示动画，释放当前消息的等待。
-  const unregister = registerDuelDialogReset(() => controller.abort());
+  const unregister = context.scope.register(() => controller.abort());
   try {
     const { FirstStrike, SecondStrike } =
       ygopro.StocGameMessage.MsgStart.PlayerType;
@@ -71,7 +72,8 @@ export default async (
       context.matStore.selfType === FirstStrike ||
       context.matStore.selfType === SecondStrike;
     const multiple = targets.length > 3;
-    const needsDialog = multiple && isPlayer && !replayStore.isReplay;
+    const needsDialog =
+      multiple && isPlayer && (context.headless || !replayStore.isReplay);
     if (needsDialog) retireRequest(container);
     const current = captureRequest(container);
     const active = () =>
@@ -83,16 +85,18 @@ export default async (
     for (let start = 0; start < targets.length; start += groupSize) {
       if (!active()) return;
       const group = targets.slice(start, start + groupSize);
-      playEffect(AudioActionType.SOUND_REVEAL);
-      await Promise.all(
-        group.map((target, index) =>
-          callCardConfirm(target.uuid, {
-            signal: controller.signal,
-            spread:
-              spread && isStack(target)
-                ? { index, count: group.length }
-                : undefined,
-          }),
+      context.presentation.sound(AudioActionType.SOUND_REVEAL);
+      await context.presentation.run(() =>
+        Promise.all(
+          group.map((target, index) =>
+            callCardConfirm(target.uuid, {
+              signal: controller.signal,
+              spread:
+                spread && isStack(target)
+                  ? { index, count: group.length }
+                  : undefined,
+            }),
+          ),
         ),
       );
       if (!needsDialog) {
@@ -101,13 +105,11 @@ export default async (
         }
       }
     }
+    if (!multiple && isPlayer && active()) rememberReveal(container, codes);
     // 所有组归位后只等待一次本地确认，不向服务器发送选卡响应。
     if (needsDialog && active()) {
-      await displayConfirmCardsModal(
-        targets,
-        offerFor(container),
-        confirmCards.cards.map((card) => card.code),
-      );
+      const offer = offerFor(container);
+      await decisionsFor(offer).displayConfirmCardsModal(targets, offer, codes);
     }
   } finally {
     unregister();

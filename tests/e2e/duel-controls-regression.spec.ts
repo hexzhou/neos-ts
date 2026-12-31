@@ -75,7 +75,12 @@ async function setup(page: Page) {
 }
 
 async function navigate(page: Page, path: string) {
-  await page.evaluate((path) => {
+  await page.evaluate(async (path) => {
+    if (path === "/waitroom") {
+      const { roomStore } = await import("/src/stores/index.ts");
+      roomStore.mode = 0;
+      roomStore.joined = true;
+    }
     history.pushState({}, "", path);
     dispatchEvent(new PopStateEvent("popstate"));
   }, path);
@@ -148,6 +153,7 @@ test("empty deck list does not crash the room or send a ready packet", async ({
 test("rock, scissors and paper use the server's wire values and display each player's result", async ({
   page,
 }) => {
+  await mockLobbyResources(page);
   await setup(page);
   await navigate(page, "/waitroom");
   await expect(page.getByTestId("waitroom-ready-toggle")).toBeVisible();

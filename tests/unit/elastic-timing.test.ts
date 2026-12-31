@@ -415,7 +415,7 @@ const { outputFiles: liveTimingBundle } = await build({
       export { subscribe } from "valtio";
       export { ygopro } from "@/api/ocgcore/protocol";
       export { Container } from "@/container";
-      export { getUIContainer, initUIContainer } from "@/container/compat";
+      export { getUIContainer, initUIContainer, registerGuest, removeGuest } from "@/container/compat";
       export { registerDuelPresentation } from "@/infra/duelPresentationBus";
       export { mountedCards, notifyDuelStageMounted, registerReplayLayoutOwner } from "@/infra/duelPresentationBus";
       export { LocalReplayStream } from "@/infra/localReplayStream";
@@ -724,6 +724,8 @@ const {
   ygopro,
   getUIContainer,
   initUIContainer,
+  registerGuest,
+  removeGuest,
   registerDuelPresentation,
   mountedCards,
   registerReplayLayoutOwner,
@@ -767,6 +769,10 @@ const {
   ygopro: typeof import("../../src/api/ocgcore/protocol.ts").ygopro;
   getUIContainer: typeof import("../../src/container/compat.ts").getUIContainer;
   initUIContainer: (conn: unknown) => void;
+  registerGuest: (
+    conn: FakeSocketConn,
+  ) => import("../../src/container/impl.ts").Container;
+  removeGuest: typeof import("../../src/container/compat.ts").removeGuest;
   registerDuelPresentation: typeof import("../../src/infra/duelPresentationBus.ts").registerDuelPresentation;
   mountedCards: Set<string>;
   registerReplayLayoutOwner: () => () => void;
@@ -785,6 +791,7 @@ const {
   closeSocket: (conn: unknown) => void;
   initSocket: (info: {
     duel: import("../../src/middleware/socket.ts").LiveDuel;
+    guest?: boolean;
     spectate?: boolean;
     resume?: import("../../src/service/duelResume.ts").DuelResume;
     onRestored?: () => void;
@@ -892,6 +899,60 @@ function openLive(t: TestContext) {
   });
   return conn;
 }
+
+test("Harness 客席的读秒、前瞻队列与弹窗重置不影响玩家连接", async (t) => {
+  const host = openLive(t);
+  const ui = getUIContainer();
+  matStore.selfType = 1;
+  const clock = matStore.timeLimits;
+  clock.noteAuthoritativeStart(1);
+  clock.set(0, 97);
+  const guestConn = initSocket({
+    duel: makeLiveDuel(),
+    guest: true,
+    ip: "ws://127.0.0.1:7911",
+    player: "Player",
+    passWd: "",
+    onState: () => {},
+  });
+
+  const guest = registerGuest(guestConn);
+  t.after(() => {
+    closeSocket(guestConn);
+    removeGuest(guest);
+  });
+  assert.equal(getUIContainer(), ui);
+  assert.equal(clock.authoritativeGeneration, 1);
+  assert.equal(getLookahead(guestConn), undefined);
+  assert.ok(getLookahead(host));
+  const mat = guest.context.matStore;
+  mat.selfType = 2;
+  mat.timeLimits.set(1, 51);
+  assert.equal(mat.timeLimits.me, 51);
+  assert.equal(matStore.timeLimits.me, 97);
+  const uiScope = ui.context.scope;
+  const version = uiScope.version;
+  const receive = await guestConn.receiveFrame([makeTimeLimitPacket(1, 50)]);
+  assert.ok(receive);
+  assert.equal(countTimeConfirms(host.ws.sent), 0);
+  assert.equal(countTimeConfirms(guestConn.ws.sent), 0);
+  const guestScope = guest.context.scope;
+  let resets = 0;
+  guestScope.register(() => {
+    resets++;
+  });
+  mat.waitingForPlayer = true;
+  matStore.waitingForPlayer = true;
+  await guestConn.receiveFrame([game(MSG_WIN, 0, 1)]);
+  assert.equal(resets, 1);
+  assert.equal(mat.waitingForPlayer, false);
+  assert.equal(matStore.waitingForPlayer, true);
+  assert.equal(uiScope.version, version);
+  mat.reset();
+  assert.equal(matStore.timeLimits.activePlayer, 0);
+  assert.equal(matStore.timeLimits.me, 97);
+  assert.equal(getUIContainer(), ui);
+});
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 

@@ -1,11 +1,9 @@
 import { ygopro } from "@/api";
 import { Container } from "@/container";
-import { AudioActionType, playEffect } from "@/infra/audio";
+import { AudioActionType } from "@/infra/audio";
 import { duelAnimation } from "@/infra/duelAnimation";
-import { callCardMove } from "@/infra/duelPresentationBus";
 import i18next from "@/infra/i18n";
 import { presentationDelay } from "@/infra/presentationDelay";
-import { registerDuelDialogReset } from "@/stores/duelDialogs";
 
 import { setKnownCardIdentity } from "../utils/genCard";
 import { fetchEsHintMeta } from "./util";
@@ -39,29 +37,31 @@ export default async (
     });
   }
 
-  playEffect(AudioActionType.SOUND_DRAW);
+  context.presentation.sound(AudioActionType.SOUND_DRAW);
   if (!newHands.length) return;
 
-  // 抽卡动画
-  const controller = new AbortController();
-  const unregister = registerDuelDialogReset(() => controller.abort());
-  try {
-    const move = (uuid: string) =>
-      !controller.signal.aborted && !container.conn.isClosed()
-        ? callCardMove(uuid)
-        : undefined;
-    await Promise.all([
-      ...hand.map((card) => move(card.uuid)),
-      ...newHands.map(async (card, index) => {
-        if (index)
-          await presentationDelay(
-            index * duelAnimation.drawStagger,
-            controller.signal,
-          );
-        return move(card.uuid);
-      }),
-    ]);
-  } finally {
-    unregister();
-  }
+  await context.presentation.run(async () => {
+    // 抽卡动画
+    const controller = new AbortController();
+    const unregister = context.scope.register(() => controller.abort());
+    try {
+      const move = (uuid: string) =>
+        !controller.signal.aborted && !container.conn.isClosed()
+          ? context.presentation.move(uuid)
+          : undefined;
+      await Promise.all([
+        ...hand.map((card) => move(card.uuid)),
+        ...newHands.map(async (card, index) => {
+          if (index)
+            await presentationDelay(
+              index * duelAnimation.drawStagger,
+              controller.signal,
+            );
+          return move(card.uuid);
+        }),
+      ]);
+    } finally {
+      unregister();
+    }
+  });
 };

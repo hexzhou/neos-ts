@@ -6,6 +6,7 @@ import { cardStore, matStore, replayStore } from "@/stores";
 import { connectionStore } from "@/stores/connectionStore";
 import { registerDuelDialogReset } from "@/stores/duelDialogs";
 import { fieldInteraction } from "@/stores/fieldCards";
+import { phaseIds } from "@/stores/phaseIds";
 import { Button } from "@/ui/controls";
 import i18next from "@/ui/I18N/resources";
 import { LobbyDialog } from "@/ui/Shared/LobbyDialog";
@@ -43,18 +44,6 @@ const phases = [
 ] as const;
 type PhaseId = (typeof phases)[number]["id"];
 
-const phaseIds: Partial<Record<Phase, PhaseId>> = {
-  [Phase.DRAW]: "draw",
-  [Phase.STANDBY]: "standby",
-  [Phase.MAIN1]: "main1",
-  [Phase.BATTLE_START]: "battle",
-  [Phase.BATTLE_STEP]: "battle",
-  [Phase.DAMAGE]: "battle",
-  [Phase.DAMAGE_GAL]: "battle",
-  [Phase.BATTLE]: "battle",
-  [Phase.MAIN2]: "main2",
-  [Phase.END]: "end",
-};
 const battleSteps: Partial<Record<Phase, string>> = {
   [Phase.BATTLE_STEP]: "01",
   [Phase.DAMAGE]: "02",
@@ -113,9 +102,7 @@ export const PhaseControl = memo(function PhaseControl() {
   const currentId = phaseIds[phase.currentPhase];
   const displayedRequestId = phase.command?.id;
   const current = phases.find(({ id }) => id === currentId);
-  const available = isReplay
-    ? noPhases
-    : matStore.activeActions.phases(currentId);
+  const available = isReplay ? noPhases : matStore.activeActions.phases();
   const active =
     !!phase.command &&
     [1, 2].includes(selfType) &&
@@ -139,15 +126,7 @@ export const PhaseControl = memo(function PhaseControl() {
   }, [phase.command, phase.currentPhase, active, turnCount]);
 
   const choose = (id: PhaseId | "shuffle") => {
-    if (id === phaseIds[matStore.phase.currentPhase]) {
-      setOpen(false);
-      return;
-    }
-    matStore.activeActions.submitPhase(
-      displayedRequestId,
-      id,
-      phaseIds[matStore.phase.currentPhase],
-    );
+    matStore.activeActions.submitPhase(displayedRequestId, id);
     setOpen(false);
   };
 

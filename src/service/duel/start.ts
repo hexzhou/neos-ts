@@ -8,8 +8,13 @@ import { liveProgress } from "@/infra/diagnostics";
 import i18next from "@/infra/i18n";
 import { registerPresentationSettlement } from "@/infra/presentationSettlement";
 import { isRebuilding, replayDuration } from "@/infra/replayPresentation";
-import { replayStore, resetDuel, RoomStage, SideStage } from "@/stores";
-import { registerDuelDialogReset } from "@/stores/duelDialogs";
+import {
+  ChainSetting,
+  replayStore,
+  resetDuel,
+  RoomStage,
+  SideStage,
+} from "@/stores";
 import { settingStore } from "@/stores/settingStore";
 
 import { genCard } from "../utils";
@@ -18,6 +23,7 @@ const TOKEN_SIZE = 13; // 每人场上最多就只可能有13个token
 function waitStartDelay(
   delayMs: number,
   conn: Container["conn"],
+  scope: Container["context"]["scope"],
 ): Promise<void> {
   if (delayMs <= 0 || conn.cancelled || isRebuilding())
     return Promise.resolve();
@@ -37,7 +43,7 @@ function waitStartDelay(
     const timer = setTimeout(finish, duration);
     const unregisterSettlement = registerPresentationSettlement(finish);
     // 关闭录像时先重置弹窗，再标记会话关闭。
-    const unregister = registerDuelDialogReset(
+    const unregister = scope.register(
       () => queueMicrotask(checkCancelled),
       "presentation",
     );
@@ -54,14 +60,20 @@ export default async (
     context.matStore.beginNextDuelStart();
   try {
     // 下一局开局时才清理上一局，结算后等待服务器期间保留最终场地。
-    if (context.cardStore.inner.length) resetDuel();
+    if (context.cardStore.inner.length) {
+      if (context.headless) throw new Error("Unexpected restart");
+      resetDuel();
+    }
   } finally {
     finishStartReset();
   }
-  if (replayStore.isReplay) {
+  const replay = !context.headless && replayStore.isReplay;
+  if (replay) {
     replayStore.game += 1;
   }
-  context.matStore.chainSetting = settingStore.duel.initialChain;
+  context.matStore.chainSetting = context.headless
+    ? ChainSetting.CHAIN_AVAILABLE
+    : settingStore.duel.initialChain;
   // MSG_START 是最终先后攻结果；与请求不符时终止训练，避免误以为设置生效。
   const training = context.trainingStore.session;
   if (
@@ -87,22 +99,19 @@ export default async (
   context.matStore.matchKill = undefined;
   // 先初始化`matStore`
   context.matStore.observerSide =
-    (start.observerSide ?? 0) ^
-    Number(replayStore.isReplay && replayStore.swapped);
+    (start.observerSide ?? 0) ^ Number(replay && replayStore.swapped);
   context.matStore.selfType =
-    replayStore.isReplay &&
-    replayStore.swapped &&
-    start.observerSide === undefined
+    replay && replayStore.swapped && start.observerSide === undefined
       ? start.playerType ===
         ygopro.StocGameMessage.MsgStart.PlayerType.SecondStrike
         ? ygopro.StocGameMessage.MsgStart.PlayerType.FirstStrike
         : ygopro.StocGameMessage.MsgStart.PlayerType.SecondStrike
       : start.playerType;
-  if (context.roomStore.mode === 2 && !replayStore.isReplay) {
+  if (context.roomStore.mode === 2 && !replay) {
     context.roomStore.startTagDuel(context.matStore.isMe(0) ? 0 : 1);
   }
   // 仅当未经过收包层登记本局权威席位时才兜底赋值，绝不覆盖收包层已同步推进的早到 MSG_TAG_SWAP。
-  if (!replayStore.isReplay && !hadAuthoritative) {
+  if (!replay && !hadAuthoritative) {
     context.matStore.timeLimits.authoritativeSelfType =
       context.matStore.selfType;
     context.matStore.timeLimits.authoritativeTagSeats =
@@ -110,7 +119,7 @@ export default async (
         ? [context.roomStore.tagSeats[0], context.roomStore.tagSeats[1]]
         : undefined;
   }
-  if (replayStore.isReplay) {
+  if (replay) {
     const decks = replayStore.decks.filter(
       (deck) => deck.game === replayStore.game,
     );
@@ -201,10 +210,12 @@ export default async (
 
   // note: 额外卡组的卡会在对局开始后通过`UpdateData` msg更新
 
-  if (replayStore.isReplay && !replayStore.seeking) {
+  if (replay && !replayStore.seeking) {
     replayStore.playbackReady = true;
   }
 
   // 开局停顿只控制节奏，不能保证懒加载的决斗页面已经挂载。
-  await waitStartDelay(useConfig().startDelay, container.conn);
+  await context.presentation.run(() =>
+    waitStartDelay(useConfig().startDelay, container.conn, context.scope),
+  );
 };

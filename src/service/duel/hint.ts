@@ -42,11 +42,11 @@ export default async (container: Container, hint: MsgHint) => {
       break;
     }
     case MsgHint.HintType.HINT_MESSAGE: {
-      fetchCommonHintMeta(hint.hint_data);
+      fetchCommonHintMeta(context.matStore, hint.hint_data);
       break;
     }
     case MsgHint.HintType.HINT_SELECTMSG: {
-      fetchSelectHintMeta({
+      fetchSelectHintMeta(context.matStore, {
         selectHintData: hint.hint_data,
         selectPlace: hint.selectPlace,
         esHint: "",
@@ -88,15 +88,17 @@ export default async (container: Container, hint: MsgHint) => {
         hint.hint_data,
       );
       mat.hint.detailCardCode = hint.hint_data;
-      if (isRebuilding()) return;
-      const current = captureRequest(container);
-      const { showCardModal } = await import("@/ui/Duel/Message/CardModal");
-      if (!current() || container.conn.cancelled || isRebuilding()) return;
-      showCardModal({ meta });
-      const card = context.cardStore.inner.find(
-        (card) => card.code === hint.hint_data,
-      );
-      if (card) await callCardFocus(card.uuid);
+      await context.presentation.run(async () => {
+        if (isRebuilding()) return;
+        const current = captureRequest(container);
+        const { showCardModal } = await import("@/ui/Duel/Message/CardModal");
+        if (!current() || container.conn.cancelled || isRebuilding()) return;
+        showCardModal({ meta });
+        const card = context.cardStore.inner.find(
+          (card) => card.code === hint.hint_data,
+        );
+        if (card) await callCardFocus(card.uuid);
+      });
       break;
     }
     case MsgHint.HintType.HINT_ZONE: {

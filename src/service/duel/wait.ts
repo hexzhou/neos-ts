@@ -9,5 +9,6 @@ export default (
   for (const card of container.context.cardStore.inner) {
     card.idleInteractivities = [];
   }
-  if (!replayStore.isReplay) container.context.matStore.waitingForPlayer = true;
+  if (container.context.headless || !replayStore.isReplay)
+    container.context.matStore.waitingForPlayer = true;
 };

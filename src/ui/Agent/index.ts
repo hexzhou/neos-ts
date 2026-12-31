@@ -23,6 +23,13 @@ import { deckLibraryStore } from "@/stores/deckLibraryStore";
 import { disconnectSession } from "@/ui/Match/util";
 
 import { getAgentHelpSections, setAgentGuideText } from "./guideText";
+import {
+  configureOpponent,
+  leaveOpponent,
+  opponent,
+  opponentBusy,
+  stopOpponent,
+} from "./opponentApi";
 import type { AgentRuntime, RoomOptions } from "./runtime";
 
 declare global {
@@ -133,6 +140,15 @@ export function createAgent(router: BrowserRouter) {
   };
   let path = router.state.location.pathname;
   router.subscribe(({ location: next }) => {
+    if (
+      opponentBusy() &&
+      (next.search ||
+        next.hash ||
+        (!["/waitroom", "/duel"].includes(next.pathname) &&
+          (lobbyPath(next.pathname) !== "/match" ||
+            lobbyPath(path) !== "/match")))
+    )
+      leaveOpponent();
     if (path === next.pathname) return;
     path = next.pathname;
     if (!ROUTES.includes(lobbyPath(path))) return;
@@ -158,7 +174,7 @@ export function createAgent(router: BrowserRouter) {
       s.location.pathname === location.pathname
     );
   };
-  const idle = () => routeReady() && idlePage();
+  const idle = () => !opponentBusy() && routeReady() && idlePage();
   const lobby = () => idle() && lobbyPath() !== "/for-agent";
   const canSelectShallow = () => {
     const { loading, saving } = deckDraftStore.state;
@@ -226,7 +242,12 @@ export function createAgent(router: BrowserRouter) {
     }
   }
 
+  configureOpponent(
+    () => !boot && !cachedRuntime?.busy() && routeReady() && idlePage(),
+    () => void router.navigate("/match", { replace: true }),
+  );
   return Object.freeze({
+    opponent,
     help: (): string[] => {
       if (cachedRuntime) return cachedRuntime.help();
       return getAgentHelpSections();
@@ -245,7 +266,7 @@ export function createAgent(router: BrowserRouter) {
         : {
             page: location.pathname,
             loaded: routeReady() && initStore.ready,
-            deckName: selectedLocal()?.deckName ?? null,
+            deckName: opponentBusy() ? null : selectedLocal()?.deckName ?? null,
             connection: connectionStore.phase,
             canNavigate: idle() && canSelectShallow() && !boot,
             canEdit: initStore.ready && lobby() && canSelectShallow() && !boot,
@@ -299,6 +320,7 @@ export function createAgent(router: BrowserRouter) {
     stop: () => {
       boot?.abort();
       boot = undefined;
+      stopOpponent();
       cachedRuntime?.stop();
       stopDuelAgent();
     },

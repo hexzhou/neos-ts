@@ -7,12 +7,13 @@ import {
   ygopro,
 } from "@/api";
 import type { Container } from "@/container";
-import { currentUIContainer } from "@/container/compat";
+import { isCurrent } from "@/container/compat";
 import { receivedDuelEnd } from "@/middleware/socket";
 import { type CardType, InteractType, replayStore } from "@/stores";
 import type { ActiveAction } from "@/stores/activeActionProcess";
 import { connectionStore } from "@/stores/connectionStore";
-import { fieldInteraction } from "@/stores/fieldCards";
+import { getField } from "@/stores/fieldCards";
+import { phaseIds } from "@/stores/phaseIds";
 
 import { chooseOption } from "./decisions";
 import { displaySimpleSelectCardsModal } from "./pickers";
@@ -102,16 +103,18 @@ export function openActiveActions(
   const id = matStore.activeActions.open(
     { source: input.source, actions, phases },
     {
+      currentPhase: () => phaseIds[matStore.phase.currentPhase],
+      finish: container.context.scope.events.finishDuelAction,
       eligible: () =>
-        currentUIContainer() === container &&
+        isCurrent(container) &&
         [1, 2].includes(matStore.selfType) &&
         matStore.isMe(player) &&
         matStore.isMe(matStore.currentPlayer) &&
         !matStore.duelEnd &&
         !receivedDuelEnd(conn) &&
-        !replayStore.isReplay &&
-        !fieldInteraction.active &&
-        !connectionStore.offline &&
+        (container.context.headless || !replayStore.isReplay) &&
+        !getField(container).active &&
+        (container.context.headless || !connectionStore.offline) &&
         !conn.cancelled &&
         !conn.isClosed(),
       send: (source, response) =>
@@ -119,6 +122,7 @@ export function openActiveActions(
           ? sendSelectBattleCmdResponse(conn, response)
           : sendSelectIdleCmdResponse(conn, response),
       chooseCard: async (cards, signal) => {
+        if (container.context.headless) return undefined;
         const selected = await displaySimpleSelectCardsModal({
           selectables: cards.map((card) => ({
             meta: card.meta,
@@ -138,6 +142,7 @@ export function openActiveActions(
             card.location.zone,
           )),
       chooseEffect: async (choices, signal) => {
+        if (container.context.headless) return undefined;
         if (choices.length === 1) {
           const { card, activateIndex, response } = choices[0];
           const selected = await displaySimpleSelectCardsModal({

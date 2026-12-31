@@ -1,6 +1,7 @@
 import type { Database, SqlJsStatic } from "sql.js";
 
 import type { FtsConditions, FtsParams } from "../../middleware/sqlite/fts";
+import { matchesType } from "../../middleware/sqlite/typeCondition.ts";
 import type {
   CardData,
   CardMeta,
@@ -1604,7 +1605,11 @@ export class CoreColumnarView {
         ? lowerTokens.map((t) => utf8Encoder.encode(t))
         : undefined;
 
-    const { mask: typeMask, slow: slowTypes } = buildRangeMask(types, "bit");
+    const allTypes = conditions.typeMatch === "all";
+    const { mask: typeMask, slow: slowTypes } = buildRangeMask(
+      types,
+      allTypes ? "pow2" : "bit",
+    );
     const { mask: levelMask, slow: slowLevels } = buildRangeMask(
       levels,
       "index",
@@ -1649,13 +1654,9 @@ export class CoreColumnarView {
       const cardType = hasType ? this.type[idx] : undefined;
       if (
         hasTypeFilter &&
-        (cardType === undefined ||
-          (slowTypes
-            ? !types.some((t) => (cardType & t) > 0)
-            : (cardType & typeMask) === 0))
-      ) {
+        !matchesType(cardType, types, typeMask, slowTypes, allTypes)
+      )
         continue;
-      }
 
       if (hasLevelFilter || hasLscaleFilter || hasRscaleFilter) {
         const hasLevel = (mask & BIT_LEVEL) !== 0;

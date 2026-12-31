@@ -1,7 +1,6 @@
 import { v4 as uuid } from "uuid";
 
 import { fetchCardReadonly, ygopro } from "@/api";
-import { callCardMove } from "@/infra/duelPresentationBus";
 
 import {
   genCard,
@@ -131,7 +130,8 @@ export default async (container: Container, updateData: MsgUpdateData) => {
               )
                 store.resetFieldState(target);
               // 卡组中的里侧攻守不改变画面，层级由卡片组件随序号同步。
-              if (!hiddenDeckUpdate) await callCardMove(target.uuid);
+              if (!hiddenDeckUpdate)
+                await container.context.presentation.move(target.uuid);
             }
           }
           const meta = target.meta;

@@ -21,7 +21,7 @@ import {
 } from "@/api/ocgcore/ocgAdapter/protoDecl";
 import type { ygopro } from "@/api/ocgcore/protocol";
 import type { ReplayPlaybackInput } from "@/api/ocgcore/replay";
-import { currentUIContainer } from "@/container/compat";
+import { currentUIContainer, socketOwner } from "@/container/compat";
 import { LocalReplayStream, WebSocketStream } from "@/infra";
 import { failLive } from "@/infra/diagnostics";
 import i18next from "@/infra/i18n";
@@ -46,10 +46,8 @@ import {
   replayStore,
   resetDuel,
   RoomStage,
-  roomStore,
 } from "@/stores";
 import { connectionStore } from "@/stores/connectionStore";
-import { duelPromptVersion, resetDuelDialogs } from "@/stores/duelDialogs";
 
 import handleSocketOpen from "../service/onSocketOpen";
 
@@ -88,12 +86,8 @@ export function beginCardReveal(conn: WebSocketStream) {
   return () => {
     if (live.reveal !== reveal) return;
     live.reveal = undefined;
-    if (
-      reveal.resetPending &&
-      !conn.cancelled &&
-      currentUIContainer()?.conn === conn
-    )
-      resetDuelDialogs("result");
+    if (reveal.resetPending && !conn.cancelled)
+      socketOwner(conn)?.context.scope.reset("result");
   };
 }
 
@@ -109,6 +103,8 @@ export function receivedWinner(conn: WebSocketStream) {
 
 export function initSocket(initInfo: {
   duel: LiveDuel;
+  guest?: boolean;
+  onPacket?: (packet: YgoProPacket) => void;
   spectate?: boolean;
   resume?: DuelResume;
   handshake?: RematchHandshake;
@@ -128,7 +124,7 @@ export function initSocket(initInfo: {
   let handshake = initInfo.handshake;
   const pending: YgoProPacket[] = [];
   const history = initInfo.spectate ? new SpectatorHistory() : undefined;
-  if (!resume && !replayStore.isReplay) {
+  if (!initInfo.guest && !resume && !replayStore.isReplay) {
     matStore.timeLimits.resetAuthoritative();
   }
   let lookahead: PacketLookaheadQueue | undefined;
@@ -146,6 +142,8 @@ export function initSocket(initInfo: {
     },
     (event) => {
       const arrivedAt = defaultNow();
+      const container = socketOwner(conn);
+      if (!container) return;
       const restoring = resume && !resume.restored;
       let raw = YgoProPacket.deserialize(event.data);
       if (handshake) {
@@ -165,14 +163,18 @@ export function initSocket(initInfo: {
         : raw;
       if (!packets.length) return;
       const frame = restoring
-        ? resume.reconcileTurns(packets, duel.turns, matStore.turnCount)
+        ? resume.reconcileTurns(
+            packets,
+            duel.turns,
+            container.context.matStore.turnCount,
+          )
         : undefined;
       const rawDisplay = frame
         ? [...duel.pendingChats, ...frame.display]
         : packets;
-      const container = currentUIContainer();
+      const { scope, headless } = container.context;
       const isActiveLiveConn =
-        !replayStore.isReplay && container?.conn === conn;
+        !headless && !replayStore.isReplay && container.conn === conn;
 
       const display: YgoProPacket[] = [];
       const bypassTimeLimits: {
@@ -202,8 +204,10 @@ export function initSocket(initInfo: {
       let passedReloadRecord = !restoring;
       for (const [index, packet] of (frame?.recording ?? packets).entries()) {
         const packetSeq = lookahead?.noteArrival(packet);
+        initInfo.onPacket?.(packet);
+        if (conn.cancelled) return;
         const partners = frame?.partners[index];
-        if (partners && !replayStore.isReplay)
+        if (!headless && partners && !replayStore.isReplay)
           replayStore.restoreTagPartners(partners);
         const canBypassNow = passedReloadRecord && isActiveLiveConn;
         if (canBypassNow && container && isTimeLimitPacket(packet)) {
@@ -304,23 +308,24 @@ export function initSocket(initInfo: {
           bypassTimeLimits.length = 0;
           // A result can arrive while the consumer awaits a player response.
           // Cancel that dialog without sending, then drain the queue in order.
-          if (currentUIContainer()?.conn === conn && !replayStore.isReplay) {
+          if (headless || !replayStore.isReplay) {
+            const { matStore } = container.context;
             const effectiveSelfType =
               matStore.timeLimits.authoritativeSelfType || matStore.selfType;
             matStore.timeLimits.clearPendingAuthoritative(true);
             if ([1, 2].includes(effectiveSelfType)) {
               const reveal = duels.get(conn)?.reveal;
               if (reveal) reveal.resetPending = true;
-              else resetDuelDialogs("result");
+              else scope.reset("result");
             }
           }
         }
-        if (!replayStore.isReplay) replayStore.record(packet);
+        if (!headless && !replayStore.isReplay) replayStore.record(packet);
         history?.received(packet);
       }
 
       // 先将本帧主队列包压入前瞻追踪器（必要时立刻广播栅栏信号），再执行旁路快车道。
-      if (display.length && !replayStore.isReplay) {
+      if (display.length && !headless && !replayStore.isReplay) {
         lookahead?.enqueue(display, arrivedAt);
       }
 
@@ -354,7 +359,7 @@ export function initSocket(initInfo: {
       );
     },
   );
-  lookahead = attachLookahead(conn);
+  if (!initInfo.guest) lookahead = attachLookahead(conn);
   duels.set(conn, { duel, onState: initInfo.onState });
   return conn;
 }
@@ -373,21 +378,28 @@ export function sendSocketData(
   conn: WebSocketStream,
   payload: Uint8Array<ArrayBuffer>,
 ) {
-  if (conn.cancelled) return false;
+  const container = socketOwner(conn);
+  if (!container || conn.cancelled) return false;
+  const { scope, matStore, roomStore, headless } = container.context;
+  if (container.allowSend && !container.allowSend(payload[2])) return false;
   if (!navigator.onLine) {
-    connectionStore.offline = true;
+    if (!headless) connectionStore.offline = true;
     return false;
   }
   const live = duels.get(conn);
   const fail = (state: "closed" | "error", message: string) => {
     // Only the live session knows whether a queued result still needs dispatch.
     if (live) live.onState(state, message);
-    else {
+    else if (headless) {
+      conn.close();
+      scope.reset();
+      matStore.stopClock();
+    } else {
       conn.close();
       detachLookahead(conn);
       failLive(state === "closed" ? "ws_closed" : "ws_error", conn);
       replayStore.archive();
-      resetDuelDialogs(true);
+      scope.reset(true);
       matStore.timeLimits.clearPendingAuthoritative(true);
       matStore.stopClock();
       connectionStore.set(
@@ -399,7 +411,7 @@ export function sendSocketData(
   };
   if (conn.ws.readyState !== WebSocket.OPEN)
     return fail("closed", i18next.t("Errors:NotSent"));
-  const owner = duelPromptVersion;
+  const owner = scope.version;
   try {
     conn.ws.send(payload);
   } catch {
@@ -412,14 +424,14 @@ export function sendSocketData(
       roomStore.stage === RoomStage.WAITING
     )
       live.duel.deck = payload.slice();
-    if (payload[2] === CTOS_RESPONSE && owner === duelPromptVersion) {
+    if (payload[2] === CTOS_RESPONSE && owner === scope.version) {
       matStore.timeLimits.clearPendingAuthoritative(true);
       matStore.stopClock();
-      if (owner === duelPromptVersion) matStore.clearPhaseCommands();
+      if (owner === scope.version) matStore.clearPhaseCommands();
     }
   } catch {
     // WebSocket.send 已成功，后续清理失败不能让调用方再次提交同一响应。
-    if (owner === duelPromptVersion) {
+    if (owner === scope.version) {
       try {
         fail("error", i18next.t("Errors:Sent"));
       } catch (error) {
@@ -431,9 +443,9 @@ export function sendSocketData(
 }
 
 export function closeSocket(conn: WebSocketStream) {
-  if (currentUIContainer()?.conn === conn) {
-    matStore.timeLimits.clearPendingAuthoritative(true);
-  }
+  socketOwner(conn)?.context.matStore.timeLimits.clearPendingAuthoritative(
+    true,
+  );
   detachLookahead(conn);
   conn.close();
 }

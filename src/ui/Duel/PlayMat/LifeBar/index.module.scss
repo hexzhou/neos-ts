@@ -272,7 +272,8 @@
 
 :global(html[data-duel-landscape]) {
   .fps {
-    inset: 0 0 auto auto;
+    // 旋转后可视视口可能有小数像素，给徽标留出取整余量。
+    inset: 1px 2px auto auto;
   }
   :global(#neos-portal-root[data-duel-fps]) {
     --duel-dock-top: 26px;

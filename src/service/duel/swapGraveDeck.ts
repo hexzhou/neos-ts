@@ -63,7 +63,9 @@ export default async (
       sequence,
     });
   });
-  await Promise.all(
-    [...deck, ...grave, ...extra].map((card) => callCardMove(card.uuid)),
-  );
+  await context.presentation.run(async () => {
+    await Promise.all(
+      [...deck, ...grave, ...extra].map((card) => callCardMove(card.uuid)),
+    );
+  });
 };

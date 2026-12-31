@@ -34,6 +34,7 @@ import {
   selectLocal,
 } from "./decks";
 import { getAgentHelpSections } from "./guideText";
+import { opponentBusy } from "./opponentApi";
 import { openRoomSession } from "./room";
 
 export interface RoomOptions {
@@ -81,7 +82,7 @@ export function createAgentRuntime(
       current.pathname === location.pathname
     );
   }
-  const idle = () => routeReady() && idlePage();
+  const idle = () => !opponentBusy() && routeReady() && idlePage();
   const lobby = () => idle() && lobbyPath() !== "/for-agent";
   let busy = false;
   let room: ReturnType<typeof openRoomSession> | undefined;
@@ -129,6 +130,7 @@ export function createAgentRuntime(
   }
 
   return {
+    busy: () => busy || !!room,
     onRouteReturn,
     help: () => getAgentHelpSections(),
     listRoutes: () => [...routes],
@@ -142,7 +144,7 @@ export function createAgentRuntime(
     status: () => ({
       page: location.pathname,
       loaded: routeReady() && initStore.ready,
-      deckName: selectedLocal()?.deckName ?? null,
+      deckName: opponentBusy() ? null : selectedLocal()?.deckName ?? null,
       connection: connectionStore.phase,
       canNavigate: idle() && canSelect() && !busy,
       canEdit: initStore.ready && lobby() && canSelect() && !busy,

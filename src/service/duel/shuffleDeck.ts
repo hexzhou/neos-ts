@@ -1,8 +1,7 @@
 import { fetchCard, ygopro } from "@/api";
 import { Container } from "@/container";
-import { AudioActionType, playEffect } from "@/infra/audio";
+import { AudioActionType } from "@/infra/audio";
 import { callCardMove, callCardShuffle } from "@/infra/duelPresentationBus";
-import { registerDuelDialogReset } from "@/stores/duelDialogs";
 
 import confirmCards from "./confirmCards";
 
@@ -15,14 +14,16 @@ export default async (
   const operation = shuffleDeck.deckOperation;
   if (operation?.kind === "reverse") {
     context.matStore.deckReserved = !context.matStore.deckReserved;
-    await Promise.all(
-      context.cardStore.inner
-        .filter(
-          (card) =>
-            card.location.zone === ygopro.CardZone.DECK &&
-            !card.location.is_overlay,
-        )
-        .map((card) => callCardMove(card.uuid)),
+    await context.presentation.run(() =>
+      Promise.all(
+        context.cardStore.inner
+          .filter(
+            (card) =>
+              card.location.zone === ygopro.CardZone.DECK &&
+              !card.location.is_overlay,
+          )
+          .map((card) => callCardMove(card.uuid)),
+      ),
     );
     return;
   }
@@ -47,7 +48,7 @@ export default async (
         ? ygopro.CardPosition.FACEUP_ATTACK
         : ygopro.CardPosition.FACEDOWN_DEFENSE,
     });
-    await callCardMove(card.uuid);
+    await context.presentation.move(card.uuid);
     if (operation.code > 0)
       await confirmCards(container, {
         player,
@@ -62,7 +63,7 @@ export default async (
       });
     return;
   }
-  playEffect(AudioActionType.SOUND_SHUFFLE);
+  context.presentation.sound(AudioActionType.SOUND_SHUFFLE);
   context.matStore.clearChainBindings(deck.map((card) => card.uuid));
   for (const card of deck) {
     context.cardStore.resetFieldState(card);
@@ -75,25 +76,27 @@ export default async (
       position: ygopro.CardPosition.FACEDOWN_DEFENSE,
     });
   }
-  const controller = new AbortController();
-  const unregister = registerDuelDialogReset(() => controller.abort());
-  try {
-    await Promise.all(deck.map((card) => callCardMove(card.uuid)));
-    if (
-      deck.length < 2 ||
-      controller.signal.aborted ||
-      container.conn.isClosed()
-    )
-      return;
-    await Promise.all(
-      deck.map((card) =>
-        callCardShuffle(card.uuid, {
-          signal: controller.signal,
-          deckSize: deck.length,
-        }),
-      ),
-    );
-  } finally {
-    unregister();
-  }
+  await context.presentation.run(async () => {
+    const controller = new AbortController();
+    const unregister = context.scope.register(() => controller.abort());
+    try {
+      await Promise.all(deck.map((card) => callCardMove(card.uuid)));
+      if (
+        deck.length < 2 ||
+        controller.signal.aborted ||
+        container.conn.isClosed()
+      )
+        return;
+      await Promise.all(
+        deck.map((card) =>
+          callCardShuffle(card.uuid, {
+            signal: controller.signal,
+            deckSize: deck.length,
+          }),
+        ),
+      );
+    } finally {
+      unregister();
+    }
+  });
 };

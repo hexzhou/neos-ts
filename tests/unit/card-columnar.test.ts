@@ -29,6 +29,7 @@ import type {
   FtsConditions,
   FtsParams,
 } from "../../src/middleware/sqlite/fts.ts";
+import { typeCondition } from "../../src/middleware/sqlite/typeCondition.ts";
 import {
   finishedReplayFixture,
   localReplayResources,
@@ -555,6 +556,56 @@ test("CardColumnarBlob 在复杂边界卡库上与原 CardSources 保持 100% �
         namesOnly: false,
       },
     ];
+
+    // 直接执行 SQLite 谓词，避免两个 JS 检索器带着同一错误通过对拍。
+    for (const typeMatch of [undefined, "any", "all"] as const) {
+      for (const types of [
+        [],
+        [1],
+        [1, 0x20],
+        [1, 0x20, 0x20],
+        [2, 4],
+        [0x1000000, 0x20],
+        [1, 0x30],
+        [0, 1],
+      ]) {
+        const params = {
+          query: "",
+          conditions: { ...EMPTY_CONDITIONS, types, typeMatch },
+        };
+        const clause = typeCondition(types, typeMatch);
+        const ids = baseline.search((db) =>
+          (
+            db.exec(
+              "SELECT id FROM datas INNER JOIN texts USING (id)" +
+                (clause ? " WHERE " + clause : "") +
+                " ORDER BY id",
+            )[0]?.values ?? []
+          ).map(([id]) => Number(id)),
+        );
+        for (const source of [
+          baseline.searchFts(params),
+          coreView.search(params),
+          fullView.search(params),
+        ]) {
+          assert.deepEqual(
+            source.map((card) => card.id),
+            ids,
+            JSON.stringify(params),
+          );
+        }
+      }
+      searchCases.push({
+        query: "hero",
+        namesOnly: true,
+        conditions: {
+          ...EMPTY_CONDITIONS,
+          types: [1, 0x20],
+          typeMatch,
+          levels: [4, 8],
+        },
+      });
+    }
 
     for (const params of searchCases) {
       const expected = baseline

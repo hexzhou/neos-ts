@@ -1,10 +1,9 @@
-import { fetchCard, ygopro } from "@/api";
+import { fetchCardReadonly, ygopro } from "@/api";
 import { Container } from "@/container";
-import { AudioActionType, playEffect } from "@/infra/audio";
+import { AudioActionType } from "@/infra/audio";
 import i18next from "@/infra/i18n";
 import { isRebuilding } from "@/infra/replayPresentation";
 
-import { captureRequest } from "./request";
 import { fetchEsHintMeta } from "./util";
 
 export default async (
@@ -12,9 +11,9 @@ export default async (
   flipSummoning: ygopro.StocGameMessage.MsgFlipSummoning,
 ) => {
   if (container.conn.cancelled) return;
-  playEffect(AudioActionType.SOUND_FILP);
-
   const context = container.context;
+  context.presentation.sound(AudioActionType.SOUND_FILP);
+
   fetchEsHintMeta({
     context: context,
     originMsg: i18next.t("Hint:Flip"),
@@ -26,15 +25,10 @@ export default async (
     flipSummoning.code,
     flipSummoning.location,
   );
-  if (isRebuilding()) return;
-  const current = captureRequest(container);
-  const { displaySummonEffect } = await import(
-    "@/ui/Duel/PlayMat/SummonEffect"
-  );
-  if (!current() || container.conn.cancelled || isRebuilding()) return;
-  await displaySummonEffect(
+  if (context.headless || isRebuilding()) return;
+  await context.presentation.summon(
     flipSummoning.location,
-    fetchCard(flipSummoning.code).data.type ?? 0,
+    fetchCardReadonly(flipSummoning.code).data.type ?? 0,
     "flip",
   );
 };

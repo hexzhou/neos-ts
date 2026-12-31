@@ -323,13 +323,18 @@ export class AudioManager {
       this.effectVolume = next;
       this.engine.setEffectVolume(next);
     }
+    // 双方抽卡和多段伤害、回复来自独立协议消息，不能按重复触发丢弃。
+    const distinct =
+      effect === AudioActionType.SOUND_DRAW ||
+      effect === AudioActionType.SOUND_DAMAGE ||
+      effect === AudioActionType.SOUND_RECOVER;
     const cached = this.engine.cachedEffect(name);
     if (ctx.state === "running" && cached) {
-      this.engine.playEffectBuffer(cached);
+      this.engine.playEffectBuffer(cached, this.engine.beginEffect(distinct));
       return;
     }
     this.engine.setEffectsActive(true);
-    const request = this.engine.beginEffect();
+    const request = this.engine.beginEffect(distinct);
     return this.loadAndPlayEffect(name, request);
   }
 

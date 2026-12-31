@@ -1,7 +1,7 @@
-import { fetchCard, ygopro } from "@/api";
+import { fetchCardReadonly, ygopro } from "@/api";
 import { TYPE_TOKEN } from "@/common";
 import { Container } from "@/container";
-import { AudioActionType, playEffect } from "@/infra/audio";
+import { AudioActionType } from "@/infra/audio";
 import i18next from "@/infra/i18n";
 import { isRebuilding } from "@/infra/replayPresentation";
 
@@ -12,14 +12,14 @@ export default async (
   spSummoning: ygopro.StocGameMessage.MsgSpSummoning,
 ) => {
   if (container.conn.cancelled) return;
-  const type = fetchCard(spSummoning.code).data.type ?? 0;
-  playEffect(
+  const type = fetchCardReadonly(spSummoning.code).data.type ?? 0;
+  const context = container.context;
+  context.presentation.sound(
     type & TYPE_TOKEN
       ? AudioActionType.SOUND_TOKEN
       : AudioActionType.SOUND_SPECIAL_SUMMON,
   );
 
-  const context = container.context;
   fetchEsHintMeta({
     context: context,
     originMsg: i18next.t("Hint:Special"),
@@ -31,9 +31,6 @@ export default async (
     spSummoning.code,
     spSummoning.location,
   );
-  if (isRebuilding()) return;
-  const { displaySummonEffect } = await import(
-    "@/ui/Duel/PlayMat/SummonEffect"
-  );
-  await displaySummonEffect(spSummoning.location, type, "special");
+  if (context.headless || isRebuilding()) return;
+  await context.presentation.summon(spSummoning.location, type, "special");
 };

@@ -136,6 +136,7 @@ export class CardSelectionProcess<T extends Candidate> {
     if (
       !this.state.active ||
       !request?.selectables[index] ||
+      !this.canChoose(index) ||
       this.submitting ||
       this.presentation?.eligible?.() === false
     )

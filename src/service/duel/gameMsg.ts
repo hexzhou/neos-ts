@@ -106,7 +106,7 @@ export default async function handleGameMsg(
   const { FirstStrike, SecondStrike } =
     ygopro.StocGameMessage.MsgStart.PlayerType;
   const isLivePlayer =
-    !replayStore.isReplay &&
+    (container.context.headless || !replayStore.isReplay) &&
     (mat.selfType === FirstStrike || mat.selfType === SecondStrike);
   const automaticReveal =
     msg.gameMsg === "confirm_cards" &&
@@ -148,7 +148,11 @@ export default async function handleGameMsg(
   const current = captureRequest(container);
   if (msg.gameMsg === "retry") {
     const prompt = previousPrompt.get(container.conn);
-    if (prompt && !container.conn.cancelled && !replayStore.isReplay)
+    if (
+      prompt &&
+      !container.conn.cancelled &&
+      (container.context.headless || !replayStore.isReplay)
+    )
       await handleGameMsg(container, prompt);
     return;
   }
@@ -190,7 +194,7 @@ export default async function handleGameMsg(
   // A result already received on this socket supersedes queued questions.
   if (
     mayPrompt &&
-    !replayStore.isReplay &&
+    (container.context.headless || !replayStore.isReplay) &&
     [1, 2].includes(mat.selfType) &&
     receivedDuelEnd(container.conn)
   )
@@ -200,7 +204,7 @@ export default async function handleGameMsg(
     mat.waitingForPlayer = false;
 
     if (
-      replayStore.isReplay ||
+      (!container.context.headless && replayStore.isReplay) ||
       ![1, 2].includes(mat.selfType) ||
       mat.duelEnd ||
       container.conn.isClosed()
@@ -372,7 +376,11 @@ export default async function handleGameMsg(
     }
     case "wait": {
       onMsgWait(container, msg.wait);
-      if (!replayStore.isReplay && !container.conn.isClosed() && !mat.duelEnd) {
+      if (
+        (container.context.headless || !replayStore.isReplay) &&
+        !container.conn.isClosed() &&
+        !mat.duelEnd
+      ) {
         mat.timeLimits.activatePendingAuthoritative();
         getLookahead(container.conn)?.markAwaitingInput();
       }
