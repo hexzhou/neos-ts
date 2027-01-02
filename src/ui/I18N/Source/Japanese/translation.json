@@ -10,21 +10,13 @@
     "Case": "診断番号",
     "Copy": "診断番号をコピー",
     "Copied": "コピーしました",
-    "Recent": "最近の診断番号",
-    "Help": "ヘルプとフィードバック",
-    "Empty": "過去7日間の診断番号はありません。",
     "Failed": "ページを読み込めませんでした",
+    "FieldFailed": "デュエルフィールドを読み込めませんでした",
+    "FieldHelp": "デュエルから退出しました。ロビーに戻ってもう一度お試しください。",
     "RetryHelp": "ページを再読み込みしてお試しください。",
-    "Redirect": "診断番号の保存を試みました。ホームに戻ります。",
+    "Redirect": "自動でホームに戻る前に、診断番号をコピーしてください。",
     "Reload": "再読み込み",
-    "Return": "ホームに戻る",
-    "home": "ホーム",
-    "lobby": "ロビー",
-    "build": "デッキ編集",
-    "duel": "デュエル",
-    "waiting_room": "対戦準備",
-    "side": "サイドチェンジ",
-    "other": "その他"
+    "Return": "ホームに戻る"
   },
   "Header": {
     "Brand": "NEOS",
@@ -188,6 +180,9 @@
     "ReplayHint": "端末のリプレイファイルを選ぶかドラッグして、「再生開始」を押します。",
     "Watch": "MC 観戦リスト",
     "WatchHint": "MyCard にログインして「MC 観戦リスト」を開き、部屋を選んで「観戦する」を押します。",
+    "Settings": "システム設定",
+    "SettingsViaAvatar": "アバターのメニューから「システム設定」を開きます。",
+    "SettingsHint": "「言語」で表示言語を変更し、「サウンド」でBGMと効果音をオンにできます。",
     "Appearance": "スリーブの変更",
     "AppearanceHint": "「外観」で変更したいデッキの位置を選び、好きなスリーブを押します。選択は端末に自動保存されます。"
   },
@@ -403,6 +398,7 @@
     "PlsRockPaperScissors": "じゃんけんの手を選んでください",
     "WaitOpponentPlayRockPaperScissors": "相手の手を待っています",
     "PlsChooseWhoGoesFirst": "先攻・後攻を選んでください",
+    "LoadingField": "デュエルのリソースを読み込んでいます",
     "WaitingForGameToStart": "デュエル開始を待っています",
     "Scissors": "チョキ",
     "Rock": "グー",
@@ -632,6 +628,11 @@
   "SelectCardModal": {
     "PleaseSelect": "選んでください",
     "Cards": "枚",
+    "ChooseRange": "{{count}}枚選択中（{{min}}～{{max}}枚選択）",
+    "CanSelectMore": "{{count}}枚選択中、あと{{more}}枚選択可",
+    "LimitReached": "{{count}}枚選択中（上限）",
+    "DeselectExcess": "{{count}}枚選択中、{{excess}}枚解除してください",
+    "ConfirmCount": "{{- action}}（{{count}}枚）",
     "SelectOneCardAtTime": "1枚ずつ選んでください"
   },
   "SystemSettings": {

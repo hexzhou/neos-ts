@@ -41,6 +41,7 @@ import {
 } from "@/stores";
 import { connectionStore } from "@/stores/connectionStore";
 import { resetDuelDialogs } from "@/stores/duelDialogs";
+import { duelRouteState } from "@/stores/duelRouteState";
 
 // 退出或新建连接时递增；资源加载和旧连接回调只能更新所属的当前会话。
 let attempt = 0;
@@ -84,6 +85,10 @@ function closeConnection() {
   replayStore.archive();
   activeConnection?.close();
   activeConnection = undefined;
+  if (replayStore.isReplay) {
+    replayStore.isReplay = false;
+    replayStore.playbackReady = false;
+  }
   // 离开或重连时一并清除训练错误和自动准备标记。
   trainingStore.reset();
   resetDuelDialogs();
@@ -373,6 +378,12 @@ export const connectSrvpro = async (
   const { source } = params;
   const replay = source === "replay";
   if (params.signal?.aborted) return false;
+  // An abandoned field import can still be pending or failed.
+  const ensureFieldAvailable = () => {
+    const { notice } = duelRouteState;
+    if (notice) throw new Error(i18next.t(notice));
+  };
+  ensureFieldAvailable();
   if (params.handshake) closeConnection();
   else disconnectSession();
   // 必须先结束旧会话再保存训练快照，避免旧连接的清理覆盖新状态。
@@ -403,13 +414,16 @@ export const connectSrvpro = async (
   let initialized = false;
   try {
     await initializeApp();
-    initialized = true;
     if (token !== attempt) return false;
+    ensureFieldAvailable();
+    initialized = true;
     if (params.training?.deck) warmDuelDeckSession(params.training.deck);
     if (!replay && !navigator.onLine)
       throw new Error(i18next.t("Errors:Offline"));
     let conn: WebSocketStream;
     if (replay) {
+      // Only an opened replay stream should change how packets are dispatched.
+      replayStore.beginReplay();
       conn = initReplaySocket(params.replayData);
     } else {
       live = {

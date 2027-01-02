@@ -1,5 +1,5 @@
 import classNames from "classnames";
-import { useLayoutEffect, useState } from "react";
+import { type RefObject, useLayoutEffect, useState } from "react";
 
 import { useConfig } from "@/config";
 import { useLobbyMotion } from "@/hook/useLobbyMotion";
@@ -23,6 +23,7 @@ export function LobbyDialog({
   nativePhase = false,
   nativeDuel = false,
   docked = false,
+  initialFocus,
   ...modal
 }: ModalProps & {
   flush?: boolean;
@@ -31,6 +32,7 @@ export function LobbyDialog({
   nativePhase?: boolean;
   nativeDuel?: boolean;
   docked?: boolean;
+  initialFocus?: RefObject<HTMLElement>;
 }) {
   const motion = useLobbyMotion() && allowEntry;
   const duel = /^\/duel\/?$/.test(window.location.pathname);
@@ -52,7 +54,7 @@ export function LobbyDialog({
       centered
       width={600}
       {...modal}
-      {...(native ? { docked } : {})}
+      {...(native ? { docked, initialFocus } : {})}
       transitionName={
         animate ? modal.transitionName ?? (modal.open ? "" : "neos-dialog") : ""
       }

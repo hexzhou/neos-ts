@@ -210,16 +210,33 @@ test("rock, scissors and paper use the server's wire values and display each pla
 test.describe("landscape player controls", () => {
   test.use({ hasTouch: true, isMobile: true });
 
-  test("a scrolled room keeps repeated hand choices clear of the prompt", async ({
+  test("a scrolled room keeps hand and turn choices clear of the prompt", async ({
     page,
   }) => {
     // Safari reports the width between the two landscape insets.
     await page.setViewportSize({ width: 750, height: 280 });
+    await mockLobbyResources(page);
     await setup(page);
     await navigate(page, "/waitroom");
     const start = page.getByTestId("waitroom-start");
     await expect(start).toBeVisible();
     await start.evaluate((element) => element.scrollIntoView({ block: "end" }));
+    const popup = page.locator(".neos-popover:visible");
+    async function expectChoices(labels: string[]) {
+      await expect(start).toBeInViewport({ ratio: 1 });
+      await expect(popup).toBeInViewport({ ratio: 1 });
+      await expect(popup).toHaveCSS("border-color", "rgb(255, 218, 130)");
+      const panel = (await popup.boundingBox())!;
+      const prompt = (await start.boundingBox())!;
+      expect(panel.y + panel.height).toBeLessThan(prompt.y);
+      const buttons = popup.getByRole("button");
+      await expect(buttons).toHaveText(labels);
+      for (const button of await buttons.all()) {
+        await expect(button).toBeInViewport({ ratio: 1 });
+        await expect(button).not.toHaveCSS("border-color", "rgba(0, 0, 0, 0)");
+      }
+    }
+
     for (const hand of ["rock", "scissors", "paper"]) {
       await page.evaluate(async () => {
         const { default: selectHand } = await import(
@@ -232,19 +249,29 @@ test.describe("landscape player controls", () => {
         });
       });
       await expect(start).toHaveText("请猜拳");
-      await expect(start).toBeInViewport({ ratio: 1 });
-      const popup = page.locator(".neos-popover:visible");
-      await expect(popup).toBeInViewport({ ratio: 1 });
-      const panel = (await popup.boundingBox())!;
-      const prompt = (await start.boundingBox())!;
-      expect(panel.y + panel.height).toBeLessThan(prompt.y);
-      const buttons = popup.getByRole("button");
-      await expect(buttons).toHaveText(["石头", "剪刀", "布"]);
-      for (const button of await buttons.all()) {
-        await expect(button).toBeInViewport({ ratio: 1 });
-      }
+      await expectChoices(["石头", "剪刀", "布"]);
       await page.getByTestId(`waitroom-mora-${hand}`).tap();
       await expect(popup).toBeHidden();
+    }
+    for (const turn of ["first", "second"]) {
+      await page.evaluate(async () => {
+        const { default: selectTp } = await import(
+          "/src/service/mora/selectTp.ts"
+        );
+        const { getUIContainer } = await import("/src/container/compat.ts");
+        selectTp(getUIContainer(), {
+          msg: "stoc_select_tp",
+          stoc_select_tp: {},
+        });
+      });
+      await expect(start).toHaveText("请选择先后手");
+      await expectChoices(["先手", "后手"]);
+      await page.getByTestId(`waitroom-tp-${turn}`).tap();
+      await expect(popup).toBeHidden();
+      expect((await packets(page)).at(-1)!.slice(2)).toEqual([
+        4,
+        turn === "first" ? 1 : 0,
+      ]);
     }
   });
 
@@ -524,6 +551,52 @@ test("card-effect rock-paper-scissors uses the same protocol mapping", async ({
     );
   });
   await expect(page.getByText(/我方出示拳头，对方出示剪刀/)).toBeVisible();
+});
+
+test("Taiwan waiting room, phases and declarations keep response values", async ({
+  page,
+}, info) => {
+  await mockLobbyResources(page);
+  await page.addInitScript(() => localStorage.setItem("language", "tw"));
+  await setup(page);
+  await navigate(page, "/waitroom");
+  await expect(page.getByTestId("waitroom-ready-toggle")).toHaveText(
+    "準備決鬥",
+  );
+  await expect(page.getByRole("heading", { name: "房間聊天" })).toBeVisible();
+  await page.screenshot({
+    path: info.outputPath("taiwan-room.png"),
+    animations: "disabled",
+  });
+  await navigate(page, "/duel");
+  const phase = page.getByTestId("duel-phase-select");
+  await expect(phase).toHaveAccessibleName("第 3 回合，主要階段 1，選擇階段");
+  await page.evaluate(() =>
+    window.__phaseMessage([11, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0]),
+  );
+  await phase.click();
+  await expect(page.getByTestId("duel-phase-end")).toHaveAccessibleName(
+    "結束階段",
+  );
+  await page.screenshot({
+    path: info.outputPath("taiwan-phase.png"),
+    animations: "disabled",
+  });
+  await page.getByTestId("duel-phase-end").click();
+  expect((await packets(page)).at(-1)!.slice(2)).toEqual([1, 7, 0, 0, 0]);
+  await page.evaluate(() => {
+    void window.__phaseMessage([140, 0, 2, 7, 0, 0, 0]);
+  });
+  await expect(page.getByText("請宣言 2 個種族")).toBeVisible();
+  const choices = page.getByTestId("duel-option-item");
+  await choices.filter({ hasText: "戰士" }).click();
+  await choices.filter({ hasText: "魔法師" }).click();
+  await page.screenshot({
+    path: info.outputPath("taiwan-prompt.png"),
+    animations: "disabled",
+  });
+  await page.getByTestId("duel-option-submit").click();
+  expect((await packets(page)).at(-1)!.slice(2)).toEqual([1, 3, 0, 0, 0]);
 });
 
 test("Japanese waiting room and duel prompts preserve the response and turn number", async ({

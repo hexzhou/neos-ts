@@ -5,10 +5,12 @@ import translationBrazilian from "./i18nMessages/Brazilian.ts";
 import translationChinese from "./i18nMessages/Chinese.ts";
 import translationEnglish from "./i18nMessages/English.ts";
 import translationJapanese from "./i18nMessages/Japanese.ts";
+import translationTraditionalChinese from "./i18nMessages/TraditionalChinese.ts";
 import { getLanguage, type Language } from "./language.ts";
 
 const resources = {
   cn: translationChinese,
+  tw: translationTraditionalChinese,
   en: translationEnglish,
   br: translationBrazilian,
   ja: translationJapanese,

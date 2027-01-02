@@ -50,12 +50,13 @@ import { resolveMatRendererMode } from "./PlayMat/PixiStage/rendererMode";
 import { displaySummonEffect } from "./PlayMat/SummonEffect";
 import { RematchDialog } from "./RematchDialog";
 
-export const loader: LoaderFunction = withSocketRuntime(async () => {
-  // 更新场景并提前预热决斗协议分发运行时与按需 Pixi 舞台分包，消除进入对局首包的懒加载延迟。
-  changeScene(AudioActionType.BGM_DUEL);
+export const loader: LoaderFunction = withSocketRuntime(async ({ request }) => {
+  // Load the dispatcher and stage together without changing music after leaving.
+  if (request.signal.aborted) return null;
   if (resolveMatRendererMode() === "webgl") {
     await import("./PlayMat/PixiStage").catch(() => undefined);
   }
+  if (!request.signal.aborted) changeScene(AudioActionType.BGM_DUEL);
   return null;
 });
 

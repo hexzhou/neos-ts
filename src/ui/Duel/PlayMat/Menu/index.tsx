@@ -213,6 +213,10 @@ export const Menu = () => {
     "data-duel-rail-live-menu",
     layout === "portrait" && liveMenu,
   );
+  useDuelOverlayFlag(
+    "data-duel-rail-training-menu",
+    layout === "portrait" && !!training,
+  );
   const leave = () => {
     disconnectSession();
     navigate("/match");
@@ -235,6 +239,7 @@ export const Menu = () => {
     <div
       ref={toolbarRef}
       data-testid="duel-toolbar"
+      data-training-menu={!!training || undefined}
       data-live-menu={liveMenu || undefined}
       data-can-surrender={canSurrender || undefined}
       className={styles["menu-container"]}
@@ -243,7 +248,6 @@ export const Menu = () => {
       {!isReplay && !watching && allowsAgent(container.source) && (
         <AgentControl />
       )}
-      <LiveCaseButton className={styles.caseButton} />
       {isReplay && <ReplayDecks rightClickCancelable />}
       {training && (
         <>
@@ -270,6 +274,7 @@ export const Menu = () => {
           <TrainingExitButton />
         </>
       )}
+      <LiveCaseButton className={styles.caseButton} />
       <Tooltip
         toolbar
         destroyOnHide

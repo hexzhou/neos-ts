@@ -3,6 +3,7 @@ import { createBrowserRouter, RouterProvider } from "react-router-dom";
 import { supportsAgent } from "@/service/duel/agent/support";
 
 import { createAgent, preloadAgentRuntime } from "./Agent";
+import { loadDuelRoute } from "./Duel/route";
 import { Component, loader } from "./Layout";
 import { RouteError } from "./RouteError";
 
@@ -53,7 +54,7 @@ const router = createBrowserRouter([
         path: "/duel",
         lazy: () => {
           if (agentEnabled) void preloadAgentRuntime();
-          return import("./Duel/Main");
+          return loadDuelRoute();
         },
       },
       {

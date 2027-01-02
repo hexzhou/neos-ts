@@ -13,6 +13,7 @@ export function usePanelBounds(
     | "--duel-op-height"
     | "--duel-me-height"
     | "--duel-field-choice-height"
+    | "--duel-notice-height"
     | "--duel-prompt-height",
   neededOnDesktop = property === "--duel-field-choice-height",
 ) {

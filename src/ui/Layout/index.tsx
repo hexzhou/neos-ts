@@ -6,13 +6,13 @@ import {
   MenuFoldOutlined,
   MenuOutlined,
   MenuUnfoldOutlined,
-  QuestionCircleOutlined,
   ReloadOutlined,
   SettingFilled,
   TeamOutlined,
   UserOutlined,
 } from "@ant-design/icons";
 import React, { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
   type LoaderFunction,
@@ -32,8 +32,10 @@ import { routeCategory } from "@/infra/diagnostics/cases";
 import { accountStore, initStore } from "@/stores";
 import { deckLibraryStore } from "@/stores/deckLibraryStore";
 import { mdproDeckStore } from "@/stores/mdproDeckStore";
+import { LobbyDecoration } from "@/themes";
 import { Avatar, Button, Dropdown } from "@/ui/controls";
-import { PageDiagnostics, RecentDiagnostics } from "@/ui/Shared/Diagnostics";
+import { PageDiagnostics } from "@/ui/Shared/Diagnostics";
+import { PageVisit } from "@/ui/Shared/PageVisit";
 import { signIn } from "@/ui/Shared/useRequireLogin";
 
 import { setCssProperties } from "../Duel/PlayMat/css";
@@ -67,14 +69,36 @@ export const loader: LoaderFunction = async () => {
   return null;
 };
 
-const ShutterEmblem = () => (
+const ShutterEmblem = ({ label }: { label?: string }) => (
   <>
     <i className={styles.veilTrace} />
     <div className={styles.veilMark}>
       <img src={`${NeosConfig.assetsPath}/neos-emblem.svg`} alt="" />
+      {label && <span className={styles.veilLabel}>{label}</span>}
     </div>
   </>
 );
+
+// Keep the status at viewport scale even on short landscape screens.
+export function LoadingShutter({
+  label,
+  testId,
+}: {
+  label: string;
+  testId: string;
+}) {
+  return createPortal(
+    <div
+      className={styles.veil}
+      data-phase="covered"
+      role="status"
+      data-testid={testId}
+    >
+      <ShutterEmblem label={label} />
+    </div>,
+    document.body,
+  );
+}
 
 let entranceShown = false;
 
@@ -155,7 +179,6 @@ export const Component = () => {
     pathname,
   );
   useRootClass(showHeader ? styles.viewport : undefined);
-  const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const callbackUrl = `${location.origin}/match/`;
   const onLogout = () => {
@@ -191,18 +214,6 @@ export const Component = () => {
           },
         ]
       : []),
-    {
-      key: "feedback",
-      icon: <QuestionCircleOutlined />,
-      label: i18n("Diagnostics:Help"),
-      children: [
-        {
-          key: "recent-diagnostics",
-          label: i18n("Diagnostics:Recent"),
-          onClick: () => setFeedbackOpen(true),
-        },
-      ],
-    },
     {
       key: "profile",
       icon: <UserOutlined />,
@@ -335,6 +346,7 @@ export const Component = () => {
               <button
                 type="button"
                 className={styles.utility}
+                data-testid="account-menu"
                 aria-label={i18n("AccountMenu")}
                 aria-haspopup="menu"
                 aria-expanded={accountOpen}
@@ -348,6 +360,7 @@ export const Component = () => {
             <button
               type="button"
               className={styles.utility}
+              data-testid="system-settings"
               onClick={showSettings}
               aria-label={i18n("SystemSettings")}
             >
@@ -416,12 +429,12 @@ export const Component = () => {
       >
         <ShutterEmblem />
       </div>
-      {lobbyPage && <div className={styles.lobbyBackdrop} aria-hidden="true" />}
+      {lobbyPage && (
+        <div className={styles.lobbyBackdrop} aria-hidden="true">
+          <LobbyDecoration slot="backdrop" />
+        </div>
+      )}
       {guide.open && <HomeScreenGuide onClose={() => guide.setOpen(false)} />}
-      <RecentDiagnostics
-        open={feedbackOpen}
-        close={() => setFeedbackOpen(false)}
-      />
       <SettingDialog
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
@@ -445,6 +458,7 @@ export const Component = () => {
           locationKey={locationKey}
           route={routeCategory("/" + outletSection)}
         >
+          <PageVisit section={outletSection} />
           {outlet}
         </PageDiagnostics>
       </main>

@@ -1,6 +1,6 @@
 import { CloseOutlined } from "@ant-design/icons";
 import cx from "classnames";
-import { type KeyboardEvent, useId, useRef } from "react";
+import { type KeyboardEvent, type RefObject, useId, useRef } from "react";
 import { createPortal } from "react-dom";
 
 import i18next from "@/ui/I18N/resources";
@@ -12,6 +12,7 @@ import { useOverlayFocus } from "./useOverlayFocus";
 
 interface Props extends ModalProps {
   docked?: boolean;
+  initialFocus?: RefObject<HTMLElement>;
 }
 
 export function NativeDuelDialog(props: Props) {
@@ -45,12 +46,13 @@ function OpenDialog({
   confirmLoading,
   okButtonProps,
   cancelButtonProps,
+  initialFocus,
   focusTriggerAfterClose,
 }: Props) {
   const titleId = useId();
   const panel = useRef<HTMLDivElement>(null);
   const modal = !!mask && !docked;
-  useOverlayFocus(panel, undefined, true, focusTriggerAfterClose !== false);
+  useOverlayFocus(panel, initialFocus, true, focusTriggerAfterClose !== false);
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.defaultPrevented) return;
     if (event.key === "Escape" && keyboard) {

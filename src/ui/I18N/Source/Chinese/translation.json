@@ -10,21 +10,13 @@
     "Case": "诊断编号",
     "Copy": "复制诊断编号",
     "Copied": "已复制",
-    "Recent": "最近诊断编号",
-    "Help": "帮助与反馈",
-    "Empty": "最近七天没有诊断编号。",
     "Failed": "页面加载失败",
+    "FieldFailed": "决斗场加载失败",
+    "FieldHelp": "已退出本局。请返回大厅后重试。",
     "RetryHelp": "请重新加载页面后再试。",
-    "Redirect": "正在返回首页，编号已尝试保存。",
+    "Redirect": "即将自动返回首页，请先复制诊断编号。",
     "Reload": "重新加载",
-    "Return": "返回首页",
-    "home": "首页",
-    "lobby": "大厅",
-    "build": "组卡",
-    "duel": "对局",
-    "waiting_room": "候场",
-    "side": "换副卡组",
-    "other": "其他"
+    "Return": "返回首页"
   },
   "Header": {
     "Brand": "NEOS",
@@ -188,6 +180,9 @@
     "ReplayHint": "选择本地录像文件，或把文件拖入窗口，再点「开始回放」。",
     "Watch": "MC观战列表",
     "WatchHint": "登录萌卡后打开「MC观战列表」，选中一个房间，再点「进入观战」。",
+    "Settings": "系统设置",
+    "SettingsViaAvatar": "点击头像，从菜单中打开「系统设置」。",
+    "SettingsHint": "在「语言」里切换界面语言，在「音频设置」里开启音乐和音效。",
     "Appearance": "更换卡套",
     "AppearanceHint": "这里可以更换卡套等外观。"
   },
@@ -403,6 +398,7 @@
     "PlsRockPaperScissors": "请猜拳",
     "WaitOpponentPlayRockPaperScissors": "等待对方猜拳",
     "PlsChooseWhoGoesFirst": "请选择先后手",
+    "LoadingField": "正在加载决斗资源",
     "WaitingForGameToStart": "等待游戏开始",
     "Scissors": "剪刀",
     "Rock": "石头",
@@ -632,6 +628,11 @@
   "SelectCardModal": {
     "PleaseSelect": "请选择",
     "Cards": "张卡",
+    "ChooseRange": "已选 {{count}} 张，请选 {{min}}–{{max}} 张",
+    "CanSelectMore": "已选 {{count}} 张，还可选 {{more}} 张",
+    "LimitReached": "已选 {{count}} 张，已达上限",
+    "DeselectExcess": "已选 {{count}} 张，请取消 {{excess}} 张",
+    "ConfirmCount": "{{- action}}（{{count}} 张）",
     "SelectOneCardAtTime": "每次选择一张"
   },
   "SystemSettings": {

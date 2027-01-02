@@ -46,6 +46,7 @@ export function openDuelList(
 ) {
   const offered = new Set(options.map((option) => option.response));
   const sort = adapter.kind === "sort";
+  const allowExcess = adapter.kind === "option" && count > 1;
   const request = choice.open({
     ...adapter,
     validate: (values) =>
@@ -62,16 +63,19 @@ export function openDuelList(
   const list = proxy({
     count,
     selected: [] as number[],
-    available(response: number) {
+    available(response: number, initiator?: DuelActionInitiator) {
       return (
         offered.has(response) &&
         (count === 1 ||
+          // Players can edit an excess selection; the wire requires the exact count.
+          (allowExcess && initiator === "human") ||
           list.selected.length < count ||
           list.selected.includes(response))
       );
     },
     toggle(response: number, initiator: DuelActionInitiator = "human") {
-      if (!request.editable() || !list.available(response)) return false;
+      if (!request.editable() || !list.available(response, initiator))
+        return false;
       list.selected = toggleOption(list.selected, response, count);
       request.edited(initiator);
       return true;

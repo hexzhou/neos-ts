@@ -684,7 +684,7 @@ if (typeof (globalThis as Record<string, unknown>).document === "undefined") {
 }
 Object.defineProperty(globalThis, "localStorage", {
   value: {
-    getItem: () => null,
+    getItem: (key: string) => (key === "language" ? "manual:cn" : null),
     setItem() {},
     removeItem() {},
   },

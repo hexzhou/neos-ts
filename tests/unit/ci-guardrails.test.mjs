@@ -69,11 +69,7 @@ void test("the DOM and PixiJS read one selectable-card color", () => {
     'import { PLAYABLE_COLOR as color } from "../palette"; draw({ color });';
   assert.deepEqual(checkPalette(palette, matScss, pixi), []);
   rejects(
-    checkPalette(
-      palette,
-      matScss.replace("#74f5ba", "#ffd700"),
-      pixi,
-    ),
+    checkPalette(palette, matScss.replace("#74f5ba", "#ffd700"), pixi),
     /--playable.*PLAYABLE_COLOR/,
   );
   rejects(
@@ -137,6 +133,25 @@ void test("each registered socket route runs the shared warmup loader", () => {
   rejects(
     checkSocketRoutes(router, (path) =>
       path.endsWith("Board") ? "export const loader = () => null;" : warm,
+    ),
+    /\/duel.*withSocketRuntime/,
+  );
+  const delegated =
+    'import { load as loadBoard } from "./duel/route";' +
+    router.replace('()=>import("./Board")', "()=>{ return loadBoard(); }");
+  const resolve = (id, from, board) => {
+    if (id === "./Lobby") return warm;
+    if (id === "./duel/route")
+      return 'let pending; export function load() { return pending ??= import("./Board"); }';
+    if (id === "./Board" && from === "./duel/route") return board;
+  };
+  assert.deepEqual(
+    checkSocketRoutes(delegated, (id, from) => resolve(id, from, warm)),
+    [],
+  );
+  rejects(
+    checkSocketRoutes(delegated, (id, from) =>
+      resolve(id, from, "export const loader = () => null;"),
     ),
     /\/duel.*withSocketRuntime/,
   );

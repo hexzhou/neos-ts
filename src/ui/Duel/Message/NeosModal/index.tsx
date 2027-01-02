@@ -1,6 +1,12 @@
 import { MinusOutlined, UpOutlined } from "@ant-design/icons";
 import classNames from "classnames";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import i18next from "@/ui/I18N/resources";
 import { LobbyDialog } from "@/ui/Shared/LobbyDialog";
@@ -51,6 +57,7 @@ function moveWithinBounds(
 export const NeosModal: React.FC<
   React.ComponentProps<typeof LobbyDialog> & {
     dock?: boolean;
+    promptKey?: number;
     movable?: boolean;
     cardPrompt?: "choice" | "confirm";
     onRightClickCancel?: () => void;
@@ -59,6 +66,7 @@ export const NeosModal: React.FC<
   dock = false,
   movable = false,
   cardPrompt,
+  promptKey,
   onRightClickCancel,
   ...props
 }) => {
@@ -102,10 +110,13 @@ export const NeosModal: React.FC<
     setOffset(current.offset);
   };
 
-  useEffect(() => {
-    if (!props.open) setMini(false);
+  useLayoutEffect(() => {
     resetPosition();
-  }, [props.open, resetPosition]);
+  }, [props.open, promptKey, resetPosition]);
+
+  useLayoutEffect(() => {
+    setMini(false);
+  }, [props.open, promptKey]);
 
   useEffect(() => {
     if (!movable || !props.open) return;
@@ -247,10 +258,12 @@ export const NeosModal: React.FC<
             onPointerCancel={(event) => finishDrag(event.pointerId)}
             onLostPointerCapture={(event) => finishDrag(event.pointerId)}
           >
-            <span className={styles.grip} data-drag-grip aria-hidden="true">
-              ⠿
-            </span>
-            <span className={styles.prompt} data-testid="duel-selection-prompt">
+            <span className={styles.grip} data-drag-grip aria-hidden="true" />
+            <span
+              key={promptKey}
+              className={styles.prompt}
+              data-testid="duel-selection-prompt"
+            >
               {props.title}
             </span>
           </div>

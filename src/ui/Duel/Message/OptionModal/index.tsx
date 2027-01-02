@@ -49,7 +49,7 @@ const OptionModalContent = () => {
                 key={option.response}
                 className={styles["check-card"]}
                 aria-pressed={selecteds.includes(option.response)}
-                disabled={!list?.available(option.response)}
+                disabled={!list?.available(option.response, "human")}
                 onClick={() => list?.toggle(option.response)}
                 data-testid="duel-option-item"
                 data-option-response={option.response}

@@ -133,14 +133,39 @@ export const SelectCardsModal: React.FC<SelectCardsModalProps> = ({
   const multipleZones = grouped.length > 1;
   const preHintMsg = hint.esHint || "";
   const selectHintMsg = hint.esSelectHint || i18next.t("Duel:SelectCards");
-  const minMaxText = min === max ? min : `${min}-${max}`;
-  const selectionProgress =
-    request.selectionKind === "tribute"
-      ? `${selectedTribute(selectables, state.selected)} / ${min}`
-      : `${state.selected.length} / ${single ? 1 : minMaxText}`;
+  const count = state.selected.length;
+  // Only ordinary count requests describe the cards checked in this dialog.
+  // The server can offer fewer candidates than its maximum.
+  const countOnly =
+    request.selectionKind === "count" &&
+    !single &&
+    !isChain &&
+    mustSelects.length === 0;
+  const limit = countOnly ? Math.min(max, selectables.length) : max;
+  const ranged = countOnly && min < limit && limit > 1;
+  const minMaxText = min === limit ? min : `${min}-${limit}`;
+  let selectionProgress = `${count} / ${single ? 1 : minMaxText}`;
+  if (request.selectionKind === "tribute") {
+    selectionProgress = `${selectedTribute(
+      selectables,
+      state.selected,
+    )} / ${min}`;
+  } else if (ranged) {
+    if (count < min)
+      selectionProgress = i18n("ChooseRange", { count, min, max: limit });
+    else if (count < limit)
+      selectionProgress = i18n("CanSelectMore", { count, more: limit - count });
+    else if (count === limit)
+      selectionProgress = i18n("LimitReached", { count });
+    else
+      selectionProgress = i18n("DeselectExcess", {
+        count,
+        excess: count - limit,
+      });
+  }
   const progress = (
     <p
-      className={styles.progress}
+      className={classnames(styles.progress, ranged && styles.range)}
       data-testid="duel-select-card-progress"
       role="status"
       aria-live="polite"
@@ -197,6 +222,7 @@ export const SelectCardsModal: React.FC<SelectCardsModalProps> = ({
       movable
       dock
       cardPrompt="choice"
+      promptKey={requestId}
       rootClassName="duel-card-choice"
       className={
         horizontal
@@ -251,7 +277,9 @@ export const SelectCardsModal: React.FC<SelectCardsModalProps> = ({
             disabled={!state.valid}
             onClick={() => controls.submit()}
           >
-            {submitText}
+            {ranged
+              ? i18n("ConfirmCount", { action: submitText, count })
+              : submitText}
           </Button>
         </>
       }

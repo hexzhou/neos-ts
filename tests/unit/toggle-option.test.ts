@@ -3,7 +3,11 @@ import { test } from "node:test";
 
 import { type DuelAction, onDuelAction } from "../../src/stores/duelAction.ts";
 import { DuelChoice } from "../../src/stores/duelChoice.ts";
-import { openDuelList, toggleOption } from "../../src/stores/duelList.ts";
+import {
+  openDuelList,
+  optionMask,
+  toggleOption,
+} from "../../src/stores/duelList.ts";
 
 test("a single option can be replaced or toggled off, including response zero", () => {
   const first = toggleOption([], 0, 1);
@@ -59,4 +63,31 @@ test("full lists only accept removals from either controller", () => {
   assert.equal(list.toggle(0), true);
   assert.equal(list.toggle(2, "agent"), true);
   assert.deepEqual([...list.selected], [1, 2]);
+});
+
+test("a player can remove an excess option before submitting the original bits", () => {
+  const choice = new DuelChoice<number[]>(() => {});
+  const sent: number[] = [];
+  const { list } = openDuelList(
+    choice,
+    [1, 2, 2048].map((response) => ({ response })),
+    2,
+    {
+      kind: "option",
+      respond(values) {
+        sent.push(optionMask(values));
+        return true;
+      },
+    },
+  )!;
+  assert.equal(list.toggle(1), true);
+  assert.equal(list.toggle(2048), true);
+  assert.equal(list.available(2), false);
+  assert.equal(list.toggle(2, "agent"), false);
+  assert.equal(list.toggle(2), true);
+  assert.equal(list.submit(), false);
+  assert.deepEqual(sent, []);
+  assert.equal(list.toggle(2), true);
+  assert.equal(list.submit(), true);
+  assert.deepEqual(sent, [2049]);
 });

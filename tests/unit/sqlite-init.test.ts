@@ -46,7 +46,10 @@ interface CacheEntry {
 }
 
 // 重建模块模拟刷新页面，允许各页面共用同一份持久缓存。
-function setup(records = new Map<string, CacheEntry>()) {
+function setup(
+  records = new Map<string, CacheEntry>(),
+  language = "manual:cn",
+) {
   const module = {
     exports: {} as typeof import("../../src/middleware/sqlite/index.ts"),
   };
@@ -82,7 +85,7 @@ function setup(records = new Map<string, CacheEntry>()) {
       loadedModules.push(id);
       return imports.get(id);
     },
-    { getItem: () => null },
+    { getItem: (key: string) => (key === "language" ? language : null) },
   );
   const {
     default: sqlite,
@@ -344,9 +347,9 @@ test("sql.js and sql-wasm?url are never imported at module evaluation time and w
   t.mock.method(globalThis, "fetch", async (url: string) => resource(url));
 
   try {
-    const workerPage = setup(page.records);
+    const workerPage = setup(page.records, "tw");
     await workerPage.init();
-    // 前台命中列式指纹缓存完成初始化：全程不加载主线程 sql.js
+    // 繁中沿用简中列式缓存，全程不加载主线程 sql.js。
     assert.equal(workerPage.loadedModules.includes("sql.js"), false);
 
     const replayRes = workerPage.getReplaySqlResources() as {

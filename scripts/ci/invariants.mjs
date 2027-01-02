@@ -447,6 +447,59 @@ function hasWarmLoader(text) {
     );
 }
 
+function dynamicImports(node) {
+  return findNodes(
+    node,
+    (candidate) =>
+      ts.isCallExpression(candidate) &&
+      candidate.expression.kind === ts.SyntaxKind.ImportKeyword &&
+      candidate.arguments.length === 1 &&
+      ts.isStringLiteral(candidate.arguments[0]),
+  ).map(({ arguments: [specifier] }) => specifier.text);
+}
+
+function lazyRouteModules(lazy, router, loadRoute) {
+  if (!lazy) return [];
+  const modules = dynamicImports(lazy).map((id) => [id]);
+  if (!ts.isPropertyAssignment(lazy)) return modules;
+
+  const { initializer } = lazy;
+  const returned =
+    ts.isArrowFunction(initializer) && !ts.isBlock(initializer.body)
+      ? [initializer.body]
+      : findNodes(initializer, ts.isReturnStatement).map(
+          ({ expression }) => expression,
+        );
+  const delegates = new Set(
+    (ts.isIdentifier(initializer)
+      ? [initializer]
+      : returned
+          .filter((node) => node && ts.isCallExpression(node))
+          .map((node) => node.expression)
+    )
+      .filter(ts.isIdentifier)
+      .map(({ text }) => text),
+  );
+  for (const entry of router.statements.filter(ts.isImportDeclaration)) {
+    const bindings = entry.importClause?.namedBindings;
+    if (!bindings || !ts.isNamedImports(bindings)) continue;
+    for (const { name, propertyName } of bindings.elements) {
+      if (!delegates.has(name.text)) continue;
+      const from = entry.moduleSpecifier.text;
+      const helper = sourceFile(loadRoute(from) ?? "");
+      const factory = helper.statements.find(
+        (node) =>
+          ts.isFunctionDeclaration(node) &&
+          node.name?.text === (propertyName ?? name).text &&
+          node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword),
+      );
+      if (factory)
+        modules.push(...dynamicImports(factory).map((id) => [id, from]));
+    }
+  }
+  return modules;
+}
+
 export function checkSocketRoutes(router, loadRoute) {
   const source = sourceFile(router);
   const routes = findNodes(source, ts.isObjectLiteralExpression);
@@ -484,19 +537,9 @@ export function checkSocketRoutes(router, loadRoute) {
       const lazy = definition.properties.find(
         (prop) => prop.name?.getText().replace(/["']/g, "") === "lazy",
       );
-      const imports =
-        lazy &&
-        findNodes(
-          lazy,
-          (node) =>
-            ts.isCallExpression(node) &&
-            node.expression.kind === ts.SyntaxKind.ImportKeyword &&
-            node.arguments.length === 1 &&
-            ts.isStringLiteral(node.arguments[0]),
-        );
       if (
-        !imports?.some((call) =>
-          hasWarmLoader(loadRoute(call.arguments[0].text) ?? ""),
+        !lazyRouteModules(lazy, source, loadRoute).some(([id, from]) =>
+          hasWarmLoader(loadRoute(id, from) ?? ""),
         )
       ) {
         errors.push(route + " loader must be wrapped with withSocketRuntime");

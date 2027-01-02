@@ -73,6 +73,39 @@ test("Safari and the web app manifest share a full-size Home Screen icon", async
   expect(size).toEqual([512, 512]);
 });
 
+for (const touch of [true, false]) {
+  test.describe(touch ? "portrait phone" : "desktop", () => {
+    test.use({
+      viewport: touch
+        ? { width: 390, height: 844 }
+        : { width: 1366, height: 900 },
+      hasTouch: touch,
+      isMobile: touch,
+    });
+
+    test("lobby account menu omits diagnostic history and still opens settings", async ({
+      page,
+    }) => {
+      await mockLobbyResources(page);
+      await page.goto("/match", { waitUntil: "domcontentloaded" });
+      const account = page.getByRole("button", { name: "账号菜单" });
+      const settings = page.getByRole("menuitem", { name: "系统设置" });
+      const heading = page.getByRole("heading", { name: "决斗大厅" });
+      const activate = touch ? "tap" : "click";
+      await account[activate]();
+      await expect(settings).toBeVisible();
+      await expect(page.getByText(/帮助与反馈|最近诊断编号/)).toHaveCount(0);
+      await heading[activate]();
+      await expect(settings).toBeHidden();
+      await account[activate]();
+      await settings[activate]();
+      await expect(
+        page.getByRole("dialog", { name: "系统设置" }),
+      ).toBeVisible();
+    });
+  });
+}
+
 test("account menu sign-in returns to the lobby and start works after reload", async ({
   page,
 }) => {
@@ -176,7 +209,7 @@ test("shows the full Brazilian Portuguese deck label on hover and keyboard focus
   await expect.poll(rightInset).toBeGreaterThan(0);
 });
 
-test("invalid language falls back to Chinese and Japanese persists alongside all previous choices", async ({
+test("invalid language is ignored and Taiwan and Japanese choices persist", async ({
   page,
 }, info) => {
   await mockLobbyResources(page);
@@ -193,7 +226,7 @@ test("invalid language falls back to Chinese and Japanese persists alongside all
     await dialog.getByRole("tab", { name: language }).click();
   };
   const check = async (
-    lang: string,
+    stored: string,
     html: string,
     home: string,
     start: string,
@@ -204,15 +237,16 @@ test("invalid language falls back to Chinese and Japanese persists alongside all
       page.getByRole("button", { name: start, exact: true }),
     ).toBeEnabled();
     expect(await page.evaluate(() => localStorage.getItem("language"))).toBe(
-      lang,
+      stored,
     );
   };
   await page.goto("/", { waitUntil: "domcontentloaded" });
-  await check("cn", "zh-CN", "主页", "开始游戏");
+  await check("pt", "zh-CN", "主页", "开始游戏");
   await openLanguage("系统设置", "语言");
-  await expect(choices).toHaveCount(4);
+  await expect(choices).toHaveCount(5);
   for (const [index, label] of [
     "简体中文",
+    "繁體中文（台灣）",
     "English",
     "Português do Brasil",
     "日本語",
@@ -220,6 +254,21 @@ test("invalid language falls back to Chinese and Japanese persists alongside all
     await expect(choices.nth(index)).toHaveAccessibleName(label);
   }
   await expect(choices.first()).toBeChecked();
+  await dialog.getByText("繁體中文（台灣）").click();
+  await check("tw", "zh-TW", "首頁", "開始遊戲");
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await check("tw", "zh-TW", "首頁", "開始遊戲");
+  await openLanguage("系統設定", "語言");
+  await expect(
+    dialog.getByRole("radio", { name: "繁體中文（台灣）" }),
+  ).toBeChecked();
+  await page.screenshot({
+    path: info.outputPath("taiwan-settings.png"),
+    animations: "disabled",
+  });
+  await dialog.getByText("简体中文").click();
+  await check("manual:cn", "zh-CN", "主页", "开始游戏");
+  await openLanguage("系统设置", "语言");
   const database = page.waitForRequest("**/ja-JP/cards.cdb*");
   const strings = page.waitForRequest("**/ja-JP/strings.conf*");
   await dialog.getByText("日本語").click();
@@ -234,13 +283,72 @@ test("invalid language falls back to Chinese and Japanese persists alongside all
     animations: "disabled",
   });
   await dialog.getByText("简体中文").click();
-  await check("cn", "zh-CN", "主页", "开始游戏");
+  await check("manual:cn", "zh-CN", "主页", "开始游戏");
   await openLanguage("系统设置", "语言");
   await dialog.getByText("English").click();
   await check("en", "en", "Home Page", "Start game");
   await openLanguage("System Settings", "Language");
   await dialog.getByText("Português do Brasil").click();
   await check("br", "pt-BR", "Página Inicial", "Iniciar jogo");
+});
+
+test("Taiwan deck picker, replay and filter localize shared resource labels", async ({
+  page,
+}, info) => {
+  await mockLobbyResources(page);
+  await page.addInitScript(() => localStorage.setItem("language", "tw"));
+  await page.route("**/strings.conf", (route) =>
+    route.fulfill({ body: "!system 1021 魔法师" }),
+  );
+  await page.goto("/match");
+  await expect(page.getByRole("heading", { name: "決鬥大廳" })).toBeVisible();
+  await page.getByTestId("match-deck-select").click();
+  await expect(
+    page.getByText("本機牌組", { exact: true }).first(),
+  ).toBeVisible();
+  await page.screenshot({
+    path: info.outputPath("taiwan-picker.png"),
+    animations: "disabled",
+  });
+  await page
+    .locator(".neos-select-item-option")
+    .filter({ hasText: "Hero" })
+    .click();
+  await expect(
+    page.getByRole("region", { name: "目前出戰牌組" }),
+  ).toContainText("主牌組");
+  await page.getByTestId("match-mode-replay").click();
+  const replay = page.getByRole("dialog", { name: "選擇重播檔" });
+  await expect(replay.getByRole("button", { name: "擷取牌組" })).toBeVisible();
+  await replay
+    .locator('input[type="file"]')
+    .setInputFiles("tests/e2e/fixtures/replays/1/replay.yrp3d");
+  await page.screenshot({
+    path: info.outputPath("taiwan-replay.png"),
+    animations: "disabled",
+  });
+  await replay.getByRole("button", { name: "開始重播" }).click();
+  await expect(page.getByTestId("replay-advance")).toHaveAccessibleName(
+    "下一步",
+  );
+  await expect(page.getByTestId("duel-leave")).toHaveText("離開重播");
+  await page.getByTestId("duel-leave").click();
+  await page.getByRole("button", { name: "牌組編輯" }).click();
+  await expect(page.getByTestId("route-veil")).toBeHidden();
+  await page.getByRole("button", { name: /篩選/ }).first().click();
+  const filter = page.getByRole("dialog", { name: "卡片篩選" });
+  await expect(filter.getByText("鐘擺刻度")).toBeVisible();
+  await filter.getByRole("combobox", { name: "種族" }).click();
+  await expect(
+    page.locator(".neos-select-item-option").filter({ hasText: /^魔法師$/ }),
+  ).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("!system_1021"))).toBe(
+    "魔法师",
+  );
+  await page.screenshot({
+    path: info.outputPath("taiwan-filter.png"),
+    animations: "disabled",
+  });
 });
 
 test("Japanese settings localize the overflow menu in a narrow window", async ({

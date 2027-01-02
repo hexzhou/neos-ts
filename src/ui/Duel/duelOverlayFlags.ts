@@ -3,6 +3,7 @@ import { useLayoutEffect } from "react";
 import { getPortalRoot } from "@/ui/controls/portalRoot";
 
 type DuelOverlayFlag =
+  | "data-duel-card-question"
   | "data-duel-chain-open"
   | "data-duel-choice-gallery"
   | "data-duel-choice-mask"
@@ -16,7 +17,8 @@ type DuelOverlayFlag =
   | "data-duel-mascot-open"
   | "data-duel-notice-open"
   | "data-duel-picker-centered"
-  | "data-duel-rail-live-menu";
+  | "data-duel-rail-live-menu"
+  | "data-duel-rail-training-menu";
 
 const flags = new WeakMap<HTMLElement, Map<DuelOverlayFlag, number>>();
 

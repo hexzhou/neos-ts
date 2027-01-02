@@ -92,11 +92,16 @@ errors.push(
   ),
 );
 const routerFile = "src/ui/NeosRouter.tsx";
+const resolveModule = (id, from) =>
+  id.startsWith("@/")
+    ? "src/" + id.slice(2)
+    : path.join(path.dirname(from), id);
 errors.push(
-  ...checkSocketRoutes(read(routerFile), (id) => {
-    const base = id.startsWith("@/")
-      ? "src/" + id.slice(2)
-      : path.join(path.dirname(routerFile), id);
+  ...checkSocketRoutes(read(routerFile), (id, from) => {
+    const base = resolveModule(
+      id,
+      from ? resolveModule(from, routerFile) : routerFile,
+    );
     for (const candidate of [
       base,
       base + ".tsx",

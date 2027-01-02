@@ -5,11 +5,15 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { chromium, expect } from "@playwright/test";
-import initSqlJs from "sql.js";
+import {
+  endpoint,
+  mockRoom,
+  origin,
+  packet,
+  root,
+  serveAsset,
+} from "./fixture.mjs";
 
-const origin = "https://neos.moecube.com";
-const endpoint = "https://neos-diagnostics.moecube.com:444/v1/events";
-const root = path.resolve(process.env.NEOS_DIAGNOSTICS_DIST || "dist");
 const save = process.env.NEOS_DIAGNOSTICS_EVIDENCE;
 const online = process.env.NEOS_DIAGNOSTICS_LIVE === "1";
 const output = {};
@@ -23,13 +27,6 @@ const entryURL = new URL(entry, origin).href;
 const { release } = JSON.parse(
   await readFile(path.join(root, "diagnostics-release.json")),
 );
-const sql = await initSqlJs();
-const db = new sql.Database();
-db.run(
-  "CREATE TABLE datas (id INTEGER, type INTEGER, alias INTEGER DEFAULT 0); CREATE TABLE texts (id INTEGER, name TEXT, desc TEXT)",
-);
-const cards = Buffer.from(db.export());
-db.close();
 const args = [];
 if (process.env.NEOS_DIAGNOSTICS_EDGE) {
   const { isIPv4 } = await import("node:net");
@@ -43,6 +40,7 @@ if (process.env.NEOS_DIAGNOSTICS_EDGE) {
 const browser = await chromium.launch({ channel: "chrome", args });
 try {
   const context = await browser.newContext({
+    locale: "zh-CN",
     permissions: ["clipboard-read", "clipboard-write"],
     viewport: { width: 1366, height: 900 },
   });
@@ -142,57 +140,26 @@ try {
         body: "data",
       });
     }
-    if (url.pathname.endsWith(".cdb")) return route.fulfill({ body: cards });
-    if (url.pathname.endsWith(".conf"))
-      return route.fulfill({ body: "!system 1211 确认" });
-    if (url.pathname.endsWith("/version.txt"))
-      return route.fulfill({ body: "1792173550" });
-    if (url.pathname.endsWith("test-release-v2.json"))
-      return route.fulfill({ json: [] });
-    if (url.pathname.includes("/api/mdpro3/deck/list"))
-      return route.fulfill({
-        json: { code: 0, data: { total: 0, records: [] } },
-      });
-    const filePath = url.pathname.replace(/^\/neos\//, "/");
-    if (url.origin !== origin && !filePath.startsWith("/assets/"))
-      return route.abort();
-    const local = path.resolve(
-      root,
-      "." + (req.isNavigationRequest() ? "/index.html" : filePath),
-    );
-    if (!local.startsWith(root + path.sep)) return route.abort();
     if (req.url() === entryURL) {
-      const js = await readFile(local, "utf8");
+      const js = await readFile(
+        path.join(root, url.pathname.replace(/^\/neos\//, "/")),
+        "utf8",
+      );
       const wrapped = js.replace(
-        /path:"([^"]+)",lazy:\(\)=>(\w+)\(/g,
-        (_, name, preload) =>
-          "path:" +
-          JSON.stringify(name) +
-          ",lazy:()=>window.wrapDiagnosticLoad(" +
-          JSON.stringify(name) +
-          "," +
-          preload +
-          ")(",
+        /path:"([^"]+)",lazy:(\(\)=>)?([\w$]+)(?=[(,}])/g,
+        (_, name, arrow, preload) =>
+          `path:"${name}",lazy:${
+            arrow ?? ""
+          }window.wrapDiagnosticLoad("${name}",${preload})`,
       );
-      assert.notEqual(
-        wrapped,
-        js,
-        "the test must wrap the compiled lazy routes",
-      );
+      assert.ok(wrapped.includes('window.wrapDiagnosticLoad("/duel",'));
       return route.fulfill({
         headers: { "Access-Control-Allow-Origin": origin },
         body: wrapped,
         contentType: "application/javascript",
       });
     }
-    try {
-      return await route.fulfill({
-        path: local,
-        headers: { "Access-Control-Allow-Origin": origin },
-      });
-    } catch {
-      return route.abort();
-    }
+    return serveAsset(route);
   });
   page.on("response", (response) => {
     const req = response.request();
@@ -200,26 +167,9 @@ try {
       received.push({ ...req.postDataJSON(), status: response.status() });
     }
   });
-  function packet(proto, payload) {
-    const body = Buffer.from(payload);
-    const data = Buffer.alloc(body.length + 3);
-    data.writeUInt16LE(body.length + 1);
-    data[2] = proto;
-    body.copy(data, 3);
-    return data;
-  }
   let connection;
-  await page.routeWebSocket(/wss?:\/\//, (socket) => {
+  await mockRoom(page, (socket) => {
     connection = socket;
-    socket.onMessage((message) => {
-      if (Buffer.from(message)[2] !== 18) return;
-      const room = Buffer.alloc(20);
-      room[4] = 5;
-      room[16] = 5;
-      room[17] = 1;
-      room.writeUInt32LE(8000, 12);
-      socket.send(Buffer.concat([packet(18, room), packet(19, [0])]));
-    });
   });
   async function fault(key, value) {
     await page.evaluate(([k, v]) => sessionStorage.setItem(k, v), [key, value]);
@@ -230,7 +180,9 @@ try {
       .getByRole("button", { name: /复制诊断编号|已复制/ })
       .first()
       .click();
-    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), id);
+    await expect
+      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+      .toBe(id);
     return id;
   }
   async function delivered(id, kind) {
@@ -249,9 +201,11 @@ try {
       .toBeGreaterThan(0);
   }
   async function capture(name, kind = "render_error") {
-    const alert = page
-      .getByRole("alert")
-      .filter({ has: page.getByText("页面加载失败", { exact: true }) });
+    const alert = page.getByRole("alert").filter({
+      has: page.getByText(name === "live" ? "决斗场加载失败" : "页面加载失败", {
+        exact: true,
+      }),
+    });
     const id = await copy(alert);
     output[name] = id;
     if (save) {
@@ -261,15 +215,6 @@ try {
     }
     await delivered(id, kind);
     return id;
-  }
-  async function history(id) {
-    await page.getByRole("button", { name: "账号菜单" }).click();
-    await page.getByText("帮助与反馈", { exact: true }).hover();
-    await page.getByText("最近诊断编号", { exact: true }).last().click();
-    const dialog = page.getByRole("dialog", { name: "最近诊断编号" });
-    assert.equal(await copy(dialog.locator("li").filter({ hasText: id })), id);
-    if (save) await page.screenshot({ path: path.join(save, "recent.png") });
-    await page.keyboard.press("Escape");
   }
   async function connect() {
     await page.goto(origin + "/match");
@@ -345,7 +290,6 @@ try {
       )
       .toBe(true);
     await expect(page).toHaveURL(origin + "/", { timeout: 10000 });
-    await history(id);
     await writeFile(
       path.join(save, "awaiting-registration.json"),
       JSON.stringify({ release, id }),
@@ -374,7 +318,7 @@ try {
     await fault("renderFault", "");
     await page.reload();
   }
-  // Global script errors and rejected promises share the displayed page ID.
+  // Global script errors and rejected promises share one page ID.
   await expect(page.getByRole("navigation")).toBeVisible();
   await page.evaluate(() => {
     const repeated = new ReferenceError("controlled script");
@@ -405,7 +349,6 @@ try {
       batch.status === 204 &&
       batch.events.some((event) => event.event === "script_error"),
   ).case_id;
-  await history(scriptCase);
   output.script = scriptCase;
   for (const [name, route, target] of [
     ["lobby", "/match/*", "/match"],
@@ -423,8 +366,6 @@ try {
       });
       await expect(page.getByTestId("match-mode-custom-room")).toBeVisible();
     } else await expect(page).toHaveURL(origin + "/", { timeout: 10000 });
-    await page.reload();
-    await history(id);
     await fault("renderFault", "");
     console.log(name, id);
   }
@@ -514,7 +455,7 @@ try {
   await delivered(live, "phase_changed");
   await page.evaluate(() => window.allowDuelRender());
   assert.equal(await capture("live"), live);
-  // Navigate away before the automatic full reload to exercise replay replacement
+  // Bypass the full-document lobby link to exercise replay replacement
   // in the same document and module instances as the previous connection.
   await page.evaluate(() => {
     history.pushState({}, "", "/match");

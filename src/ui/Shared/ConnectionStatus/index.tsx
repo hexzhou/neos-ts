@@ -7,6 +7,7 @@ import { useSnapshot } from "valtio";
 import { activeId } from "@/infra/diagnostics";
 import { initStore, replayStore, resetUniverse, trainingStore } from "@/stores";
 import { connectionStore } from "@/stores/connectionStore";
+import { duelRouteState } from "@/stores/duelRouteState";
 import { endModalStore } from "@/stores/endModalStore";
 import { Alert, Button, Space } from "@/ui/controls";
 import { initializeApp } from "@/ui/Layout/utils";
@@ -37,7 +38,7 @@ export const ConnectionStatus = () => {
   const { t } = useTranslation("BuildDeck");
   const navigate = useNavigate();
   const { pathname } = useLocation();
-  const inSession = ["/duel", "/waitroom", "/side"].includes(pathname);
+  const inSession = /^\/(duel|waitroom|side)\/?$/.test(pathname);
   useEffect(() => {
     let hidden = document.hidden;
     const network = () => checkSessionConnection();
@@ -78,10 +79,20 @@ export const ConnectionStatus = () => {
   const busy = state.phase in labels;
   const failed = state.phase === "error" || state.phase === "disconnected";
   const resourceError = state.offline || init.errorDismissed ? "" : init.error;
+  // A cancelled navigation never mounts the route error boundary.
+  const { notice } = useSnapshot(duelRouteState);
+  const fieldNotice =
+    !inSession &&
+    !busy &&
+    !failed &&
+    !state.offline &&
+    !resourceError &&
+    notice;
   const visible =
     !state.returningToRoom &&
     !savingReplay &&
-    (busy ||
+    (Boolean(fieldNotice) ||
+      busy ||
       failed ||
       state.offline ||
       Boolean(resourceError) ||
@@ -131,9 +142,18 @@ export const ConnectionStatus = () => {
         aria-live="polite"
       >
         <Alert
-          type={failed || state.offline || resourceError ? "warning" : "info"}
+          type={
+            fieldNotice === "Diagnostics:FieldFailed" ||
+            failed ||
+            state.offline ||
+            resourceError
+              ? "warning"
+              : "info"
+          }
           message={
-            state.offline
+            fieldNotice
+              ? t(fieldNotice)
+              : state.offline
               ? t("Match:NetworkUnavailable")
               : resourceError
               ? t("Match:ResourceInitFailed", { error: resourceError })
@@ -179,11 +199,12 @@ export const ConnectionStatus = () => {
                 <Button
                   type="primary"
                   onClick={() => {
-                    if (resourceError) initStore.errorDismissed = true;
+                    if (fieldNotice) location.reload();
+                    else if (resourceError) initStore.errorDismissed = true;
                     else connectionStore.returnedFromBackground = false;
                   }}
                 >
-                  {t("Match:Dismiss")}
+                  {t(fieldNotice ? "Diagnostics:Reload" : "Match:Dismiss")}
                 </Button>
               )}
             </Space>

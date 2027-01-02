@@ -18,13 +18,10 @@ export const SinglePlayerContent: React.FC<{
       { value: "", label: t("RandomAI") },
       ...aiBots.map((bot) => ({
         value: bot.deck,
-        label:
-          bot.name +
-          " · " +
-          t("BotDeck:" + bot.deck, { defaultValue: bot.label }) +
-          " (" +
-          bot.deck +
-          ")",
+        label: `${t("BotName:" + bot.deck, { defaultValue: bot.name })} · ${t(
+          "BotDeck:" + bot.deck,
+          { defaultValue: bot.label },
+        )} (${bot.deck})`,
       })),
     ],
     [t],

@@ -12,6 +12,7 @@ const languageOptions: {
   flag: FlagIconCode;
 }[] = [
   { value: "cn", flag: "CN" },
+  { value: "tw", flag: "TW" },
   { value: "en", flag: "US" },
   { value: "br", flag: "BR" },
   { value: "ja", flag: "JP" },
@@ -29,6 +30,18 @@ export const I18NSelector: React.FC = () => {
             name="neos-language"
             checked={language === lang.value}
             onChange={() => changeLanguage(lang.value)}
+            // Selecting the automatic choice again does not fire a change event.
+            onClick={
+              language === lang.value
+                ? () => changeLanguage(lang.value)
+                : undefined
+            }
+            // Chrome also skips click for Space on a checked radio.
+            onKeyDown={(event) => {
+              if (event.key !== " " || !event.currentTarget.checked) return;
+              event.preventDefault();
+              if (!event.repeat) event.currentTarget.click();
+            }}
           />
           <span className={styles.art} aria-hidden="true">
             <FlagIcon code={lang.flag} alt="" />

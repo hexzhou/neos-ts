@@ -38,6 +38,8 @@ import { accountStore, initStore, resetUniverse, roomStore } from "@/stores";
 import { sleeveUrl } from "@/stores/appearanceStore";
 import { connectionStore } from "@/stores/connectionStore";
 import { deckLibraryStore } from "@/stores/deckLibraryStore";
+import { duelRouteState } from "@/stores/duelRouteState";
+import { LobbyDecoration } from "@/themes";
 import { stopOpponent } from "@/ui/Agent/opponent";
 import { Button, useFeedback } from "@/ui/controls";
 import { DeckLibraryPicker } from "@/ui/Shared/DeckLibraryPicker";
@@ -164,9 +166,12 @@ export const Component: React.FC = () => {
   const { t: roomI18n } = useTranslation("MatchModal");
 
   // 服务器一旦分配房间就开始等待入场，必须先完成资源初始化。
-  const queueStatus = ready
-    ? undefined
-    : i18n(loading ? "PreparingDuel" : "ReloadResources");
+  const { notice } = useSnapshot(duelRouteState);
+  const queueStatus = !ready
+    ? i18n(loading ? "PreparingDuel" : "ReloadResources")
+    : notice
+    ? i18n(notice)
+    : undefined;
   const onMatch = async (arena: "athletic" | "entertain") => {
     const user = requireLogin("Matchmaking");
     if (!user) return;
@@ -178,6 +183,7 @@ export const Component: React.FC = () => {
 
       // 每次匹配前都要重新获取 u16Secret，因为它会按时间轮换
       const u16Secret = await getUserU16Secret(user.token);
+      if (duelRouteState.notice) throw new Error(i18n(duelRouteState.notice));
       const matchInfo = await match(user.username, u16Secret, arena);
 
       if (matchInfo) {
@@ -313,6 +319,7 @@ export const Component: React.FC = () => {
                 {i18n("LobbyTitle")}
                 <img src={`${assetsPath}/neos-logo.svg`} alt="" />
               </h1>
+              <LobbyDecoration slot="match" />
               <MatchTour ready={inLobby && ready} />
             </div>
             <div className={styles.deckTools}>
@@ -331,7 +338,7 @@ export const Component: React.FC = () => {
               testId="match-mode-competitive"
               title={i18n("MCCompetitiveMatchmakingTitle")}
               desc={queueStatus ?? i18n("MCCompetitiveMatchmakingDesc")}
-              disabled={!ready}
+              disabled={queueStatus !== undefined}
               icon={
                 loading || athleticMatchLoading ? (
                   <LoadingOutlined />
@@ -346,7 +353,7 @@ export const Component: React.FC = () => {
               testId="match-mode-casual"
               title={i18n("MCCasualMatchmakingTitle")}
               desc={queueStatus ?? i18n("MCCasualMatchmakingDesc")}
-              disabled={!ready}
+              disabled={queueStatus !== undefined}
               icon={
                 loading || entertainMatchLoading ? (
                   <LoadingOutlined />

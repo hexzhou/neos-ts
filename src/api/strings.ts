@@ -1,5 +1,6 @@
 import { useConfig } from "@/config";
 import { fetchCardResource } from "@/infra/cardResource";
+import i18next from "@/infra/i18n";
 import { getCardResourceLocale } from "@/infra/language";
 
 import { fetchCardReadonly, getCardStr } from "./cards";
@@ -41,6 +42,9 @@ export enum Region {
 }
 
 export function fetchStrings(region: Region, id: string | number): string {
+  // Interface languages can share a card database but localize its prompts.
+  const translated = i18next.getResource(i18next.language, region, String(id));
+  if (typeof translated === "string") return translated;
   const locale = getCardResourceLocale();
   const key = region + "_" + id;
   // Legacy entries are only consulted within the active resource locale.

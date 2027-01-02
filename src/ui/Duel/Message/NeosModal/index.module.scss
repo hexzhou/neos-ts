@@ -37,7 +37,7 @@
 }
 .drag-handle {
   font:
-    700 clamp(14px, 1.5vw, 18px) / 1.4 system-ui,
+    700 var(--duel-ui-title) / 1.4 system-ui,
     sans-serif;
   display: flex;
   align-items: center;
@@ -63,6 +63,14 @@
   touch-action: pan-y;
 }
 
+// Short windows without a phone dock have a separate title budget.
+@include utils.short-duel-window {
+  .prompt {
+    max-height: min(calc(1.4em * 2), 24dvh);
+    max-height: min(2lh, 24dvh);
+  }
+}
+
 .grip {
   display: grid;
   place-items: center;
@@ -71,6 +79,15 @@
   touch-action: none;
   color: var(--gold);
   flex-shrink: 0;
+
+  // Avoid a cold font fallback for the Braille grip on the first prompt.
+  &::before {
+    content: "";
+    width: 10px;
+    height: 15px;
+    background: radial-gradient(circle, currentColor 1.5px, transparent 1.6px) 0
+      0 / 5px 5px;
+  }
 }
 
 .wrap {
@@ -79,10 +96,10 @@
 
 :global(html:is([data-duel-portrait], [data-duel-landscape])) {
   .drag-handle {
-    font-size: 14px;
-    gap: 3px;
+    font-size: var(--duel-ui-text);
+    gap: 2px;
     padding: 0;
-    line-height: 1.35;
+    line-height: 1.28;
   }
   .grip {
     min-width: 30px;
@@ -90,6 +107,10 @@
   }
   .prompt {
     overflow-wrap: anywhere;
+    @supports (line-height: round(nearest, 1em, 1px)) {
+      // An integral line height keeps the scroll cap on a line box boundary.
+      line-height: round(nearest, 1.28em, 1px);
+    }
   }
   .modal:global(.neos-modal) {
     padding: 0 !important;
@@ -101,7 +122,9 @@
     }
   }
   :global(.duel-docked) .modal {
-    top: var(--duel-dock-top, 0px) !important;
+    top: calc(
+      var(--duel-dock-top, 0px) + var(--duel-question-offset, 0px)
+    ) !important;
     bottom: auto !important;
     left: auto;
     right: var(--duel-dock-inset, 0px);
@@ -119,22 +142,21 @@
       overflow: visible;
     }
     .prompt {
-      max-height: min(84px, calc(var(--duel-dock-limit) * 0.32));
+      --duel-docked-prompt-limit: var(
+        --duel-question-limit,
+        min(84px, calc(var(--duel-dock-limit) * 0.32))
+      );
+      max-height: var(--duel-docked-prompt-limit);
+      @supports (height: round(down, 2lh, 1lh)) {
+        max-height: max(1lh, round(down, var(--duel-docked-prompt-limit), 1lh));
+      }
     }
   }
 }
 
 :global(html[data-duel-portrait]) .drag-handle {
-  font-size: 13px;
   .grip {
     min-width: 24px;
-  }
-}
-
-@include utils.short-duel-window {
-  .prompt {
-    max-height: min(calc(1.4em * 2), 24dvh);
-    max-height: min(2lh, 24dvh);
   }
 }
 
@@ -146,14 +168,6 @@
         1lh,
         round(down, var(--duel-surface-height) * 0.31 - 10px, 1lh),
         4lh
-      );
-    }
-  }
-  :global(html:is([data-duel-portrait], [data-duel-landscape])) {
-    :global(.duel-docked) .modal .prompt {
-      max-height: max(
-        1lh,
-        round(down, min(84px, var(--duel-dock-limit) * 0.32), 1lh)
       );
     }
   }

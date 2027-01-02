@@ -79,7 +79,7 @@
       display: flex;
       align-items: center;
       font-family: var(--theme-font);
-      font-size: 13px;
+      font-size: var(--duel-ui-text);
 
       .card-container {
         display: flex;
@@ -134,7 +134,7 @@
   flex-direction: column;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: var(--duel-ui-caption);
   line-height: 1.25;
   text-align: center;
   overflow-wrap: anywhere;
@@ -142,7 +142,7 @@
 
 .side {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--duel-ui-caption);
 }
 .note {
   display: flex;
@@ -151,7 +151,7 @@
   padding: 8px 0;
   border-top: 1px solid var(--edge);
   color: var(--ink-light);
-  font-size: 12px;
+  font-size: var(--duel-ui-caption);
   line-height: 1.5;
   overflow-wrap: anywhere;
   small {
@@ -190,10 +190,8 @@
   }
   .timeline { padding-top: 0; }
   .history {
-    font-size: 13px;
     flex-wrap: wrap;
     gap: 4px;
     .op-container { margin: 0 4px; }
   }
-  .location, .side { font-size: 12px; }
 }

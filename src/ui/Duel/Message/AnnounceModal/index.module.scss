@@ -30,6 +30,9 @@
       overflow: visible;
     }
   }
+  .card {
+    width: 44px;
+  }
 }
 
 .search {
@@ -105,7 +108,10 @@
   .summary {
     flex-flow: row wrap;
     gap: 0 12px;
-    margin: 4px 0;
+    margin: 2px 0;
+  }
+  .option {
+    padding-block: 4px;
   }
   .card {
     width: 56px;
@@ -123,4 +129,14 @@
 :global(html[data-duel-short-viewport]) {
   @include compact;
   @include scroll-all;
+}
+
+:global(html[data-duel-landscape][data-duel-short-viewport]) {
+  .summary {
+    // Leave room for the first checkbox after the selection label changes.
+    margin-block: 2px;
+  }
+  .option {
+    padding-block: 4px;
+  }
 }

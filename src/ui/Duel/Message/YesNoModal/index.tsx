@@ -6,6 +6,7 @@ import { Button } from "@/ui/controls";
 import i18next from "@/ui/I18N/resources";
 import { YgoCard } from "@/ui/Shared";
 
+import { useDuelOverlayFlag } from "../../duelOverlayFlags";
 import { useDecisionPriority } from "../../useDecisionPriority";
 import { NeosModal } from "../NeosModal";
 import styles from "./index.module.scss";
@@ -16,6 +17,7 @@ export const YesNoModal: React.FC = () =>
 const YesNoModalContent = () => {
   const { request, msg, code, confirmOnly } = useSnapshot(yesNoState);
   useDecisionPriority(request?.id);
+  useDuelOverlayFlag("data-duel-card-question", !!request && code > 0);
   const submit = request?.submit;
   return (
     <NeosModal
@@ -24,6 +26,7 @@ const YesNoModalContent = () => {
       showEmblem={false}
       flush={code <= 0}
       className={styles.question}
+      promptKey={request?.id}
       title={msg}
       open={!!request}
       onRightClickCancel={confirmOnly ? undefined : () => submit?.(false)}
@@ -32,7 +35,7 @@ const YesNoModalContent = () => {
         <>
           {!confirmOnly && (
             <Button data-testid="duel-yesno-no" onClick={() => submit?.(false)}>
-              {i18next.t("Menu:Cancel")}
+              <span className={styles.answer}>{i18next.t("Menu:Cancel")}</span>
             </Button>
           )}
           <Button
@@ -40,7 +43,7 @@ const YesNoModalContent = () => {
             type="primary"
             onClick={() => submit?.(true)}
           >
-            {i18next.t("Duel:Confirm")}
+            <span className={styles.answer}>{i18next.t("Duel:Confirm")}</span>
           </Button>
         </>
       }

@@ -1,5 +1,5 @@
 import { DownloadOutlined, SaveOutlined } from "@ant-design/icons";
-import { Fragment } from "react";
+import { Fragment, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { proxy, useSnapshot } from "valtio";
 
@@ -17,6 +17,7 @@ export const openReplayDecks = () => {
 };
 
 export const ReplayDecks = ({ rightClickCancelable = false }) => {
+  const content = useRef<HTMLDivElement>(null);
   const { open } = useSnapshot(state);
   const { decks, deckError } = useSnapshot(replayStore);
   const { t } = useTranslation("ReplayModal");
@@ -57,9 +58,10 @@ export const ReplayDecks = ({ rightClickCancelable = false }) => {
       footer={null}
       width={800}
       className={styles.dialog}
+      initialFocus={content}
       flush
     >
-      <div className={styles.content}>
+      <div ref={content} tabIndex={-1} className={styles.content}>
         {deckError && <p role="alert">{deckError}</p>}
         {!decks.length && <p>{t("ReplayDecksUnavailable")}</p>}
         {decks.map((deck, index) => {

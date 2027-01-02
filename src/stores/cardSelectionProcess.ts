@@ -48,6 +48,7 @@ export class CardSelectionProcess<T extends Candidate> {
   private submitting = false;
   private readonly selectedIndices = new Set<number>();
   private presentation?: {
+    allowExcess?: boolean;
     preselect?: boolean;
     eligible?(): boolean;
     refresh?(): void;
@@ -167,8 +168,16 @@ export class CardSelectionProcess<T extends Candidate> {
       request.selectionKind !== "tribute" &&
       !request.totalLevels
     ) {
+      // Optional count dialogs can explain an excess pick. Submission still
+      // uses the protocol limit, and fixed counts keep their selection cap.
       return (
-        (this.replacesSelection() || this.selectedIndices.size < request.max) &&
+        (this.replacesSelection() ||
+          this.selectedIndices.size < request.max ||
+          (this.presentation?.allowExcess !== false &&
+            request.selectionKind === "count" &&
+            !request.isChain &&
+            !request.mustSelects.length &&
+            request.min < request.max)) &&
         request.min <= request.max &&
         request.min <= request.selectables.length
       );

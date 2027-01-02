@@ -6,6 +6,7 @@ import { executePrivateAction } from "../../agent/src/duel/executor";
 import { observeDuel } from "../../agent/src/duel/observe";
 import type { SelectionFixture } from "./browser-fixtures";
 import { expectReadableInspector } from "./helpers/card-geometry";
+import { trackCardRenders } from "./helpers/card-renders";
 import { test } from "./offline";
 
 let database: Buffer;
@@ -1044,6 +1045,62 @@ test("known set backrow cards follow the Neos animation setting regardless of sy
     cardStore.inner.find((c) => c.uuid === "set-op")!.code = 0;
   });
   await expect(previews).toHaveCount(0);
+});
+
+test("opening and answering a field prompt skips covered deck cards", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    localStorage.setItem("__neos_mat_renderer__", "dom"),
+  );
+  await trackCardRenders(page);
+  await setup(page);
+  await page.evaluate(async () => {
+    const { cardStore } = await import("/src/stores/index.ts");
+    const { settingStore } = await import("/src/stores/settingStore/index.ts");
+    const { ygopro } = await import("/src/api/index.ts");
+    // Mounting the pile should not leave moves running when counting prompt renders.
+    settingStore.animation.enabled = false;
+    for (let i = 0; i < 35; i++) {
+      cardStore.inner.push(
+        window.__make(`pile-${i}`, i, 0, ygopro.CardZone.DECK),
+      );
+    }
+  });
+  await expect(page.getByTestId("duel-stack-surface")).toHaveCount(32);
+  await page.evaluate(async () => {
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    window.__cardRenders = {};
+  });
+  await choose(page, "card", { ids: ["a", "b"] });
+  await card(page, "b").click();
+  await expect(card(page, "b")).toHaveAttribute("aria-pressed", "true");
+  await page.getByTestId("field-selection-submit").click();
+  await expect(page.getByTestId("field-selection")).toHaveCount(0);
+  expect((await sent(page)).at(-1)?.slice(2)).toEqual([1, 1, 1]);
+  const renders = await page.evaluate(() => window.__cardRenders);
+  expect(renders.b).toBeGreaterThan(0);
+  for (let i = 0; i < 32; i++) expect(renders[`pile-${i}`] ?? 0).toBe(0);
+
+  // The same card must subscribe to the next prompt when it enters the hand.
+  await page.evaluate(async () => {
+    const { cardStore } = await import("/src/stores/index.ts");
+    const { ygopro } = await import("/src/api/index.ts");
+    const drawn = cardStore.inner.find((item) => item.uuid === "pile-31")!;
+    drawn.location = {
+      ...drawn.location,
+      zone: ygopro.CardZone.HAND,
+      sequence: 0,
+    };
+  });
+  await choose(page, "card", { ids: ["pile-31", "a"] });
+  const drawn = card(page, "pile-31");
+  await expect(drawn).toHaveAttribute("role", "button");
+  await drawn.press("Enter");
+  await expect(drawn).toHaveAttribute("aria-pressed", "true");
+  await page.getByTestId("field-selection-submit").click();
+  expect((await sent(page)).at(-1)?.slice(2)).toEqual([1, 1, 0]);
 });
 
 test("field card selection replaces a single choice, collects multiple choices and offers other zones alongside the board", async ({

@@ -61,6 +61,7 @@ export function openCardSelection(
     options,
     (result) => respondToCardSelection(container, result),
     {
+      allowExcess: !field,
       preselect: !field,
       eligible: () =>
         isCurrent(container) &&

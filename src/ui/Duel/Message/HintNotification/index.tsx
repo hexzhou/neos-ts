@@ -1,5 +1,5 @@
 import { LoadingOutlined, MessageOutlined } from "@ant-design/icons";
-import React, { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { snapshot } from "valtio";
 import { subscribeKey } from "valtio/utils";
 
@@ -14,6 +14,7 @@ import { duelChatLog } from "../../duelChat";
 import { useDuelOverlayFlag } from "../../duelOverlayFlags";
 import { stableView, watchFields } from "../../PlayMat/publishedDuel";
 import { useTouchDuelLayout } from "../../useDecisionPriority";
+import { usePanelBounds } from "../../usePanelBounds";
 import styles from "./index.module.scss";
 
 const NeosConfig = useConfig();
@@ -37,17 +38,22 @@ const readNotices = stableView(() => ({
 
 export const HintNotification = () => {
   const matSnap = useSyncExternalStore(watchNotices, readNotices);
-  const message = matSnap.message;
+  const { message, waitingForPlayer } = matSnap;
+  const [notices, setNotices] = useState<HTMLDivElement | null>(null);
   const toss = matSnap.tossResult;
   const handResults = matSnap.handResults;
   const error = matSnap.error;
 
   const [msgApi, msgContextHolder] = useNotices(NeosConfig.ui.hint.maxCount);
   const [notiApi, notiContextHolder] = useNotices(NeosConfig.ui.hint.maxCount);
-  useDuelOverlayFlag(
-    "data-duel-notice-open",
-    useTouchDuelLayout() !== null &&
-      !!(matSnap.waitingForPlayer || msgContextHolder || notiContextHolder),
+  const layout = useTouchDuelLayout();
+  const hasNotice = Boolean(
+    waitingForPlayer || msgContextHolder || notiContextHolder,
+  );
+  useDuelOverlayFlag("data-duel-notice-open", layout !== null && hasNotice);
+  usePanelBounds(
+    layout === "landscape" && hasNotice ? notices : null,
+    "--duel-notice-height",
   );
   useEffect(
     () =>
@@ -108,8 +114,8 @@ export const HintNotification = () => {
 
   return (
     <>
-      <div className={`duel-notices ${styles.notices}`}>
-        {matSnap.waitingForPlayer && (
+      <div ref={setNotices} className={`duel-notices ${styles.notices}`}>
+        {waitingForPlayer && (
           <div
             className={styles.waiting}
             role="status"

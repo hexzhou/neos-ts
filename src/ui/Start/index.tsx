@@ -6,6 +6,7 @@ import { useSnapshot } from "valtio";
 import { useConfig } from "@/config";
 import { AudioActionType, changeScene } from "@/infra/audio";
 import { initStore } from "@/stores";
+import { LobbyDecoration } from "@/themes";
 
 import styles from "./index.module.scss";
 
@@ -33,6 +34,7 @@ export const Component: React.FC = () => {
           />
           <div className={styles.ring} />
         </div>
+        <LobbyDecoration slot="home" />
         <div className={styles.intro}>
           <img
             className={styles.wordmark}
